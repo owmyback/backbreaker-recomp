@@ -13,6 +13,7 @@
 //   - native_720p: 0 or 1, default 1; anything else the default
 //   - skip_intro: 0 or 1, default 0; anything else the default
 //   - timing_reports: 0 or 1, default 0; anything else the default
+//   - memory_export: auto, import or staging, default auto; anything else the default
 //   - a file that can't be written: save returns false
 //
 // No game files. Build and run: docs/testing.md / .github/workflows/ci.yml
@@ -50,6 +51,7 @@ static uint32_t anisoOf(const char* name, const char* text) { return settings::l
 static bool nativeOf(const char* name, const char* text) { return settings::load(write(name, text)).native720p; }
 static bool skipOf(const char* name, const char* text) { return settings::load(write(name, text)).skipIntro; }
 static bool timingOf(const char* name, const char* text) { return settings::load(write(name, text)).timingReports; }
+static settings::MemoryExport exportOf(const char* name, const char* text) { return settings::load(write(name, text)).memoryExport; }
 
 int main()
 {
@@ -152,6 +154,26 @@ int main()
         a.timingReports = true;
         const std::string path = write("timingtrip.ini", "");
         ok(settings::save(a, path) && settings::load(path).timingReports, "round trip: timing_reports=1 kept");
+    }
+    {
+        using settings::MemoryExport;
+        ok(exportOf("noexport.ini", "width=2560\nheight=1362\ntiming_reports=1\n") == MemoryExport::Auto, "file without memory_export: auto");
+        ok(exportOf("exportstaging.ini", " memory_export = staging \r\n") == MemoryExport::Staging, "memory_export=staging with spaces and CRLF");
+        ok(exportOf("exportimport.ini", "memory_export=import\n") == MemoryExport::Import, "memory_export=import");
+        ok(exportOf("exportauto.ini", "memory_export=auto\n") == MemoryExport::Auto, "memory_export=auto");
+        ok(exportOf("exportword.ini", "memory_export=1\n") == MemoryExport::Auto, "memory_export=1 -> the default (auto)");
+        ok(exportOf("exportcase.ini", "memory_export=Staging\n") == MemoryExport::Auto, "memory_export=Staging (capital) -> the default: the words are lower case");
+        for (MemoryExport m : { MemoryExport::Auto, MemoryExport::Import, MemoryExport::Staging })
+        {
+            settings::Settings a;
+            a.memoryExport = m;
+            const std::string path = write("exporttrip.ini", "");
+            ok(settings::save(a, path) && settings::load(path).memoryExport == m, "round trip: memory_export kept");
+            MemoryExport back = MemoryExport::Auto;
+            ok(settings::parse(settings::name(m), back) && back == m, "name and parse agree");
+        }
+        MemoryExport untouched = MemoryExport::Staging;
+        ok(!settings::parse("fast", untouched) && untouched == MemoryExport::Staging, "parse leaves the value alone on a word it doesn't know");
     }
 
     ok(!settings::save(settings::Settings{}, g_dir + "/no/such/dir/settings.ini"), "unwritable path: save fails");

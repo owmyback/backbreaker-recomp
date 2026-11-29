@@ -41,6 +41,7 @@ Settings
     skip_intro=0         1 skips the logos at the start
     timing_reports=0     1 writes where the time goes into the log: set it before you
                          send a report about slow play, and play part of a match
+    memory_export=auto   staging is worth a try if matches run slowly on an NVIDIA card
 
 Title Update 2
   Backbreaker got a patch on Xbox Live: more plays, changed catching, kicking and player

@@ -112,7 +112,9 @@ stay at 30 while the game slows down. Every run also leaves its log in
 `~/.local/share/backbreaker-recomp/logs/backbreaker.log`; the two runs before it are `.1.log` and
 `.2.log`. Copy it to a PC and run `tools/fps_report.py` on it. For a report about slow play, add
 `timing_reports=1` to `settings.ini` as well and play part of a match: the log then says where each
-second's time went, on the CPU and on the graphics card (#185).
+second's time went, on the CPU and on the graphics card (#185). On an NVIDIA card, try
+`memory_export=staging` in `settings.ini` as well: one kind of the renderer's work is slow there,
+and this switches it to another way of doing it (`docs/runtime.md`, "Memory export's two ways").
 
 ## Reproduce extraction
     mkdir -p game/extracted game/disc

@@ -20,6 +20,20 @@ namespace settings
         }
     }
 
+    const char* name(MemoryExport m)
+    {
+        return m == MemoryExport::Staging ? "staging" : m == MemoryExport::Import ? "import" : "auto";
+    }
+
+    bool parse(const std::string& text, MemoryExport& out)
+    {
+        if (text == "auto") out = MemoryExport::Auto;
+        else if (text == "import") out = MemoryExport::Import;
+        else if (text == "staging") out = MemoryExport::Staging;
+        else return false;
+        return true;
+    }
+
     Settings load(const std::string& path)
     {
         Settings s;
@@ -79,6 +93,12 @@ namespace settings
                 if (text == "0" || text == "1") s.timingReports = text == "1";
                 else warn("%s: timing_reports=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.timingReports));
             }
+            else if (key == "memory_export")
+            {
+                std::string text = trim(eq + 1);
+                if (!parse(text, s.memoryExport))
+                    warn("%s: memory_export=%s is not auto, import or staging - using %s", path.c_str(), text.c_str(), name(s.memoryExport));
+            }
             else if (key == "native_720p")
             {
                 std::string text = trim(eq + 1);
@@ -107,9 +127,9 @@ namespace settings
             return false;
         }
         std::fprintf(f, "width=%d\nheight=%d\nx=%d\ny=%d\nfullscreen=%d\nresolution_scale=%u\nfps=%u\nanisotropy=%u\nnative_720p=%d\nskip_intro=%d\n"
-                        "show_fps=%d\ntiming_reports=%d\n",
+                        "show_fps=%d\ntiming_reports=%d\nmemory_export=%s\n",
                      s.width, s.height, s.x, s.y, int(s.fullscreen), s.resolutionScale, s.fps, s.anisotropy, int(s.native720p),
-                     int(s.skipIntro), int(s.showFps), int(s.timingReports));
+                     int(s.skipIntro), int(s.showFps), int(s.timingReports), name(s.memoryExport));
         std::fclose(f);
         return true;
     }

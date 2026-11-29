@@ -372,6 +372,8 @@ int main(int argc, char** argv)
     int skipIntroArg = -1;  // --skip-intro 0|1, the same way
     int showFpsArg = -1;    // --show-fps 0|1, the same way (#146)
     int timingArg = -1;     // --timing-reports 0|1, the same way (#185)
+    settings::MemoryExport exportArg = settings::MemoryExport::Auto; // --memory-export auto|import|staging (#185)
+    bool haveExportArg = false;
     std::string overlayPreview;
     bool overlayPreviewDetail = false, overlayPreviewKeyboard = false;
     std::string audioDump;
@@ -445,6 +447,15 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "--show-fps %s: 0 or 1\n", argv[i]);
                 return 2;
             }
+        }
+        else if (a == "--memory-export" && i + 1 < argc)
+        {
+            if (!settings::parse(argv[++i], exportArg))
+            {
+                std::fprintf(stderr, "--memory-export %s: auto, import or staging\n", argv[i]);
+                return 2;
+            }
+            haveExportArg = true;
         }
         else if (a == "--timing-reports" && i + 1 < argc)
         {
@@ -547,8 +558,17 @@ int main(int argc, char** argv)
          skipIntroArg >= 0 ? "--skip-intro" : headless ? "headless" : settingsName);
     info("[gpu] matches render at %s (%s)", native720p ? "1280x720" : "the game's 1152x640, stretched to 1280x720",
          native720pArg >= 0 ? "--native-720p" : headless ? "headless" : settingsName);
+    // Which way memory export's writes reach guest memory (#185). Headless runs don't read the file.
+    const settings::MemoryExport memoryExport = haveExportArg ? exportArg : file.memoryExport;
+    const std::string exportSource = std::string("memory_export=") + settings::name(memoryExport) +
+                                     (haveExportArg ? " from --memory-export" : std::string(" in ") + settingsName);
+    gpu::render::setMemoryExportStaging(memoryExport == settings::MemoryExport::Staging, exportSource);
+    if (memoryExport != settings::MemoryExport::Auto)
+        info("[gpu] %s", exportSource.c_str());
     run_info::setSettings("resolution scale " + std::to_string(scale) + ", " + std::to_string(fps) + " fps, anisotropic filtering " +
-                          std::to_string(aniso) + "x, matches at " + (native720p ? "1280x720" : "1152x640") + (headless ? ", headless" : ""));
+                          std::to_string(aniso) + "x, matches at " + (native720p ? "1280x720" : "1152x640") +
+                          (memoryExport != settings::MemoryExport::Auto ? std::string(", memory export ") + settings::name(memoryExport) : std::string()) +
+                          (headless ? ", headless" : ""));
     // The game's own frame rate and speed on screen (#146); a window's overlay, so never headless
     const bool showFps = !headless && (showFpsArg >= 0 ? showFpsArg == 1 : file.showFps);
     overlay::setShowFps(showFps);

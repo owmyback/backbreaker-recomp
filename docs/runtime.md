@@ -1219,6 +1219,27 @@ work in pieces as it records (after resolves and memory export draws, and before
 processor waits for the game), so the GPU runs while the CPU records instead of after it. Without
 timeline semaphores (a log line says so) the command processor waits at every fence instead.
 
+## Memory export's two ways
+Memory export draws (the game skins its players on the GPU and reads the result back) and resolve
+writebacks write into guest memory. The renderer has two ways to get them there
+(`importGuestMemory()` and `createExportBuffer()` in `runtime/gpu/renderer.cpp`):
+
+- **Import:** guest physical memory, all 512 MB, is handed to the driver as one Vulkan buffer
+  (`VK_EXT_external_memory_host`), and the GPU writes it directly. AMD's and NVIDIA's Windows
+  drivers take it. The log says `guest physical memory imported (512 MB) for memory export`.
+- **Staging:** a 512 MB buffer of the renderer's own; the ranges a draw touches are copied in before
+  it and out after. RADV refuses the import, so Linux on a Radeon and the Steam Deck have always
+  run this way. The log says `using a staging buffer for memory export`.
+
+`memory_export=staging` in `settings.ini` (or `--memory-export staging` for one run) chooses the
+staging buffer where the import would work; `import` and `auto` (the default) import where the
+driver takes it. It exists because of #185: on an RTX 3070 a memory export pass into imported
+memory takes 6.6 ms of GPU time, against 0.22 ms on a Radeon RX 9070 XT, whatever it draws, and a
+frame has three. Whether the staging buffer is faster on NVIDIA is not known yet; `auto` is there
+so the default can become per graphics card once it is. To compare the two on one machine, run a
+match with timing reports on each way and read `draw (no attachments: memory export)` in the
+`GPU time` lines: milliseconds, then the number of passes.
+
 ## Renderer performance line
 `timing_reports=1` in `settings.ini` (or `--timing-reports 1` for one run) turns on everything in
 this section that a performance report needs: what `BB_PERF=1`, `BB_CP_TIME=1` and `BB_GPU_TIME=1`

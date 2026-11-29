@@ -9,6 +9,12 @@ namespace settings
 {
     constexpr const char* kPath = "game/settings.ini";
 
+    enum class MemoryExport { Auto, Import, Staging };
+    // "auto", "import", "staging": the words in the file and after --memory-export
+    const char* name(MemoryExport m);
+    // false when the text is none of the three (out is left alone)
+    bool parse(const std::string& text, MemoryExport& out);
+
     struct Settings
     {
         // The window (#9). In fullscreen, width and height are the size it had before.
@@ -40,6 +46,12 @@ namespace settings
         // BB_PERF=1, BB_CP_TIME=1 and BB_GPU_TIME=1 turn on. Windowed runs only;
         // --timing-reports overrides it for one run.
         bool timingReports = false;
+        // How memory export's writes reach guest memory (#185; what the two ways are:
+        // docs/runtime.md, "Memory export's two ways"). Auto and Import hand the graphics driver
+        // guest memory itself where it takes it; Staging always goes through the renderer's own
+        // buffer. Auto is Import for now: it is there so the default can change per graphics card
+        // without changing what a player chose. Windowed runs only; --memory-export overrides it.
+        MemoryExport memoryExport = MemoryExport::Auto;
     };
 
     // No file or no key: the defaults above. A value out of range gets a warning and the nearest

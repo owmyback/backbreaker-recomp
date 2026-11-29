@@ -92,6 +92,12 @@ namespace gpu::render
         // Fallback when the driver can't import the guest mapping: a host-visible buffer at the
         // same addresses; export stream ranges are copied in before and out after each draw
         uint8_t* g_exportMap = nullptr;
+        // memory_export=staging (#185): the staging buffer even where guest memory can be imported.
+        // On an RTX 3070 a memory export pass into imported memory takes 6.6 ms of GPU time
+        // against 0.22 on a Radeon, whatever it draws; whether the buffer is faster there is what
+        // the setting is for finding out.
+        bool g_stagingAsked = false;
+        std::string g_stagingSource;
 
         void warnOnce(const std::string& what)
         {
@@ -3001,6 +3007,12 @@ void main()
                 createExportBuffer();
                 return;
             }
+            if (g_stagingAsked)
+            {
+                info("[render] guest memory is not imported (%s): using a staging buffer for memory export", g_stagingSource.c_str());
+                createExportBuffer();
+                return;
+            }
             VkMemoryHostPointerPropertiesEXT hp{ VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT };
             if (C->getMemoryHostPointerProperties(D, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr, &hp) != VK_SUCCESS)
             {
@@ -4823,6 +4835,7 @@ void main()
     void disable() { g_disabled = true; }
     void setResolutionScale(uint32_t scale) { g_scale = std::clamp(scale, 1u, 4u); }
     void setAnisotropy(uint32_t n) { g_forcedAniso = std::clamp(n, 1u, 16u); }
+    void setMemoryExportStaging(bool on, const std::string& source) { g_stagingAsked = on; g_stagingSource = source; }
     void setShaderCache(bool on) { g_shaderCacheOff = !on; }
     void requestScreenshot(uint64_t frame) { g_screenshots.insert(frame); }
     void requestScreenshotAt(double seconds, const std::string& label) { g_timedScreenshots.emplace(seconds, label); }

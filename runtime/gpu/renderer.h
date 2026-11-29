@@ -19,6 +19,10 @@ namespace gpu::render
     // linear filtering and mips (the ground at a shallow angle stays sharp). Default: what the
     // texture fetch constant asks for (mostly none).
     void setAnisotropy(uint32_t n);
+    // memory_export=staging / --memory-export staging (#185): memory export and resolve writebacks
+    // go through the renderer's staging buffer even where the driver would take guest memory
+    // itself. `source` is who asked, for the log. Before the first frame.
+    void setMemoryExportStaging(bool on, const std::string& source);
     // --no-shader-cache: compile every shader with shaderc instead of reusing compiled SPIR-V from
     // the disk cache ($XDG_CACHE_HOME/backbreaker-recomp/spirv)
     void setShaderCache(bool on);
