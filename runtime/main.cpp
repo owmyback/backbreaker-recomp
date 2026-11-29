@@ -24,6 +24,7 @@
 #include "paths.h"
 #include "run_info.h"
 #include "settings.h"
+#include "timing_reports.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -370,6 +371,7 @@ int main(int argc, char** argv)
     int native720pArg = -1; // --native-720p 0|1, the same way
     int skipIntroArg = -1;  // --skip-intro 0|1, the same way
     int showFpsArg = -1;    // --show-fps 0|1, the same way (#146)
+    int timingArg = -1;     // --timing-reports 0|1, the same way (#185)
     std::string overlayPreview;
     bool overlayPreviewDetail = false, overlayPreviewKeyboard = false;
     std::string audioDump;
@@ -441,6 +443,15 @@ int main(int argc, char** argv)
             if (showFpsArg != 0 && showFpsArg != 1)
             {
                 std::fprintf(stderr, "--show-fps %s: 0 or 1\n", argv[i]);
+                return 2;
+            }
+        }
+        else if (a == "--timing-reports" && i + 1 < argc)
+        {
+            timingArg = std::atoi(argv[++i]);
+            if (timingArg != 0 && timingArg != 1)
+            {
+                std::fprintf(stderr, "--timing-reports %s: 0 or 1\n", argv[i]);
                 return 2;
             }
         }
@@ -543,6 +554,14 @@ int main(int argc, char** argv)
     overlay::setShowFps(showFps);
     if (showFps)
         info("[overlay] fps readout on (%s)", showFpsArg >= 0 ? "--show-fps" : settingsName);
+    // The timing reports (timing_reports.h), before any thread that writes them starts. Headless runs
+    // don't read the file: the flag or the variables turn them on there.
+    if (timingArg >= 0 ? timingArg == 1 : file.timingReports)
+    {
+        timing_reports::turnOn();
+        info("[perf] timing reports on (%s): the [perf] lines and [hitch] reports, as BB_PERF=1 BB_CP_TIME=1 BB_GPU_TIME=1",
+             timingArg >= 0 ? "--timing-reports" : settingsName);
+    }
     mem::init();
     loadImage(image);
     buildFunctionTable();

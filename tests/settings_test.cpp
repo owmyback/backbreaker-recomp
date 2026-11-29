@@ -12,6 +12,7 @@
 //   - anisotropy: 1-16, default 16; out of range the nearest, not a number the default
 //   - native_720p: 0 or 1, default 1; anything else the default
 //   - skip_intro: 0 or 1, default 0; anything else the default
+//   - timing_reports: 0 or 1, default 0; anything else the default
 //   - a file that can't be written: save returns false
 //
 // No game files. Build and run: docs/testing.md / .github/workflows/ci.yml
@@ -48,6 +49,7 @@ static uint32_t fpsOf(const char* name, const char* text) { return settings::loa
 static uint32_t anisoOf(const char* name, const char* text) { return settings::load(write(name, text)).anisotropy; }
 static bool nativeOf(const char* name, const char* text) { return settings::load(write(name, text)).native720p; }
 static bool skipOf(const char* name, const char* text) { return settings::load(write(name, text)).skipIntro; }
+static bool timingOf(const char* name, const char* text) { return settings::load(write(name, text)).timingReports; }
 
 int main()
 {
@@ -141,6 +143,16 @@ int main()
     ok(skipOf("skip1.ini", " skip_intro = 1 \r\n"), "skip_intro=1 with spaces and CRLF");
     ok(!skipOf("skip0.ini", "skip_intro=0\n"), "skip_intro=0");
     ok(!skipOf("skipword.ini", "skip_intro=yes\n"), "skip_intro=yes -> the default (0)");
+    ok(!timingOf("notiming.ini", "width=2560\nheight=1362\nshow_fps=1\n"), "file without timing_reports: off");
+    ok(timingOf("timing1.ini", " timing_reports = 1 \r\n"), "timing_reports=1 with spaces and CRLF");
+    ok(!timingOf("timing0.ini", "timing_reports=0\n"), "timing_reports=0");
+    ok(!timingOf("timingword.ini", "timing_reports=on\n"), "timing_reports=on -> the default (0)");
+    {
+        settings::Settings a;
+        a.timingReports = true;
+        const std::string path = write("timingtrip.ini", "");
+        ok(settings::save(a, path) && settings::load(path).timingReports, "round trip: timing_reports=1 kept");
+    }
 
     ok(!settings::save(settings::Settings{}, g_dir + "/no/such/dir/settings.ini"), "unwritable path: save fails");
 

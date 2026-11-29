@@ -1,5 +1,6 @@
 #include "thread_times.h"
 #include "../log.h"
+#include "../timing_reports.h"
 
 #include <ppc_config.h>
 #include <ppc_context.h>
@@ -41,7 +42,10 @@ namespace debug::threadtimes
 {
     namespace
     {
-        const bool g_on = getenv("BB_PERF") && !(getenv("BB_THREAD_TIMES") && getenv("BB_THREAD_TIMES")[0] == '0');
+        // With the timing reports (BB_PERF, or the timing_reports setting, which main() turns on
+        // before the first thread registers), unless BB_THREAD_TIMES=0
+        const bool g_off = getenv("BB_THREAD_TIMES") && getenv("BB_THREAD_TIMES")[0] == '0';
+        inline bool on() { return timing_reports::perf() && !g_off; }
         const uint64_t g_startNs = nowNs(); // reports give times since the process started
         constexpr auto kSamplePeriod = std::chrono::milliseconds(20);
         constexpr double kRingSeconds = 3.0;
@@ -741,7 +745,7 @@ namespace debug::threadtimes
         }
     }
 
-    bool enabled() { return g_on; }
+    bool enabled() { return on(); }
 
     uint64_t nowNs()
     {
@@ -758,7 +762,7 @@ namespace debug::threadtimes
     {
         char name[16];
         snprintf(name, sizeof name, "bb-g%u", guestId);
-        if (!g_on)
+        if (!on())
         {
             setName(name);
             return;
@@ -777,7 +781,7 @@ namespace debug::threadtimes
     void registerRole(const char* label, const char* threadName)
     {
         setName(threadName);
-        if (!g_on) return;
+        if (!on()) return;
         Counters* c = counters();
         {
             std::lock_guard g(g_lock);
@@ -788,14 +792,14 @@ namespace debug::threadtimes
 
     void nameGuest(uint32_t guestId, const char* name)
     {
-        if (!g_on || !name) return;
+        if (!on() || !name) return;
         std::lock_guard g(g_lock);
         g_names[guestId] = std::string(name).substr(0, 40);
     }
 
     Timer::Timer(Bucket bucket, uint32_t lr) : m_bucket(bucket)
     {
-        if (!g_on) return;
+        if (!on()) return;
         Counters* c = t_counters;
         if (!c || c->curStart.load(std::memory_order_relaxed)) return; // unregistered, or inside another timed call
         m_start = nowNs();
@@ -819,7 +823,7 @@ namespace debug::threadtimes
 
     void addFault(uint64_t ns)
     {
-        if (!g_on) return;
+        if (!on()) return;
         Counters* c = t_counters;
         if (!c) return;
         c->total[kFault].fetch_add(ns);
@@ -828,7 +832,7 @@ namespace debug::threadtimes
 
     void frameEnded(double startS, double endS)
     {
-        if (!g_on || startS <= 0 || endS - startS < kHitchSeconds) return;
+        if (!on() || startS <= 0 || endS - startS < kHitchSeconds) return;
         std::lock_guard g(g_lock);
         if (g_hitches.size() < 64) g_hitches.push_back({ startS, endS });
     }

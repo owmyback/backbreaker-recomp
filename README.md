@@ -110,8 +110,9 @@ then shows the game's own frames a second, its speed (below 100% it runs in slow
 longest frame. Steam's performance overlay can't show this: it counts the window's redraws, which
 stay at 30 while the game slows down. Every run also leaves its log in
 `~/.local/share/backbreaker-recomp/logs/backbreaker.log`; the two runs before it are `.1.log` and
-`.2.log`. Copy it to a PC and run `tools/fps_report.py` on it. For more detail in the log, set the
-game's launch options in Steam to `BB_PERF=1 %command%`.
+`.2.log`. Copy it to a PC and run `tools/fps_report.py` on it. For a report about slow play, add
+`timing_reports=1` to `settings.ini` as well and play part of a match: the log then says where each
+second's time went, on the CPU and on the graphics card (#185).
 
 ## Reproduce extraction
     mkdir -p game/extracted game/disc

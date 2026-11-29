@@ -108,6 +108,11 @@ words, every piece on the line, and the line due every five minutes:
 
     mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 -pthread tests/run_info_test.cpp runtime/run_info.cpp -o build/run_info_test && build/run_info_test
 
+The timing reports' switches (`runtime/timing_reports.h`, #185): what `BB_PERF`, `BB_CP_TIME` and
+`BB_GPU_TIME` ask for, and what the `timing_reports` setting adds:
+
+    mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/timing_reports_test.cpp -o build/timing_reports_test && build/timing_reports_test
+
 The tools' own tests (`tests/test_*.py`; `tests/test_pkd.py` for `tools/pkd.py`) need no game files either:
 
     python3 -m unittest discover -s tests -p 'test_*.py'

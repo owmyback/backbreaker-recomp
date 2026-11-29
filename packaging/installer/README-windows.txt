@@ -39,6 +39,8 @@ Settings
     fullscreen=0         1 starts in full screen (F11 switches while playing)
     show_fps=0           1 shows the frame rate
     skip_intro=0         1 skips the logos at the start
+    timing_reports=0     1 writes where the time goes into the log: set it before you
+                         send a report about slow play, and play part of a match
 
 Title Update 2
   Backbreaker got a patch on Xbox Live: more plays, changed catching, kicking and player

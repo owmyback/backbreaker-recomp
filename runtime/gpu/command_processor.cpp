@@ -14,6 +14,7 @@
 #include "../frame_rate.h"
 #include "../platform.h"
 #include "../run_info.h"
+#include "../timing_reports.h"
 
 #include <atomic>
 #include <chrono>
@@ -623,7 +624,7 @@ namespace gpu
             // The game's frames are paced by this interrupt, so a late one makes an uneven frame.
             // BB_PRECISE_VBLANK=0: the plain sleep, late by up to 1-2 ms on Windows (for A/B runs)
             static const bool precise = !(getenv("BB_PRECISE_VBLANK") && getenv("BB_PRECISE_VBLANK")[0] == '0');
-            static const bool perfOn = getenv("BB_PERF") != nullptr;
+            const bool perfOn = timing_reports::perf();
             double lateSumMs = 0, lateMaxMs = 0;
             uint32_t vblanks = 0;
             for (;;)

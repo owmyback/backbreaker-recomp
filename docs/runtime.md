@@ -1220,6 +1220,13 @@ processor waits for the game), so the GPU runs while the CPU records instead of 
 timeline semaphores (a log line says so) the command processor waits at every fence instead.
 
 ## Renderer performance line
+`timing_reports=1` in `settings.ini` (or `--timing-reports 1` for one run) turns on everything in
+this section that a performance report needs: what `BB_PERF=1`, `BB_CP_TIME=1` and `BB_GPU_TIME=1`
+do, which a player on Windows has no easy way to set (#185; `runtime/timing_reports.h`). The
+variables still work, alone or with the setting, and `BB_GPU_TIME=2` or `3` keeps its extra detail.
+The log grows by a few lines a second with it on, so a player's report (the log's last 2 MiB) holds
+fewer minutes: a few minutes of play with part of a match is the report to ask for.
+
 `BB_PERF=1` adds one `[perf]` line per second (issue #73) that says where the renderer's time went:
 swaps and draws, the CPU time of the command processor thread (which also runs the renderer) and
 how much of it was spent polling in `WAIT_REG_MEM`, i.e. waiting for the game rather than working,

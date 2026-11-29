@@ -33,6 +33,7 @@
 #include "../video/presenter.h"
 #include "../video/vk_context.h"
 #include "../paths.h"
+#include "../timing_reports.h"
 
 #include <shaderc/shaderc.h>
 
@@ -140,7 +141,6 @@ namespace gpu::render
         // BB_PERF=1: one line per second of where the renderer thread's time went (issue #73)
         enum CpStep { kCpSetup, kCpConstants, kCpIndices, kCpVertices, kCpTextures, kCpEdram, kCpRecord, kCpExport, kCpSteps };
         const char* const kCpStepNames[kCpSteps] = { "setup", "constants", "indices", "vertices", "textures", "EDRAM sync", "pass+record", "export/after" };
-        const bool g_cpTime = getenv("BB_CP_TIME") != nullptr;
         struct PerfStats { uint64_t draws = 0, hashBytes = 0, uploads = 0, uploadBytes = 0, resolves = 0, writebacks = 0, flushes = 0;
                            uint64_t flushExport = 0, flushSync = 0, exportDraws = 0, pendingAdded = 0, gpuVertexCopies = 0, syncRetries = 0, chunks = 0,
                                     idleSubmits = 0, asyncFences = 0, asyncWaits = 0, copyInsAroundPending = 0,
@@ -167,10 +167,10 @@ namespace gpu::render
         // frames its time per frame, not the GPU's, decides whether the frame makes the vblank.
         struct CpTimer
         {
-            uint64_t t = g_cpTime ? __builtin_ia32_rdtsc() : 0;
+            uint64_t t = timing_reports::cpTime() ? __builtin_ia32_rdtsc() : 0;
             void step(CpStep k)
             {
-                if (!g_cpTime) return;
+                if (!timing_reports::cpTime()) return;
                 uint64_t n = __builtin_ia32_rdtsc();
                 g_perf.cpTicks[k] += n - t;
                 t = n;
@@ -3123,7 +3123,7 @@ void main()
             pli.pPushConstantRanges = &pcr;
             VK_CHECK(vkCreatePipelineLayout(D, &pli, nullptr, &g_layout));
 
-            if (getenv("BB_GPU_TIME"))
+            if (timing_reports::gpuTime())
             {
                 uint32_t n = 0;
                 vkGetPhysicalDeviceQueueFamilyProperties(C->gpu, &n, nullptr);
@@ -3132,8 +3132,8 @@ void main()
                 if (C->queueFamily < n && qf[C->queueFamily].timestampValidBits && C->props.limits.timestampPeriod > 0)
                 {
                     g_gpuTime = true;
-                    g_gpuTimeDetail = getenv("BB_GPU_TIME")[0] >= '2';
-                    g_gpuTimeDraws = getenv("BB_GPU_TIME")[0] >= '3';
+                    g_gpuTimeDetail = timing_reports::gpuTime() >= 2;
+                    g_gpuTimeDraws = timing_reports::gpuTime() >= 3;
                     g_tickMs = C->props.limits.timestampPeriod / 1e6;
                     g_gpuKindNames.assign(kGpuKindNames, kGpuKindNames + kGpuFixedKinds);
                     info("[render] BB_GPU_TIME: GPU timestamps by kind of work (%.1f ns ticks), in the [perf] lines", C->props.limits.timestampPeriod);
@@ -4446,7 +4446,7 @@ void main()
             uint32_t* fetch = other + 40;
             copySwapped(fetch, kFetchConstants, 192);
             cpt.step(kCpConstants);
-            if (g_cpTime) g_perf.cpBytes[kCpConstants] += kConstantsSize;
+            if (timing_reports::cpTime()) g_perf.cpBytes[kCpConstants] += kConstantsSize;
             IndexBuffer ib;
             int64_t minIndex = 0, maxIndex = int64_t(s.indexCount) - 1;
             if (s.indexSource == 0 || quads)
@@ -4454,7 +4454,7 @@ void main()
                 ib = indices(s, indexBase, indexSizeWord, quads);
                 if (!ib.ok) return false;
                 if (s.indexSource == 0) { minIndex = ib.minIndex; maxIndex = ib.maxIndex; }
-                if (g_cpTime) g_perf.cpBytes[kCpIndices] += uint64_t(ib.count) * (ib.type == VK_INDEX_TYPE_UINT32 ? 4 : 2);
+                if (timing_reports::cpTime()) g_perf.cpBytes[kCpIndices] += uint64_t(ib.count) * (ib.type == VK_INDEX_TYPE_UINT32 ? 4 : 2);
             }
             cpt.step(kCpIndices);
             minIndex += s.indexOffset;
@@ -4523,7 +4523,7 @@ void main()
                     off = copySpace(bytes + 16, 16, cacheIt ? gh : nullptr);
                     if (off == UINT64_MAX) return false;
                     std::memcpy(f.uploadMap + off, mem::physical(src), bytes);
-                    if (g_cpTime) g_perf.cpBytes[kCpVertices] += bytes;
+                    if (timing_reports::cpTime()) g_perf.cpBytes[kCpVertices] += bytes;
                     if (gh) geomObserve(*gh, src, srcEnd, stamp.gpuWrites);
                     if (gh && gh->pos != geometry::kNone)
                     {
@@ -4691,7 +4691,7 @@ void main()
             cpt.step(kCpRecord);
             if (memExport && g_exportMap)
                 for (auto [start, bytes] : exportRanges) std::memcpy(g_exportMap + start, mem::physical(start), bytes);
-            if (g_cpTime && memExport) for (auto [start, bytes] : exportRanges) g_perf.cpBytes[kCpExport] += bytes;
+            if (timing_reports::cpTime() && memExport) for (auto [start, bytes] : exportRanges) g_perf.cpBytes[kCpExport] += bytes;
             if (memExport)
             {
                 // Make the shader's writes to guest memory visible to the host and to later commands.
@@ -4976,7 +4976,7 @@ void main()
             savePipelineCacheSoon(t);
         }
         {
-            static const bool perfOn = getenv("BB_PERF") != nullptr;
+            const bool perfOn = timing_reports::perf();
             static double perfLast = 0, cpuLast = 0;
             static uint64_t faultsLast = 0;
             static uint64_t swaps = 0;
@@ -5031,7 +5031,7 @@ void main()
                              (unsigned long long)p.geomForward, (unsigned long long)p.geomWritten, (unsigned long long)p.geomOverBudget,
                              g_geomVertices.size(), g_geomIndices.size(), g_geomRing.written() / 1048576.0, check);
                     }
-                    if (g_cpTime)
+                    if (timing_reports::cpTime())
                     {
                         static uint64_t tscLast = 0;
                         static double tLast = 0;

@@ -36,6 +36,10 @@ namespace settings
         // The game's own frames a second and speed in the top-left corner (#146; what speed means:
         // gpu/frame_stats.h). Windowed runs only; --show-fps overrides it for one run.
         bool showFps = false;
+        // The timing reports in the log, for a performance report (#185; timing_reports.h): what
+        // BB_PERF=1, BB_CP_TIME=1 and BB_GPU_TIME=1 turn on. Windowed runs only;
+        // --timing-reports overrides it for one run.
+        bool timingReports = false;
     };
 
     // No file or no key: the defaults above. A value out of range gets a warning and the nearest

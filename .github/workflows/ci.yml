@@ -138,6 +138,12 @@ jobs:
       - name: Run run summary test
         run: ./build/run_info_test
 
+      - name: Build timing reports test (header-only, #185)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/timing_reports_test.cpp -o build/timing_reports_test
+
+      - name: Run timing reports test
+        run: ./build/timing_reports_test
+
       - name: Build unlock sound test (header-only)
         run: clang++ -std=c++20 -Wall -Wextra -O2 tests/system_sound_test.cpp -o build/system_sound_test
 

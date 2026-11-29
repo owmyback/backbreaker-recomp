@@ -36,7 +36,8 @@
         "anisotropy": "16",
         "native_720p": "1",
         "skip_intro": "0",
-        "show_fps": "0"
+        "show_fps": "0",
+        "timing_reports": "0"
       }
     }
   ],
@@ -112,6 +113,17 @@
         { "label": "On", "set": { "show_fps": "1" } }
       ],
       "defaults": { "show_fps": "0" }
+    },
+    {
+      "id": "timing_reports",
+      "label": "Timing Reports",
+      "group": "Game",
+      "help": "Writes where each second's time went into the log. Turn it on before sending a report about slow play.",
+      "choices": [
+        { "label": "Off", "set": { "timing_reports": "0" } },
+        { "label": "On", "set": { "timing_reports": "1" } }
+      ],
+      "defaults": { "timing_reports": "0" }
     },
     {
       "id": "native_720p",

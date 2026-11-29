@@ -73,6 +73,12 @@ namespace settings
                 if (text == "0" || text == "1") s.showFps = text == "1";
                 else warn("%s: show_fps=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.showFps));
             }
+            else if (key == "timing_reports")
+            {
+                std::string text = trim(eq + 1);
+                if (text == "0" || text == "1") s.timingReports = text == "1";
+                else warn("%s: timing_reports=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.timingReports));
+            }
             else if (key == "native_720p")
             {
                 std::string text = trim(eq + 1);
@@ -101,9 +107,9 @@ namespace settings
             return false;
         }
         std::fprintf(f, "width=%d\nheight=%d\nx=%d\ny=%d\nfullscreen=%d\nresolution_scale=%u\nfps=%u\nanisotropy=%u\nnative_720p=%d\nskip_intro=%d\n"
-                        "show_fps=%d\n",
+                        "show_fps=%d\ntiming_reports=%d\n",
                      s.width, s.height, s.x, s.y, int(s.fullscreen), s.resolutionScale, s.fps, s.anisotropy, int(s.native720p),
-                     int(s.skipIntro), int(s.showFps));
+                     int(s.skipIntro), int(s.showFps), int(s.timingReports));
         std::fclose(f);
         return true;
     }
