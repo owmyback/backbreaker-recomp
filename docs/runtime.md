@@ -624,6 +624,17 @@ in `runtime/log.h`); the tag after it says who wrote it - `[gpu]`, `[render]`, `
 `[video]`, `[capture]`. `tools/fps_report.py` reads a saved log of these lines into a dip report;
 it is under "Debugging aids" below.
 
+The top of a log says what the run is: `built from`, `[cpu]` (the CPU's name, its cores and
+hardware threads), the settings, and `[vulkan] device:` with the card and its driver. Every five
+minutes the GPU thread says it again on one line (`runtime/run_info.cpp`, #185), because a player's
+report carries only the last 2 MiB of the log and a long session's top is no longer in it:
+
+    [rt] [run] c5f8d6f (main, built 2026-11-28), Title Update 2, Linux; CPU AMD Ryzen 5 5600X 6-Core Processor (6 cores, 12 threads); graphics NVIDIA GeForce RTX 3070 (driver NVIDIA 566.36); resolution scale 2, 60 fps, anisotropic filtering 16x, matches at 1280x720
+
+For the same reason a line that could repeat without end is logged once per kind, not once per
+address: `[render] memory export stream` names each stream constant and format once, with the
+first buffer seen as its example (per buffer it was 70% of an hour's log).
+
 ## Vulkan validation
 `BB_VK_VALIDATION=1` runs the process under the Khronos validation layer; `2` adds the layer's
 info messages. `runtime/video/vk_context.cpp` installs one `VK_EXT_debug_utils` messenger, both

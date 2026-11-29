@@ -22,6 +22,7 @@
 #include "intro_movies.h"
 #include "log_file.h"
 #include "paths.h"
+#include "run_info.h"
 #include "settings.h"
 
 #include <algorithm>
@@ -491,6 +492,15 @@ int main(int argc, char** argv)
     // The installed layout keeps a log file (#146): started before the first line, so it has them all
     const std::string logFile = paths::logs().empty() ? std::string() : log_file::start(paths::logs());
     info("built from %s", build_id::line()); // first line of every log says what made it (#75)
+    // The same, the CPU, the graphics card and the settings come again on one line every few
+    // minutes (run_info.h): a player's report has only the end of a long log (#185)
+#ifdef _WIN32
+    const char* system = ", Windows";
+#else
+    const char* system = ", Linux";
+#endif
+    run_info::setBuild(std::string(build_id::line()) + BB_EXE(", disc version", ", Title Update 2") + system);
+    info("[cpu] %s", run_info::cpu().c_str());
     paths::printLayout();
     if (!logFile.empty())
         info("[log] this run's log: %s (the two runs before it: backbreaker.1.log, backbreaker.2.log)", logFile.c_str());
@@ -526,6 +536,8 @@ int main(int argc, char** argv)
          skipIntroArg >= 0 ? "--skip-intro" : headless ? "headless" : settingsName);
     info("[gpu] matches render at %s (%s)", native720p ? "1280x720" : "the game's 1152x640, stretched to 1280x720",
          native720pArg >= 0 ? "--native-720p" : headless ? "headless" : settingsName);
+    run_info::setSettings("resolution scale " + std::to_string(scale) + ", " + std::to_string(fps) + " fps, anisotropic filtering " +
+                          std::to_string(aniso) + "x, matches at " + (native720p ? "1280x720" : "1152x640") + (headless ? ", headless" : ""));
     // The game's own frame rate and speed on screen (#146); a window's overlay, so never headless
     const bool showFps = !headless && (showFpsArg >= 0 ? showFpsArg == 1 : file.showFps);
     overlay::setShowFps(showFps);

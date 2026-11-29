@@ -103,6 +103,11 @@ the crowd's atlas (#55), an image last resolved long ago (#140), and how far bel
 
     mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/resolve_tiles_test.cpp -o build/resolve_tiles_test && build/resolve_tiles_test
 
+The run on one log line (`runtime/run_info.cpp`, #185): a CPU's name tidied, its cores and threads in
+words, every piece on the line, and the line due every five minutes:
+
+    mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 -pthread tests/run_info_test.cpp runtime/run_info.cpp -o build/run_info_test && build/run_info_test
+
 The tools' own tests (`tests/test_*.py`; `tests/test_pkd.py` for `tools/pkd.py`) need no game files either:
 
     python3 -m unittest discover -s tests -p 'test_*.py'

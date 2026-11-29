@@ -1,5 +1,6 @@
 #include "vk_context.h"
 #include "../log.h"
+#include "../run_info.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -189,8 +190,16 @@ namespace vkctx
             }
             if (!c.gpu) return false;
             vkGetPhysicalDeviceProperties(c.gpu, &c.props);
-            info("[vulkan] device: %s (Vulkan %u.%u)", c.props.deviceName, VK_API_VERSION_MAJOR(c.props.apiVersion),
-                 VK_API_VERSION_MINOR(c.props.apiVersion));
+            // The driver's own name and version ("NVIDIA 566.36", "radv Mesa 25.2.4"): a report about
+            // one card's performance is about one driver's (#185)
+            VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+            VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+            props2.pNext = &driver;
+            vkGetPhysicalDeviceProperties2(c.gpu, &props2);
+            const std::string driverText = driver.driverName[0] ? std::string(driver.driverName) + " " + driver.driverInfo : std::string("unknown");
+            info("[vulkan] device: %s (Vulkan %u.%u), driver: %s", c.props.deviceName, VK_API_VERSION_MAJOR(c.props.apiVersion),
+                 VK_API_VERSION_MINOR(c.props.apiVersion), driverText.c_str());
+            run_info::setGraphics(std::string(c.props.deviceName) + " (driver " + driverText + ")");
 
             // Features the renderer uses (all supported by any current desktop GPU)
             VkPhysicalDeviceVulkan13Features have13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };

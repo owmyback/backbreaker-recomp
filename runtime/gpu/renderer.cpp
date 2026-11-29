@@ -4406,10 +4406,13 @@ void main()
                     uint64_t start = uint64_t(x & 0x3FFFFFFF) << 2, bytes = uint64_t(w & 0x7FFFFF) * sizes[(z >> 8) & 0x3F];
                     if (bytes && start < mem::kPhysicalSize)
                         exportRanges.push_back({ uint32_t(start), uint32_t(std::min<uint64_t>(bytes, mem::kPhysicalSize - start)) });
+                    // Logged once per kind of stream (the constant and its format word), with the first
+                    // buffer seen as the example. Per buffer address it was a line for every new
+                    // buffer the game allocates, 24,000 in an hour of play: 70% of a log (#185)
                     static std::set<std::pair<uint32_t, uint32_t>> seen;
-                    if (seen.insert({ x, z }).second)
-                        info("[render] memory export stream c%u: base %08X, %u elements, format %u (number format %u, endian %u%s)", c,
-                             (x & 0x3FFFFFFF) << 2, w & 0x7FFFFF, (z >> 8) & 0x3F, (z >> 16) & 7, z & 7, (z >> 19) & 1 ? ", red/blue swap" : "");
+                    if (seen.insert({ c, z }).second)
+                        info("[render] memory export stream c%u: format %u (number format %u, endian %u%s), first at base %08X with %u elements", c,
+                             (z >> 8) & 0x3F, (z >> 16) & 7, z & 7, (z >> 19) & 1 ? ", red/blue swap" : "", (x & 0x3FFFFFFF) << 2, w & 0x7FFFFF);
                 }
             // The staging copy-in below would undo a resolve writeback still pending in these ranges
             // (run, but not copied out yet): sync it first, before this draw records anything

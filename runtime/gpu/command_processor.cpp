@@ -13,6 +13,7 @@
 #include "../memory.h"
 #include "../frame_rate.h"
 #include "../platform.h"
+#include "../run_info.h"
 
 #include <atomic>
 #include <chrono>
@@ -654,6 +655,8 @@ namespace gpu
                          (unsigned long long)f, g_frontBuffer, g_frontWidth, g_frontHeight,
                          (unsigned long long)apu::xmaFramesDecoded(), (unsigned long long)vmb, (unsigned long long)pmb,
                          s.longestMs, s.speedPercent);
+                    if (run_info::due())
+                        info("%s", run_info::line().c_str()); // the top of the log again: a report has only its end (#185)
                     if (perfOn)
                     {
                         FramePacing p;

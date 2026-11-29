@@ -132,6 +132,12 @@ jobs:
       - name: Run log file test
         run: ./build/log_file_test
 
+      - name: Build run summary test (runtime/run_info.cpp alone, #185)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 -pthread tests/run_info_test.cpp runtime/run_info.cpp -o build/run_info_test
+
+      - name: Run run summary test
+        run: ./build/run_info_test
+
       - name: Build unlock sound test (header-only)
         run: clang++ -std=c++20 -Wall -Wextra -O2 tests/system_sound_test.cpp -o build/system_sound_test
 
