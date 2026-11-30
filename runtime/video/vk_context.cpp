@@ -244,7 +244,8 @@ namespace vkctx
             qci.pQueuePriorities = &priority;
             std::vector<const char*> exts = { VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
             if (surface) exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-            c.stencilExport = hasExtension(c.gpu, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
+            // BB_NO_STENCIL_EXPORT: as on NVIDIA, which doesn't have the extension (to test that path elsewhere)
+            c.stencilExport = hasExtension(c.gpu, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME) && !getenv("BB_NO_STENCIL_EXPORT");
             if (c.stencilExport) exts.push_back(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
             c.hostMemoryImport = hasExtension(c.gpu, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) &&
                                  have.features.vertexPipelineStoresAndAtomics;

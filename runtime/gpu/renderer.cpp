@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <bitset>
 #include <deque>
 #include <array>
 #include <cmath>
@@ -151,7 +152,7 @@ namespace gpu::render
         const char* const kCpStepNames[kCpSteps] = { "setup", "constants", "indices", "vertices", "textures", "EDRAM sync", "pass+record", "export/after" };
         struct PerfStats { uint64_t draws = 0, hashBytes = 0, uploads = 0, uploadBytes = 0, resolves = 0, writebacks = 0, flushes = 0;
                            uint64_t flushExport = 0, flushSync = 0, exportDraws = 0, pendingAdded = 0, gpuVertexCopies = 0, syncRetries = 0, chunks = 0,
-                                    idleSubmits = 0, asyncFences = 0, asyncWaits = 0, copyInsAroundPending = 0,
+                                    idleSubmits = 0, asyncFences = 0, asyncWaits = 0, copyInsAroundPending = 0, transferStencilDraws = 0, transferStencilHeld = 0,
                                     hashSkips = 0, passes = 0, barriers = 0, gpuMarksDropped = 0,
                                     transfers = 0, transferTiles = 0, exportBarriers = 0, transferTilesSkipped = 0, copiesReused = 0, bytesReused = 0,
                                     geomHits = 0, geomHitBytes = 0, geomNew = 0, geomNewBytes = 0, geomForward = 0, geomWritten = 0,
@@ -584,6 +585,7 @@ void main() {
             uint64_t memFull = 0;    // BB_DEBUG_RESOLVE_CHECK only: a hash of all of it
             uint32_t edramBase = 0, edramPitch = 0;
             bool edramDepth = false;
+            std::vector<uint32_t> stencilGen; // EDRAM depth targets: see g_tileStencilGen (empty until used)
             uint32_t edramFormat = 0; // xenos::ColorRenderTargetFormat, or xenos::DepthRenderTargetFormat for depth
             // EDRAM targets: it owned every tile of ownedRect (guest pixels) when tile ownership was at
             // generation ownedGen (see g_ownerGen)
@@ -1405,9 +1407,35 @@ void main() {
                    r.offset.x + int64_t(r.extent.width) <= o.offset.x + int64_t(o.extent.width) &&
                    r.offset.y + int64_t(r.extent.height) <= o.offset.y + int64_t(o.extent.height);
         }
+        // The stencil values an EDRAM tile may hold when its bits are read as depth and stencil: a
+        // bit for each value but 0, all set for any (a color target's bits). Kept by what writes
+        // the tile: stencil draws, depth clears, a color target taking it. Where the device has no
+        // VK_EXT_shader_stencil_export (NVIDIA), a transfer into a depth target draws once for each
+        // value its tiles may hold (transfer()).
+        std::bitset<256> g_tileStencil[2048];
+        // Counts the times a tile's stencil may have changed: a depth target whose Image::stencilGen
+        // has this number for a tile still holds the tile's stencil in its stencil plane, and a
+        // transfer of the tile into it has only the depth to bring. The target that owns a tile
+        // always holds it.
+        uint32_t g_tileStencilGen[2048];
+        const bool g_tileStencilGenSet = (std::fill_n(g_tileStencilGen, 2048, 1u), true); // 0: an image that never had the tile
+
         void setOwner(uint32_t tile, Image* t)
         {
-            if (g_owner[tile] != t) { g_owner[tile] = t; g_ownerGen++; }
+            if (g_owner[tile] == t) return;
+            g_owner[tile] = t;
+            g_ownerGen++;
+            // A color target's bits are the tile's stencil too when a depth target reads them: any
+            // value, and no depth target's stencil plane holds them. This has to be exact: the
+            // game clears color targets through 4x depth targets at the same tiles, with the
+            // color's low byte as the stencil reference, so the tiles such a clear covers only in
+            // part go color -> depth -> color, and a stencil lost on the way is the color's low
+            // byte lost (the black strip of #202).
+            if (t && !t->edramDepth)
+            {
+                g_tileStencil[tile].set();
+                g_tileStencilGen[tile]++;
+            }
         }
 
         struct EdramLayout { uint32_t sx, sy, tileSamplesX, tilesPerRow; };
@@ -1438,6 +1466,30 @@ void main() {
                 }
         }
 
+        // Every pixel of the tile is inside guest rectangle r of target t
+        bool tileInside(const Image& t, uint32_t tile, VkRect2D r)
+        {
+            if (!r.extent.width || !r.extent.height) return false;
+            EdramLayout l = edramLayout(t);
+            int32_t tw = int32_t(l.tileSamplesX / l.sx), th = int32_t(16 / l.sy); // tile size in pixels
+            int32_t rel = int32_t(tile - t.edramBase), x = rel % int32_t(l.tilesPerRow) * tw, y = rel / int32_t(l.tilesPerRow) * th;
+            return x >= r.offset.x && y >= r.offset.y && x + tw <= r.offset.x + int32_t(r.extent.width) &&
+                   y + th <= r.offset.y + int32_t(r.extent.height);
+        }
+
+        // Stencil values written inside guest rectangle r of depth target t, which owns those
+        // tiles (g_tileStencil, g_tileStencilGen); the tiles entirely inside `whole` hold nothing
+        // else afterwards
+        void noteStencil(Image& t, VkRect2D r, const std::bitset<256>& values, VkRect2D whole)
+        {
+            t.stencilGen.resize(2048);
+            forEachTile(t, r, [&](uint32_t tile) {
+                if (tileInside(t, tile, whole)) g_tileStencil[tile] = values;
+                else g_tileStencil[tile] |= values;
+                t.stencilGen[tile] = ++g_tileStencilGen[tile];
+            });
+        }
+
         void markWritten(Image* t, VkRect2D r)
         {
             if (!t || !t->edram || !r.extent.width || !r.extent.height || ownsAll(*t, r)) return;
@@ -1457,10 +1509,10 @@ void main() { vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2); gl_P
         // 8_8_8_8 has red in the low byte, 16-bit formats are their 16-bit integers, 32-bit floats
         // their bits; the 7e3 and 20e4 helpers are Xenia's (spirv_shader_translator_rb.cc, xenos.cc).
         const char* kTransferFs = R"(
-#if DEST_DEPTH
+#if DEST_DEPTH && STENCIL_EXPORT
 #extension GL_ARB_shader_stencil_export : require
 #endif
-layout(push_constant) uniform P { int dBase, dTpr, dSx, dSy, dTileX, sBase, sTpr, sSx, sSy, sTileX, scale; } p;
+layout(push_constant) uniform P { int dBase, dTpr, dSx, dSy, dTileX, sBase, sTpr, sSx, sSy, sTileX, scale, bit; } p;
 #if SRC_MSAA
 layout(set = 0, binding = 0) uniform sampler2DMS src;
 #if SRC_DEPTH
@@ -1556,14 +1608,20 @@ uvec2 readPacked(ivec2 sp, int ss) {
 }
 // Bits as EDRAM holds them -> the destination's format
 void writeUnpacked(uvec2 v) {
-#if DEST_DEPTH
+#if DEST_DEPTH && STENCIL_PASS == 1
+  if (((v.x >> uint(p.bit)) & 1u) == 0u) discard; // this draw sets one stencil bit where the source has it
+#elif DEST_DEPTH && STENCIL_PASS == 2
+  if ((v.x & 0xFFu) != uint(p.bit)) discard; // this draw writes one stencil value where the source has it
+#elif DEST_DEPTH
   uint d24 = v.x >> 8;
 #if DEST_FMT == 1
   gl_FragDepth = f20e4To32(d24);
 #else
   gl_FragDepth = float(d24 + (d24 >> 23)) * (1.0 / 16777216.0); // Xenia's UNorm24To32
 #endif
+#if STENCIL_EXPORT
   gl_FragStencilRefARB = int(v.x & 0xFFu);
+#endif
 #elif DEST_FMT == 0
   o = vec4((uvec4(v.x) >> uvec4(0, 8, 16, 24)) & 0xFFu) / 255.0;
 #elif DEST_FMT == 2
@@ -1596,9 +1654,15 @@ void main() {
   int ss;
 #if !CONVERT
   locate(x0 + xt, ys, f, sp, ss);
-#if DEST_DEPTH
+#if DEST_DEPTH && STENCIL_PASS == 1
+  if (((FETCH(srcStencil, sp, ss).r >> uint(p.bit)) & 1u) == 0u) discard;
+#elif DEST_DEPTH && STENCIL_PASS == 2
+  if (FETCH(srcStencil, sp, ss).r != uint(p.bit)) discard;
+#elif DEST_DEPTH
   gl_FragDepth = FETCH(src, sp, ss).r;
+#if STENCIL_EXPORT
   gl_FragStencilRefARB = int(FETCH(srcStencil, sp, ss).r);
+#endif
 #else
   o = FETCH(src, sp, ss);
 #endif
@@ -1622,7 +1686,7 @@ void main() {
         VkShaderModule g_transferVs = VK_NULL_HANDLE;
         VkSampler g_nearest = VK_NULL_HANDLE;
         // Source kind, destination kind, destination samples, source MSAA
-        std::map<std::tuple<uint32_t, uint32_t, uint32_t, bool>, VkPipeline> g_transferPipelines;
+        std::map<std::tuple<uint32_t, uint32_t, uint32_t, bool, uint32_t>, VkPipeline> g_transferPipelines;
 
         // What decides how a target's samples map to EDRAM bits: depth (0x100 | xenos::DepthRenderTargetFormat)
         // or the color format, with the formats that share a bit layout merged (8_8_8_8_GAMMA is
@@ -1644,13 +1708,15 @@ void main() {
             }
         }
 
-        VkPipeline transferPipeline(const Image& srcImage, const Image& dstImage)
+        // `stencilPass`: the pipeline of the draws that carry stencil where the device has no
+        // VK_EXT_shader_stencil_export (NVIDIA): 1 sets one bit, 2 writes one value (see transfer())
+        VkPipeline transferPipeline(const Image& srcImage, const Image& dstImage, uint32_t stencilPass = 0)
         {
             uint32_t srcKind = transferKind(srcImage), dstKind = transferKind(dstImage);
             bool srcMsaa = srcImage.samples > 1;
             uint32_t destSamples = dstImage.samples;
             VkFormat format = dstImage.format;
-            auto key = std::make_tuple(srcKind, dstKind, destSamples, srcMsaa);
+            auto key = std::make_tuple(srcKind, dstKind, destSamples, srcMsaa, stencilPass);
             auto it = g_transferPipelines.find(key);
             if (it != g_transferPipelines.end()) return it->second;
             bool depth = dstImage.edramDepth;
@@ -1665,7 +1731,7 @@ void main() {
                 dl.bindingCount = 3;
                 dl.pBindings = b;
                 VK_CHECK(vkCreateDescriptorSetLayout(D, &dl, nullptr, &g_transferSetLayout));
-                VkPushConstantRange pcr{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 44 };
+                VkPushConstantRange pcr{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48 };
                 VkPipelineLayoutCreateInfo pli{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
                 pli.setLayoutCount = 1;
                 pli.pSetLayouts = &g_transferSetLayout;
@@ -1683,7 +1749,8 @@ void main() {
             std::string src = "#version 450\n" + def("SRC_DEPTH", srcImage.edramDepth) + def("DEST_DEPTH", depth) + def("SRC_MSAA", srcMsaa) +
                               def("DEST_MSAA", destSamples > 1) + def("CONVERT", convert) + def("SRC_FMT", srcKind & 0xFF) +
                               def("DEST_FMT", dstKind & 0xFF) + def("SRC_WORDS", srcImage.edramWide ? 2 : 1) +
-                              def("DEST_WORDS", dstImage.edramWide ? 2 : 1) + kTransferFs;
+                              def("DEST_WORDS", dstImage.edramWide ? 2 : 1) + def("STENCIL_EXPORT", C->stencilExport) +
+                              def("STENCIL_PASS", stencilPass) + kTransferFs;
             std::string error;
             VkShaderModule fs = compile(src, shaderc_fragment_shader, "edram_transfer.frag", error);
             if (!fs) fatal("[render] EDRAM transfer fragment shader: %s", error.c_str());
@@ -1703,9 +1770,9 @@ void main() {
             ms.sampleShadingEnable = destSamples > 1;
             ms.minSampleShading = 1.0f;
             VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-            ds.depthTestEnable = ds.depthWriteEnable = depth;
+            ds.depthTestEnable = ds.depthWriteEnable = depth && !stencilPass;
             ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
-            ds.stencilTestEnable = depth && C->stencilExport;
+            ds.stencilTestEnable = depth; // without stencil export: the reference (0, then one bit at a time)
             ds.front = ds.back = { VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_REPLACE, VK_COMPARE_OP_ALWAYS, 0xFF, 0xFF, 0 };
             VkPipelineColorBlendAttachmentState att{};
             att.colorWriteMask = 0xF;
@@ -1743,14 +1810,56 @@ void main() {
             VK_CHECK(vkCreateGraphicsPipelines(D, g_pipelineCache, 1, &gci, nullptr, &pl));
             pipelineCreated();
             vkDestroyShaderModule(D, fs, nullptr);
-            info("[render] EDRAM transfer pipeline: %s %ux -> %s %ux%s", kindName(srcKind), srcImage.samples, kindName(dstKind), destSamples,
-                 convert ? " (through the EDRAM bits)" : "");
+            info("[render] EDRAM transfer pipeline: %s %ux -> %s %ux%s%s", kindName(srcKind), srcImage.samples, kindName(dstKind), destSamples,
+                 convert ? " (through the EDRAM bits)" : "", stencilPass == 1 ? ", a stencil bit" : stencilPass == 2 ? ", a stencil value" : "");
             return g_transferPipelines[key] = pl;
+        }
+
+        // The pixels of target t under the tiles in mask, as rectangles (guest pixels): runs of
+        // tiles along a row, joined with the same run in the rows below. What a transfer of those
+        // tiles has to shade. One box around them all was the whole target for a few tiles along
+        // two of its edges, which is what a clear that doesn't end on tile borders leaves to a
+        // transfer, and every draw of the transfer shaded all of it (#202: without stencil
+        // export there are up to 12 of them).
+        std::vector<VkRect2D> tileRects(const Image& t, const uint32_t mask[64])
+        {
+            EdramLayout l = edramLayout(t);
+            const int32_t tw = int32_t(l.tileSamplesX / l.sx), th = int32_t(16 / l.sy), perRow = int32_t(l.tilesPerRow);
+            struct Run { int32_t c0, c1, r0, r1; };
+            std::vector<Run> open, done;
+            auto has = [&](int32_t row, int32_t col) {
+                const uint32_t tile = t.edramBase + uint32_t(row * perRow + col);
+                return tile < 2048 && ((mask[tile >> 5] >> (tile & 31)) & 1);
+            };
+            const int32_t rows = (2048 - int32_t(t.edramBase) + perRow - 1) / perRow;
+            for (int32_t row = 0; row <= rows; row++)
+            {
+                std::vector<Run> now;
+                for (int32_t col = 0; row < rows && col < perRow; col++)
+                {
+                    if (!has(row, col)) continue;
+                    int32_t c1 = col;
+                    while (c1 + 1 < perRow && has(row, c1 + 1)) c1++;
+                    now.push_back({ col, c1, row, row });
+                    col = c1;
+                }
+                for (Run& o : open) // the same run in this row: one rectangle; else it ends here
+                {
+                    auto same = std::find_if(now.begin(), now.end(), [&](const Run& n) { return n.c0 == o.c0 && n.c1 == o.c1; });
+                    if (same == now.end()) done.push_back(o);
+                    else { same->r0 = o.r0; }
+                }
+                open = std::move(now);
+            }
+            std::vector<VkRect2D> rects;
+            for (const Run& r : done)
+                rects.push_back({ { r.c0 * tw, r.r0 * th }, { uint32_t((r.c1 - r.c0 + 1) * tw), uint32_t((r.r1 - r.r0 + 1) * th) } });
+            return rects;
         }
 
         // Copy the given EDRAM tiles from src into dst with the layout mapping, converting through
         // the raw EDRAM bits when the formats differ
-        void transfer(Image& src, Image& dst, const uint32_t mask[64], VkRect2D guestRect)
+        void transfer(Image& src, Image& dst, const uint32_t mask[64])
         {
             VkDeviceSize maskOff = uploadAlloc(256);
             if (maskOff == UINT64_MAX) { warnOnce("upload buffer full: EDRAM transfer skipped"); return; }
@@ -1775,13 +1884,13 @@ void main() {
             ri.colorAttachmentCount = depth ? 0 : 1;
             ri.pColorAttachments = &a;
             ri.pDepthAttachment = depth ? &a : nullptr;
-            ri.pStencilAttachment = depth && C->stencilExport ? &a : nullptr;
+            ri.pStencilAttachment = depth ? &a : nullptr;
             vkCmdBeginRendering(c, &ri);
             vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pl);
             // A state that is dynamic in this pipeline still has to be set before it is used, and
             // only then: the blend factors are One and Zero (no constant color), depth bias is off,
             // and there is no stencil state unless the transfer keeps the guest's stencil values.
-            if (depth && C->stencilExport)
+            if (depth)
             {
                 vkCmdSetStencilReference(c, VK_STENCIL_FACE_FRONT_BIT, 0);
                 vkCmdSetStencilReference(c, VK_STENCIL_FACE_BACK_BIT, 0);
@@ -1806,17 +1915,139 @@ void main() {
             if (srcDepth) C->cmdPushDescriptorSet(c, VK_PIPELINE_BIND_POINT_GRAPHICS, g_transferLayout, 0, 3, w);
             else { w[1] = w[2]; C->cmdPushDescriptorSet(c, VK_PIPELINE_BIND_POINT_GRAPHICS, g_transferLayout, 0, 2, w); }
             EdramLayout dl = edramLayout(dst), sl = edramLayout(src);
-            int32_t pc[11] = { int32_t(dst.edramBase), int32_t(dl.tilesPerRow), int32_t(dl.sx),          int32_t(dl.sy),
+            int32_t pc[12] = { int32_t(dst.edramBase), int32_t(dl.tilesPerRow), int32_t(dl.sx),          int32_t(dl.sy),
                                int32_t(dl.tileSamplesX), int32_t(src.edramBase), int32_t(sl.tilesPerRow), int32_t(sl.sx),
-                               int32_t(sl.sy),           int32_t(sl.tileSamplesX), int32_t(g_scale) };
+                               int32_t(sl.sy),           int32_t(sl.tileSamplesX), int32_t(g_scale),      0 };
             vkCmdPushConstants(c, g_transferLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc);
             VkViewport viewport{ 0, 0, float(dst.width), float(dst.height), 0.0f, 1.0f };
             vkCmdSetViewport(c, 0, 1, &viewport);
-            VkRect2D scissor = scaled(guestRect);
-            scissor.extent.width = std::min(scissor.extent.width, dst.width - std::min<uint32_t>(dst.width, scissor.offset.x));
-            scissor.extent.height = std::min(scissor.extent.height, dst.height - std::min<uint32_t>(dst.height, scissor.offset.y));
-            vkCmdSetScissor(c, 0, 1, &scissor);
-            vkCmdDraw(c, 3, 1, 0, 0);
+            auto setScissor = [&](VkRect2D guest) {
+                VkRect2D sc = scaled(guest);
+                sc.extent.width = std::min(sc.extent.width, dst.width - std::min<uint32_t>(dst.width, sc.offset.x));
+                sc.extent.height = std::min(sc.extent.height, dst.height - std::min<uint32_t>(dst.height, sc.offset.y));
+                vkCmdSetScissor(c, 0, 1, &sc);
+            };
+            std::vector<VkRect2D> rects = tileRects(dst, mask);
+            auto draw = [&] { // the tiles of the mask in use, a rectangle of them at a time
+                for (const VkRect2D& r : rects)
+                {
+                    setScissor(r);
+                    vkCmdDraw(c, 3, 1, 0, 0);
+                }
+            };
+            if (!depth || C->stencilExport)
+            {
+                draw();
+                vkCmdEndRendering(c);
+                return;
+            }
+            // No stencil export (NVIDIA): the shader can't write the stencil with the depth, and
+            // until #202 the tiles kept the destination image's old stencil, so what the game drew
+            // by stencil there went wrong (a black strip at the right of the picture with the
+            // players inside). The stencil takes draws of its own, in the samples the shader
+            // doesn't discard:
+            // - none for the tiles whose stencil this image still holds from the last time it had
+            //   them (stencilGen): the game swaps its depth buffer between two layouts several
+            //   times a frame, and the stencil rarely changes in between. Their draw writes the
+            //   depth only;
+            // - for the others, the first draw writes the depth and stencil 0 (the reference),
+            //   then one draw for each value the tiles may hold (g_tileStencil) writes it where
+            //   the source has that value;
+            // - and for tiles that may hold any value (a color target wrote them), one draw for
+            //   each of the 8 bits, where the source has the bit, with the write mask keeping
+            //   the other bits.
+            auto useMask = [&](const uint32_t m[64]) { // the tiles the next draws copy; false if the upload buffer is full
+                VkDeviceSize off = uploadAlloc(256);
+                if (off == UINT64_MAX) return false;
+                std::memcpy(frame().uploadMap + off, m, 256);
+                VkDescriptorBufferInfo info{ frame().upload, off, 256 };
+                VkWriteDescriptorSet wm{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                wm.dstBinding = 2;
+                wm.descriptorCount = 1;
+                wm.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                wm.pBufferInfo = &info;
+                C->cmdPushDescriptorSet(c, VK_PIPELINE_BIND_POINT_GRAPHICS, g_transferLayout, 0, 1, &wm);
+                rects = tileRects(dst, m);
+                return true;
+            };
+            dst.stencilGen.resize(2048);
+            uint32_t held[64] = {}, stale[64] = {}, anyMask[64] = {};
+            bool anyHeld = false, anyStale = false, any = false;
+            std::bitset<256> values;
+            for (uint32_t tile = 0; tile < 2048; tile++)
+            {
+                if (!((mask[tile >> 5] >> (tile & 31)) & 1)) continue;
+                const uint32_t bit = 1u << (tile & 31);
+                if (dst.stencilGen[tile] == g_tileStencilGen[tile]) { held[tile >> 5] |= bit; anyHeld = true; continue; }
+                stale[tile >> 5] |= bit;
+                anyStale = true;
+                if (g_tileStencil[tile].count() > 8) anyMask[tile >> 5] |= bit, any = true;
+                else values |= g_tileStencil[tile];
+            }
+            if (anyHeld && anyStale && !useMask(held)) // no room for the two masks: all the tiles the long way
+            {
+                std::memcpy(stale, mask, sizeof(stale));
+                anyHeld = false;
+                any = false;
+                values.reset();
+                for (uint32_t tile = 0; tile < 2048; tile++)
+                    if ((mask[tile >> 5] >> (tile & 31)) & 1)
+                    {
+                        if (g_tileStencil[tile].count() > 8) anyMask[tile >> 5] |= 1u << (tile & 31), any = true;
+                        else values |= g_tileStencil[tile];
+                    }
+            }
+            if (anyHeld)
+            {
+                vkCmdSetStencilWriteMask(c, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+                draw();
+                g_perf.transferStencilHeld++;
+                vkCmdSetStencilWriteMask(c, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
+                if (anyStale && !useMask(stale)) { warnOnce("upload buffer full: part of an EDRAM transfer skipped"); anyStale = false; }
+            }
+            if (anyStale)
+            {
+                draw();
+                values.reset(0);
+                if (values.any())
+                {
+                    vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, transferPipeline(src, dst, 2));
+                    for (int32_t v = 1; v < 256; v++)
+                    {
+                        if (!values[v]) continue;
+                        // Over the tiles that may hold this value only: after a clear those are
+                        // the few it covered in part, along the target's edges
+                        uint32_t with[64] = {};
+                        for (uint32_t tile = 0; tile < 2048; tile++)
+                            if (((stale[tile >> 5] >> (tile & 31)) & 1) && g_tileStencil[tile].count() <= 8 && g_tileStencil[tile][v])
+                                with[tile >> 5] |= 1u << (tile & 31);
+                        if (!useMask(with)) { warnOnce("upload buffer full: an EDRAM transfer's stencil values skipped"); break; }
+                        vkCmdSetStencilReference(c, VK_STENCIL_FACE_FRONT_AND_BACK, uint32_t(v));
+                        vkCmdPushConstants(c, g_transferLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 44, 4, &v);
+                        draw();
+                        g_perf.transferStencilDraws++;
+                    }
+                }
+                if (any && !useMask(anyMask))
+                {
+                    warnOnce("upload buffer full: an EDRAM transfer's stencil bits skipped");
+                    any = false;
+                }
+                if (any)
+                {
+                    vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, transferPipeline(src, dst, 1));
+                    vkCmdSetStencilReference(c, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
+                    for (int32_t bit = 0; bit < 8; bit++)
+                    {
+                        vkCmdSetStencilWriteMask(c, VK_STENCIL_FACE_FRONT_AND_BACK, 1u << bit);
+                        vkCmdPushConstants(c, g_transferLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 44, 4, &bit);
+                        draw();
+                        g_perf.transferStencilDraws++;
+                    }
+                }
+                for (uint32_t tile = 0; tile < 2048; tile++)
+                    if ((stale[tile >> 5] >> (tile & 31)) & 1) dst.stencilGen[tile] = g_tileStencilGen[tile];
+            }
             vkCmdEndRendering(c);
         }
 
@@ -1828,24 +2059,6 @@ void main() {
             int32_t tw = int32_t(l.tileSamplesX / l.sx), th = int32_t(16 / l.sy); // tile size in pixels
             int32_t x0 = r.offset.x / tw * tw, y0 = r.offset.y / th * th;
             int32_t x1 = (r.offset.x + int32_t(r.extent.width) + tw - 1) / tw * tw, y1 = (r.offset.y + int32_t(r.extent.height) + th - 1) / th * th;
-            return { { x0, y0 }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
-        }
-
-        // The pixels of target t covering the tiles in mask (a bounding box): what a transfer of
-        // those tiles has to shade
-        VkRect2D tilesRect(const Image& t, const uint32_t mask[64])
-        {
-            EdramLayout l = edramLayout(t);
-            int32_t tw = int32_t(l.tileSamplesX / l.sx), th = int32_t(16 / l.sy);
-            int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = 0, y1 = 0;
-            for (uint32_t tile = t.edramBase; tile < 2048; tile++)
-                if ((mask[tile >> 5] >> (tile & 31)) & 1)
-                {
-                    int32_t rel = int32_t(tile - t.edramBase), col = rel % int32_t(l.tilesPerRow), row = rel / int32_t(l.tilesPerRow);
-                    x0 = std::min(x0, col * tw), y0 = std::min(y0, row * th);
-                    x1 = std::max(x1, (col + 1) * tw), y1 = std::max(y1, (row + 1) * th);
-                }
-            if (x0 >= x1 || y0 >= y1) return { { 0, 0 }, { 0, 0 } };
             return { { x0, y0 }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
         }
 
@@ -1889,7 +2102,7 @@ void main() {
                     tc.amount += n;
                     tc.unit = "tiles";
                 }
-                transfer(*owner, *t, mask.data(), tilesRect(*t, mask.data()));
+                transfer(*owner, *t, mask.data());
                 for (uint32_t tile = 0; tile < 2048; tile++)
                     if ((mask[tile >> 5] >> (tile & 31)) & 1) setOwner(tile, t);
             }
@@ -4061,6 +4274,7 @@ void main()
                 uint32_t v = readRegister(RB_DEPTH_CLEAR);
                 VkClearAttachment a{ VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, {} };
                 a.clearValue.depthStencil = { clear::depth(s.depthFormat, v), clear::stencil(v) };
+                noteStencil(*depth, rect, std::bitset<256>().set(clear::stencil(v) & 0xFF), rect);
                 VkRect2D dr{ hostRect.offset, { std::min(hostRect.extent.width, depth->width - uint32_t(hostRect.offset.x)),
                                                 std::min(hostRect.extent.height, depth->height - uint32_t(hostRect.offset.y)) } };
                 VkClearRect r{ dr, 0, 1 };
@@ -4671,6 +4885,22 @@ void main()
                     covered = {};
                 for (int i = 0; i < 4; i++) syncTarget(color[i], edramRect, colorOverwritten[i] ? covered : VkRect2D{});
                 syncTarget(depth, edramRect, depthOverwritten ? covered : VkRect2D{});
+                if (depth && s.stencil)
+                {
+                    std::bitset<256> values; // what the draw may leave in the stencil plane
+                    auto note = [&](const StencilFace& f) {
+                        for (uint32_t op : { f.fail, f.zfail, f.zpass })
+                        {
+                            if (op == VK_STENCIL_OP_KEEP || !(f.writeMask & 0xFF)) continue;
+                            if ((f.writeMask & 0xFF) == 0xFF && op == VK_STENCIL_OP_ZERO) values.set(0);
+                            else if ((f.writeMask & 0xFF) == 0xFF && op == VK_STENCIL_OP_REPLACE) values.set(f.ref & 0xFF);
+                            else values.set(); // some bits only, or a value made from the one there
+                        }
+                    };
+                    note(s.front);
+                    if (s.stencilBackface) note(s.back);
+                    if (values.any()) noteStencil(*depth, edramRect, values, depthOverwritten ? covered : VkRect2D{});
+                }
             }
 
             cpt.step(kCpEdram);
@@ -5186,10 +5416,11 @@ void main()
                             parts += b;
                         }
                         info("[perf]   GPU time: busy %.0f ms, between submits %.0f ms; %llu passes, %llu barriers (+%llu after memory export), "
-                             "%llu EDRAM transfers (%llu tiles, %llu more skipped: overwritten)%s | %s",
+                             "%llu EDRAM transfers (%llu tiles, %llu more skipped: overwritten, %llu stencil draws, stencil held in %llu)%s | %s",
                              busy, p.gpuMs.size() > kGpuIdle ? p.gpuMs[kGpuIdle] : 0.0, (unsigned long long)p.passes, (unsigned long long)p.barriers,
                              (unsigned long long)p.exportBarriers, (unsigned long long)p.transfers, (unsigned long long)p.transferTiles,
-                             (unsigned long long)p.transferTilesSkipped,
+                             (unsigned long long)p.transferTilesSkipped, (unsigned long long)p.transferStencilDraws,
+                             (unsigned long long)p.transferStencilHeld,
                              p.gpuMarksDropped ? " (timestamps dropped: frame too long)" : "", parts.empty() ? "-" : parts.c_str());
                         if (!p.callsBy.empty())
                         {

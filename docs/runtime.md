@@ -635,6 +635,50 @@ For the same reason a line that could repeat without end is logged once per kind
 address: `[render] memory export stream` names each stream constant and format once, with the
 first buffer seen as its example (per buffer it was 70% of an hour's log).
 
+## Depth transfers without stencil export
+An EDRAM transfer into a depth target (see "EDRAM aliasing" in `docs/ROADMAP.md`) has to carry the
+stencil values with the depth. With `VK_EXT_shader_stencil_export` the transfer's shader writes
+both in one draw. NVIDIA's drivers don't have the extension. Until #202 the shader used it
+regardless there and the pipeline had no stencil attachment, so transferred tiles kept the
+destination image's old stencil: in matches, a black strip over the last 80 pixels (one EDRAM
+tile column) at the right of the 1280-wide picture, with the players drawn inside it.
+
+The stencil has to arrive exactly, and not only for stencil tests: the game clears color targets
+through 4x depth targets at the same tiles, with the color's low byte as the stencil reference.
+The tiles such a clear covers only in part go from the color target to the depth target and back,
+and a stencil lost on the way is the color's low byte lost.
+
+Without the extension the stencil takes draws of its own, in the samples the shader doesn't
+discard (`transfer()` in `runtime/gpu/renderer.cpp`):
+- none for the tiles whose stencil the destination still holds from the last time it had them.
+  `g_tileStencilGen` counts, for each of the 2048 tiles, the times its stencil may have changed,
+  and a depth target remembers the count it last held (`Image::stencilGen`). Their draw writes the
+  depth only;
+- for the other tiles, the first draw writes the depth and stencil 0, and then one draw for each
+  value the tiles may hold writes it where the source has that value, over the tiles that may
+  hold it only. `g_tileStencil` keeps the values that stencil draws and depth clears wrote to each
+  tile (the scene uses 0, 10, 19 and 255; a clear makes it its one value);
+- for tiles a color target wrote since (their bits can be anything), one draw for each of the 8
+  bits, with the write mask keeping the others.
+
+Every draw of a transfer, with or without the extension, covers the rectangles its tiles make
+up, not one box around them all: for the few tiles along two edges that a clear leaves to a
+transfer, the box was the whole target.
+
+`stencil draws` in the `GPU time` line counts them, and `stencil held in` the transfers that had
+tiles of the first kind. They are not free. GPU time for EDRAM transfers in live play, per frame:
+
+| Card and settings | With stencil export | Without, as first written | Without, now |
+| --- | --- | --- | --- |
+| RX 9070 XT, 30 fps mode, scale 2 (`BB_NO_STENCIL_EXPORT=1` for the last two) | 2.7 ms (3.3 before the rectangles) | 8.7 ms | 5.6 ms |
+| A10G, 60 fps mode, scale 2 | no such driver (2.9 ms with no stencil carried) | 6.1 ms | 4.7 ms |
+| A10G, 60 fps mode, scale 1 | no such driver | 2.6 ms | 2.4 ms |
+
+Most of what is left is color targets and depth targets over the same tiles, where the 8 draws
+carry bytes nobody reads; leaving a tile's stencil where it is until something reads it would
+remove them. `BB_NO_STENCIL_EXPORT=1` runs this path on a card that has the extension, to test it
+without an NVIDIA card: on the test route its picture matches the extension's.
+
 ## Vulkan validation
 `BB_VK_VALIDATION=1` runs the process under the Khronos validation layer; `2` adds the layer's
 info messages. `runtime/video/vk_context.cpp` installs one `VK_EXT_debug_utils` messenger, both
