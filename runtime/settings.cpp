@@ -87,6 +87,12 @@ namespace settings
                 if (text == "0" || text == "1") s.showFps = text == "1";
                 else warn("%s: show_fps=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.showFps));
             }
+            else if (key == "show_achievements")
+            {
+                std::string text = trim(eq + 1);
+                if (text == "0" || text == "1") s.showAchievements = text == "1";
+                else warn("%s: show_achievements=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.showAchievements));
+            }
             else if (key == "timing_reports")
             {
                 std::string text = trim(eq + 1);
@@ -127,9 +133,9 @@ namespace settings
             return false;
         }
         std::fprintf(f, "width=%d\nheight=%d\nx=%d\ny=%d\nfullscreen=%d\nresolution_scale=%u\nfps=%u\nanisotropy=%u\nnative_720p=%d\nskip_intro=%d\n"
-                        "show_fps=%d\ntiming_reports=%d\nmemory_export=%s\n",
+                        "show_fps=%d\nshow_achievements=%d\ntiming_reports=%d\nmemory_export=%s\n",
                      s.width, s.height, s.x, s.y, int(s.fullscreen), s.resolutionScale, s.fps, s.anisotropy, int(s.native720p),
-                     int(s.skipIntro), int(s.showFps), int(s.timingReports), name(s.memoryExport));
+                     int(s.skipIntro), int(s.showFps), int(s.showAchievements), int(s.timingReports), name(s.memoryExport));
         std::fclose(f);
         return true;
     }

@@ -12,12 +12,16 @@
 //
 // The player's list (the overlay and --achievements) leaves out the online achievements and
 // rescales the others to 1000 G (achievement_list.h); the game gets the title's own list.
+//
+// RecompLauncher, when it started the game, is told the same achievements as the player's list,
+// so without the online ones, and each new unlock among them (#178; recomp_achievements.h).
 #include "kernel.h"
 #include "import_support.h"
 #include "achievement_list.h"
 #include "spa.h"
 #include "xam_enum.h"
 #include "../log.h"
+#include "../recomp_achievements.h"
 
 #include <algorithm>
 #include <atomic>
@@ -174,6 +178,7 @@ namespace
         g_unlockCount.fetch_add(1, std::memory_order_release);
         saveStore();
         info("[xam] achievement unlocked: %s (%u G)", a->label.c_str(), a->gamerscore);
+        recomp_achievements::unlocked(id); // to RecompLauncher, if it started the game and has it in its list
     }
 
     // FILETIME (100 ns since 1601) of a unix time
@@ -262,6 +267,37 @@ namespace kernel
             out.push_back(std::move(v));
         }
         return out;
+    }
+
+    // RecompLauncher's list is the player's: the title's achievements without the online ones, which
+    // can't be earned here, so the launcher's Mastered can be reached. Their gamerscore is the
+    // title's own (what the disc says), not the player's list's 1000 G scale: the launcher turns
+    // gamerscore into its own points, and the title's values keep the total within 500 of them
+    // (achievement_list.h).
+    bool reportAchievementsToLauncher()
+    {
+        std::lock_guard guard(g_lock);
+        loadLocked();
+        std::vector<recomp_achievements::Native> list;
+        std::vector<uint32_t> earlier;
+        for (auto& shown : g_shown)
+        {
+            const auto* a = findAchievement(shown.id);
+            list.push_back({ a->id, a->label, a->description, a->gamerscore });
+            if (g_unlocked.count(a->id)) earlier.push_back(a->id);
+        }
+        if (list.empty()) return false; // no list was read: nothing to report
+        if (!recomp_achievements::start(list, earlier)) return false;
+        uint32_t gamerscore = 0, points = 0;
+        for (auto& a : list)
+        {
+            gamerscore += a.gamerscore;
+            points += achievement_list::launcherPoints(a.gamerscore);
+        }
+        info("[xam] RecompLauncher's list: %zu (%u G, %u of the launcher's points)", list.size(), gamerscore, points);
+        if (points > achievement_list::kLauncherPointsCap)
+            warn("[xam] that is over %u points: not the list achievement_list.h was made for", achievement_list::kLauncherPointsCap);
+        return true;
     }
 
     uint64_t achievementUnlockCount() { return g_unlockCount.load(std::memory_order_acquire); }

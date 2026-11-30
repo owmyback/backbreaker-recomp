@@ -43,6 +43,11 @@ namespace overlay
     // achievements list is open. Before the window opens.
     void setShowFps(bool on);
 
+    // The achievements list and the unlock pop-up (settings.ini show_achievements /
+    // --show-achievements, #178): off, F1 and the Guide button do nothing, no pop-up comes and no
+    // chime plays. The text-entry panel and the fps readout don't depend on it. Before the window opens.
+    void setShowAchievements(bool on);
+
     // Frees the GPU resources (device idle).
     void destroy(VkDevice device);
 

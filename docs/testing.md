@@ -113,6 +113,16 @@ The timing reports' switches (`runtime/timing_reports.h`, #185): what `BB_PERF`,
 
     mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/timing_reports_test.cpp -o build/timing_reports_test && build/timing_reports_test
 
+The channel to RecompLauncher (`runtime/recomp_achievements.h` and `.cpp`, #178): every line the
+runtime sends, what it reads of the launcher's, and a whole session against a socket the test
+listens on, with and without a launcher behind `RL_SESSION`:
+
+    mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 -pthread tests/recomp_achievements_test.cpp runtime/recomp_achievements.cpp -o build/recomp_achievements_test && build/recomp_achievements_test
+
+With game files, `tools/launcher_stand_in.py build/backbreaker --headless --timeout 60 --press "a@20,a@26"`
+plays the launcher's side for a real run and prints what the game sends: `hello`, the list of 26,
+an earlier unlock for each one in the store, and a `save_loaded` for each save the game opens.
+
 The tools' own tests (`tests/test_*.py`; `tests/test_pkd.py` for `tools/pkd.py`) need no game files either:
 
     python3 -m unittest discover -s tests -p 'test_*.py'

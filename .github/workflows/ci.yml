@@ -144,6 +144,12 @@ jobs:
       - name: Run timing reports test
         run: ./build/timing_reports_test
 
+      - name: Build RecompLauncher channel test (#178)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 -pthread tests/recomp_achievements_test.cpp runtime/recomp_achievements.cpp -o build/recomp_achievements_test
+
+      - name: Run RecompLauncher channel test
+        run: ./build/recomp_achievements_test
+
       - name: Build unlock sound test (header-only)
         run: clang++ -std=c++20 -Wall -Wextra -O2 tests/system_sound_test.cpp -o build/system_sound_test
 

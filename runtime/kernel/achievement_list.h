@@ -12,6 +12,11 @@
 //   10 -> 10, 20 -> 25, 30 -> 35, 40 -> 45, 60 -> 65, 80 -> 90, 90 -> 100, 100 -> 115
 // The table is checked against the title's list when it loads: for another title, or a list that
 // isn't the one it was made for, the title's own list is shown unchanged.
+//
+// RecompLauncher (#178) gets the same 26, with the gamerscore the title's list gives them, not the
+// 1000 G scale. It turns gamerscore into its own points (launcherPoints below), and the maintainer
+// set a game's total at no more than 500 of them on 2026-11-30, as its other games have: the
+// title's own values come to 445, the 1000 G scale's would come to 505.
 #include "spa.h"
 
 #include <cstdint>
@@ -37,6 +42,15 @@ namespace kernel::achievement_list
         { 27, 20, 25 }, { 29, 30, 35 },
         { 31, 80, 0 },  { 32, 20, 0 },   { 33, 20, 0 }, // online
     };
+
+    // What RecompLauncher makes of an Xbox 360 achievement's gamerscore (its Recomp Achievements
+    // README, "Points"): up to 10 G is 5 points, up to 30 G is 10, up to 75 G is 25, more is 50.
+    // Here to check the list's total against the cap, and for the log: the launcher does the sum.
+    constexpr uint32_t kLauncherPointsCap = 500;
+    constexpr uint32_t launcherPoints(uint32_t gamerscore)
+    {
+        return gamerscore <= 10 ? 5 : gamerscore <= 30 ? 10 : gamerscore <= 75 ? 25 : 50;
+    }
 
     inline const Entry* find(uint16_t id)
     {

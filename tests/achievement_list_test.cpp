@@ -1,5 +1,5 @@
 // Checks runtime/kernel/achievement_list.h: the player's achievements list without the online ones,
-// rescaled to 1000 G. No game files: the lists here are built from the header's own table. Build:
+// rescaled to 1000 G, and what the same achievements come to in RecompLauncher's points (#178). No game files: the lists here are built from the header's own table. Build:
 //   clang++ -std=c++20 -Wall -Wextra -O2 tests/achievement_list_test.cpp -o build/achievement_list_test
 #include "../runtime/kernel/achievement_list.h"
 
@@ -131,6 +131,26 @@ int main()
         expect(!matches(kTitleId, extra), "an id the table doesn't have doesn't match");
 
         expect(playerList(kTitleId, {}).empty(), "no achievements: none");
+    }
+
+    // RecompLauncher's points (#178): the launcher is sent the title's own gamerscore for the
+    // achievements shown, and the total it makes of them stays within the cap
+    {
+        expect(launcherPoints(0) == 5 && launcherPoints(10) == 5, "up to 10 G: 5 points");
+        expect(launcherPoints(11) == 10 && launcherPoints(30) == 10, "up to 30 G: 10 points");
+        expect(launcherPoints(31) == 25 && launcherPoints(75) == 25, "up to 75 G: 25 points");
+        expect(launcherPoints(76) == 50 && launcherPoints(200) == 50, "more: 50 points");
+        uint32_t own = 0, scaled = 0, online = 0;
+        for (const Entry& e : kEntries)
+        {
+            if (!e.shown) { online += launcherPoints(e.title); continue; }
+            own += launcherPoints(e.title);
+            scaled += launcherPoints(e.shown);
+        }
+        expect(own == 445, "the title's own gamerscore, without the online ones: 445 points, got " + std::to_string(own));
+        expect(own <= kLauncherPointsCap, "which is within the cap of 500");
+        expect(scaled == 505 && scaled > kLauncherPointsCap, "the 1000 G scale would be over it: 505, got " + std::to_string(scaled));
+        expect(own + online > kLauncherPointsCap, "and so would the title's list with the online ones");
     }
 
     printf("%d checks, %d failures\n", checks, failures);

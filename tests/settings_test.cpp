@@ -13,6 +13,7 @@
 //   - native_720p: 0 or 1, default 1; anything else the default
 //   - skip_intro: 0 or 1, default 0; anything else the default
 //   - timing_reports: 0 or 1, default 0; anything else the default
+//   - show_achievements: 0 or 1, default 0; anything else the default
 //   - memory_export: auto, import or staging, default auto; anything else the default
 //   - a file that can't be written: save returns false
 //
@@ -51,6 +52,7 @@ static uint32_t anisoOf(const char* name, const char* text) { return settings::l
 static bool nativeOf(const char* name, const char* text) { return settings::load(write(name, text)).native720p; }
 static bool skipOf(const char* name, const char* text) { return settings::load(write(name, text)).skipIntro; }
 static bool timingOf(const char* name, const char* text) { return settings::load(write(name, text)).timingReports; }
+static bool achievementsOf(const char* name, const char* text) { return settings::load(write(name, text)).showAchievements; }
 static settings::MemoryExport exportOf(const char* name, const char* text) { return settings::load(write(name, text)).memoryExport; }
 
 int main()
@@ -154,6 +156,16 @@ int main()
         a.timingReports = true;
         const std::string path = write("timingtrip.ini", "");
         ok(settings::save(a, path) && settings::load(path).timingReports, "round trip: timing_reports=1 kept");
+    }
+    ok(!achievementsOf("noachievements.ini", "width=2560\nheight=1362\nshow_fps=1\n"), "file without show_achievements: off");
+    ok(achievementsOf("achievements1.ini", " show_achievements = 1 \r\n"), "show_achievements=1 with spaces and CRLF");
+    ok(!achievementsOf("achievements0.ini", "show_achievements=0\n"), "show_achievements=0");
+    ok(!achievementsOf("achievementsword.ini", "show_achievements=on\n"), "show_achievements=on -> the default (0)");
+    {
+        settings::Settings a;
+        a.showAchievements = true;
+        const std::string path = write("achievementstrip.ini", "");
+        ok(settings::save(a, path) && settings::load(path).showAchievements, "round trip: show_achievements=1 kept");
     }
     {
         using settings::MemoryExport;

@@ -20,11 +20,15 @@ and Windows using XenonRecomp. Requires a legally owned disc image; no game data
 - **On Windows:** unzip the release's `Backbreaker-Recompiled-windows-x86_64.zip` and drag your
   disc image onto `Backbreaker-Recompiled.exe`. Its `README.txt` has the steps. Settings are in
   `%LOCALAPPDATA%\backbreaker-recomp\settings.ini` (`resolution_scale=2` sharpens the picture).
-- **Achievements:** F1, or the controller's Guide (PS) button, opens the list of achievements over
-  the game, and the same key or button closes it. On a Steam Deck the Steam button belongs to Steam
-  and there's no F1 key: in Steam, open the game's controller settings and map the back grip R4 to
-  the keyboard key F1 (#145). The list has the 26 achievements you can earn offline, worth 1000 G:
-  the three online ones are left out, since they can only be earned online.
+- **Achievements:** started from RecompLauncher, the game reports its unlocks to it, for the
+  launcher's own toasts, Beaten and Mastered, and leaderboards (Recomp Achievements, in alpha there;
+  #178). The game has its own list and "Achievement unlocked" pop-up too, off until you turn them
+  on: add `show_achievements=1` to `settings.ini`. F1, or the controller's Guide (PS) button, then
+  opens the list over the game, and the same key or button closes it. On a Steam Deck the Steam
+  button belongs to Steam and there's no F1 key: in Steam, open the game's controller settings and
+  map the back grip R4 to the keyboard key F1 (#145). Either way it is the 26 achievements you can
+  earn offline (1000 G in the game's own list): the three online ones are left out, since they can
+  only be earned online. Unlocks are recorded whether anything shows them or not.
 - **Naming a custom team (My Teams):** the game asks for the console's on-screen keyboard, and a
   panel with the text and a grid of keys opens over the game. Type on a keyboard and press Enter, or
   use the controller: d-pad and A pick the keys, X deletes, Y is a space, Start confirms, B cancels.
@@ -97,8 +101,8 @@ the game's own icon). On a Steam Deck:
    library in Gaming Mode; the controls work through Steam Input.
 4. Start with `fps=30` and `resolution_scale=1` in `~/.config/backbreaker-recomp/settings.ini`; the
    Deck's GPU is far smaller than a desktop's.
-5. For the achievements list, open the game's controller settings in Steam and map the back grip
-   **R4** to the keyboard key **F1**. Steam keeps the Steam (Guide) button for its own menu, and the
+5. For the game's own achievements list (`show_achievements=1` in `settings.ini` turns it on), open
+   the game's controller settings in Steam and map the back grip **R4** to the keyboard key **F1**. Steam keeps the Steam (Guide) button for its own menu, and the
    Deck has no F1 key, so the list has no other way to open there (#145). R4 then opens and
    closes it, and the d-pad moves through it.
 
@@ -191,6 +195,10 @@ Textures get 16x anisotropic filtering, which keeps the field sharp toward the h
 asks for it on only a few textures). `anisotropy=N` in `game/settings.ini` (1-16; 1 is the game's
 own) or `--anisotropy N` for one run changes it; headless runs use 1 unless given the flag.
 
+`show_achievements=1` in `game/settings.ini` (or `--show-achievements 1` for one run) turns on the
+game's own achievements list (F1) and unlock pop-up. They are off otherwise: RecompLauncher shows
+achievements for players who start the game from it (#178; `docs/runtime.md`, "Achievements").
+
 `show_fps=1` in `game/settings.ini` (or `--show-fps 1` for one run) shows the game's own frames a
 second, its speed and its longest frame in the top-left corner of the window (#146). Speed is game
 time over real time: the game counts a frame as at most 1/30 s, so a long frame slows it down even
@@ -209,7 +217,7 @@ In the window:
 - **F12** - save the picture you see as `screenshots/<date-time>.png`
 - **F10** - GPU frame capture (draws, shaders, render targets) of the next frame to `captures/frame_N/`
 - **F11** or **Alt+Enter** - borderless fullscreen; window size, position and fullscreen state are
-  remembered in `game/settings.ini`, next to the `resolution_scale`, `native_720p`, `fps`, `anisotropy`, `skip_intro` and `show_fps` above
+  remembered in `game/settings.ini`, next to the `resolution_scale`, `native_720p`, `fps`, `anisotropy`, `skip_intro`, `show_achievements` and `show_fps` above
 
 Everything else - headless runs, screenshots by frame number or by second, scripted input,
 controllers, the renderer's debug aids - is in [`docs/runtime.md`](docs/runtime.md).

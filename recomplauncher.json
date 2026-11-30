@@ -37,6 +37,7 @@
         "native_720p": "1",
         "skip_intro": "0",
         "show_fps": "0",
+        "show_achievements": "0",
         "timing_reports": "0",
         "memory_export": "auto"
       }
@@ -114,6 +115,17 @@
         { "label": "On", "set": { "show_fps": "1" } }
       ],
       "defaults": { "show_fps": "0" }
+    },
+    {
+      "id": "show_achievements",
+      "label": "In-Game Achievements",
+      "group": "Game",
+      "help": "The game's own achievements list (F1 or the Guide button) and unlock pop-up. Off, the launcher's achievements are the ones you see.",
+      "choices": [
+        { "label": "Off", "set": { "show_achievements": "0" } },
+        { "label": "On", "set": { "show_achievements": "1" } }
+      ],
+      "defaults": { "show_achievements": "0" }
     },
     {
       "id": "timing_reports",

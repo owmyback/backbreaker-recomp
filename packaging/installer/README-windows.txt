@@ -26,8 +26,8 @@ Install
 
 Play
   Start Backbreaker from the Start menu, or double-click Backbreaker-Recompiled.exe.
-  F11 switches full screen, F12 takes a screenshot, and F1 (or the controller's Guide button)
-  opens the list of achievements.
+  F11 switches full screen and F12 takes a screenshot. With show_achievements=1 in the
+  settings below, F1 (or the controller's Guide button) opens the list of achievements.
 
 Settings
   %LOCALAPPDATA%\backbreaker-recomp\settings.ini (paste that into Explorer's address bar). The
@@ -38,6 +38,8 @@ Settings
     fps=60               60, or 30 as on the console
     fullscreen=0         1 starts in full screen (F11 switches while playing)
     show_fps=0           1 shows the frame rate
+    show_achievements=0  1 turns on the game's own achievements list and unlock pop-up
+                         (RecompLauncher shows its own when it starts the game)
     skip_intro=0         1 skips the logos at the start
     timing_reports=0     1 writes where the time goes into the log: set it before you
                          send a report about slow play, and play part of a match

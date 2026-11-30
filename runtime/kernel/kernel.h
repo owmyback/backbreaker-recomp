@@ -31,6 +31,10 @@ namespace kernel
     // unlocks earned so far from dir (game/achievements). After the image and XEX header load.
     void initAchievements(const std::string& dir);
     void printAchievements(); // --achievements
+    // Tells RecompLauncher, when it started the game, the player's list and what is already earned
+    // (#178; recomp_achievements.h). After initAchievements, before the game runs. Returns whether
+    // the launcher is there.
+    bool reportAchievementsToLauncher();
 
     // For the in-window achievements overlay (runtime/video/overlay.cpp, #101)
     struct AchievementView

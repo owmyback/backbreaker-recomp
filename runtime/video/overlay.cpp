@@ -15,6 +15,7 @@
 #include "../hid/hid.h"
 #include "../kernel/kernel.h"
 #include "../log.h"
+#include "../recomp_achievements.h"
 
 #include <SDL3/SDL.h>
 
@@ -51,6 +52,7 @@ namespace overlay
         kernel::AchievementView g_toastItem;
         std::deque<kernel::AchievementView> g_toastQueue; // unlocks waiting for their pop-up
         bool g_dirty = true;
+        bool g_showAchievements = false; // the list and the pop-up (show_achievements, #178)
         bool g_showFps = false;        // the readout (#146)
         gpu::FrameSecond g_fps;        // what it shows
         bool g_fpsDirty = false;       // only the readout changed: its rectangle is uploaded alone
@@ -624,6 +626,8 @@ namespace overlay
         }
 
         // New unlocks join the queue; the pop-up shows them one after another, each with the chime.
+        // None joins while the pop-ups are off (show_achievements), or while RecompLauncher shows
+        // its own toast for them (#178): the list, if open, still shows them as unlocked.
         void updateToast()
         {
             uint64_t n = kernel::achievementUnlockCount();
@@ -632,9 +636,13 @@ namespace overlay
                 std::vector<uint16_t> ids = kernel::unlockedSince(g_seenUnlocks);
                 g_seenUnlocks = n;
                 refreshList();
+                const bool popUp = g_showAchievements && !recomp_achievements::quietToasts();
                 for (uint16_t id : ids)
                     for (auto& a : g_list)
-                        if (a.id == id) g_toastQueue.push_back(a);
+                        if (a.id == id && popUp) g_toastQueue.push_back(a);
+                if (!popUp && !ids.empty())
+                    info("[overlay] no pop-up for %zu unlock(s): %s", ids.size(),
+                         g_showAchievements ? "RecompLauncher shows its own" : "show_achievements is off");
                 g_dirty = true; // the list (if open) shows them as unlocked, the pop-up its "+N more"
             }
             const auto now = clock::now();
@@ -805,6 +813,7 @@ namespace overlay
         SDL_Keycode k = e.key.key;
         if (k == SDLK_F1)
         {
+            if (!g_showAchievements) return false; // the list is off (show_achievements): not our key
             if (!e.key.repeat) setOpen(!g_listOpen);
             return true;
         }
@@ -849,7 +858,7 @@ namespace overlay
             entryAction((presses & kA) ? g_entry.press() : text_entry::Action::None);
             return;
         }
-        if (presses & kGuide) { setOpen(!g_listOpen); return; }
+        if ((presses & kGuide) && g_showAchievements) { setOpen(!g_listOpen); return; }
         if (!g_listOpen) return;
         if (presses & (kB | kBack))
         {
@@ -939,6 +948,8 @@ namespace overlay
         if (g_toast) blitRect(cmd, dst, g_toastRect);
         if (fpsShown) blitRect(cmd, dst, g_fpsRect);
     }
+
+    void setShowAchievements(bool on) { g_showAchievements = on; }
 
     void setShowFps(bool on)
     {

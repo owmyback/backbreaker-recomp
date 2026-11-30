@@ -876,7 +876,13 @@ flag and their unlock time, as in Xenia, so the game knows they are done.
 
 The game has no achievements screen of its own: on the console that was the system Guide's, and
 the game does not even import `XamShowAchievementsUI`. The runtime draws one instead (#101,
-`runtime/video/overlay.cpp`):
+`runtime/video/overlay.cpp`). It is **off unless the player turns it on**: `show_achievements=1` in
+`settings.ini`, or `--show-achievements 1` for one run (#178). RecompLauncher shows achievements
+for players who start the game from it (see "RecompLauncher" below); the setting is for players who
+don't. Off, F1 and the Guide button do nothing, and no pop-up comes and no sound plays; unlocks are
+recorded all the same, and `--achievements` prints them. The log says which it is:
+`[overlay] the game's own achievements list and pop-up are off: show_achievements=1 turns them on`.
+With it on:
 - **F1**, or the controller's **Guide (PS) button**, opens the achievements list over the game:
   every achievement with its icon (from the SPA), gamerscore, description, and the unlock date of
   the earned ones; secret ones show as "Secret achievement" until earned; totals at the top.
@@ -931,6 +937,44 @@ present (the unlock counter).
 
 `--achievements` prints the same list in the terminal and exits without starting the game (run it
 from the repo root).
+
+### RecompLauncher (Recomp Achievements)
+A game started from RecompLauncher reports its unlocks to it (#178), and the launcher does the
+rest: its own toast, the game marked Beaten and Mastered on the player's profile, the leaderboards.
+The runtime never talks to accounts or servers, only to the launcher that started it. Started any
+other way, none of this runs.
+
+- **The channel.** The launcher starts the game with `RL_SESSION` set to a local socket (Linux) or
+  a named pipe (Windows), and each side sends one JSON object per line
+  ([Recomp Achievements](https://github.com/elripalda/RecompAchievements), `docs/SPEC.md`, version 1).
+  `runtime/recomp_achievements.h` and `.cpp` are the runtime's own client for it, written from that
+  description with none of the library's code: the library's licence has a clause GPLv3 doesn't
+  allow on a linked work.
+- **What is sent.** `hello` on connect; `native_list`, the achievements with their id, name,
+  description and gamerscore; one `native` with `"earlier": true` for each already earned (the
+  launcher keeps those as Casual, so they can't move anyone up a leaderboard); `native` with the
+  frame number for each new unlock; `save_loaded` when the game opens a save it has (it writes saves
+  with "create always", so an open is a load).
+- **The list is the player's**: the 26 achievements that can be earned offline, without the three
+  online ones, so Mastered can be reached. An unlock of one outside the list is not sent. Their
+  gamerscore is the title's own (880 G), not the 1000 G scale. The launcher turns gamerscore into
+  its own points (up to 10 G is 5, up to 30 G is 10, up to 75 G is 25, more is 50), and the list is
+  to come to no more than 500 of them, as the launcher's other games do: the title's values come to
+  445, the 1000 G scale's would be 505 (`achievement_list.h`; `tests/achievement_list_test.cpp`
+  checks both). The log has the sum: `[xam] RecompLauncher's list: 26 (880 G, 445 of the launcher's points)`.
+- **What is read.** `quiet`: the launcher shows the toast, so the runtime's own pop-up and sound
+  stay away even with `show_achievements=1` (the list still opens). The launcher's other messages
+  are for memory rules and are ignored.
+- **When it goes wrong.** `RL_SESSION` set with nothing behind it, or a launcher that goes away
+  mid-game, gets one warning in the log and the game plays on. Unlocks are always written to the
+  store first, so the next session reports them as earlier ones.
+- **Testing.** `tests/recomp_achievements_test.cpp` checks every line's text, the reading of the
+  launcher's lines and a whole session against a socket of its own, without game files.
+  `tools/launcher_stand_in.py <the game and its arguments>` plays the launcher's side for a real
+  run and prints what the game sends (Linux).
+- **Not there yet.** The launcher's side needs Backbreaker listed on recomplauncher.com with its
+  list (`{"format": 1, "game": "<its id>", "source": "native", "console": "x360"}`), and Recomp
+  Achievements is in alpha with testers: nothing here has been seen in the launcher itself.
 
 The other XGI messages the game sends: `XUserSetContext` (0x000B0006) and `XUserSetPropertyEx`
 (0x000B0007) for presence and stats (nothing to do offline), and `XUserReadStats` (0x000B0021),

@@ -13,6 +13,7 @@
 #include "../memory.h"
 #include "../frame_rate.h"
 #include "../platform.h"
+#include "../recomp_achievements.h"
 #include "../run_info.h"
 #include "../timing_reports.h"
 
@@ -442,6 +443,7 @@ namespace gpu
                 capture::onSwap(g_frames, g_frontBuffer, g_frontWidth, g_frontHeight);
                 render::onSwap(g_frontBuffer, g_frontWidth, g_frontHeight, g_frames); // before publishFrame
                 video::publishFrame(g_frontBuffer, g_frontWidth, g_frontHeight, g_frames);
+                recomp_achievements::frame(g_frames); // RecompLauncher's messages, if it started the game (#178)
                 return;
             }
             case PM4_SET_BIN_MASK:

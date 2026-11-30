@@ -10,6 +10,7 @@
 #include "import_support.h"
 #include "xam_enum.h"
 #include "../log.h"
+#include "../recomp_achievements.h"
 
 #include <algorithm>
 #include <array>
@@ -268,6 +269,9 @@ GUEST_IMPORT(XamContentCreateEx)
         g_open[key] = device;
         info("[xam] content %s: %s \"%s\" as %s: (%s)", disposition == 1 ? "created" : "opened", c.fileName.c_str(),
              toUtf8(c.displayName).c_str(), root.c_str(), path.string().c_str());
+        // A save the game opens is one it loads (it writes them with "create always"): RecompLauncher
+        // is told, so an unlock straight after a load isn't counted as Ranked (#178)
+        if (disposition == 2 && c.contentType == kSavedGame) recomp_achievements::saveLoaded();
     }
     else
         info("[xam] content create/open of \"%s\" (flags %X) failed: %u", c.fileName.c_str(), flags, result);
