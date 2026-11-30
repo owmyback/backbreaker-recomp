@@ -152,7 +152,7 @@
       "id": "memory_export",
       "label": "Memory Export",
       "group": "Advanced",
-      "help": "How the graphics card hands animated geometry back to the game. Try Staging if matches run slowly on an NVIDIA card.",
+      "help": "How the graphics card hands animated geometry back to the game. Automatic picks the fastest way for your card; the others are for comparing.",
       "choices": [
         { "label": "Automatic", "set": { "memory_export": "auto" } },
         { "label": "Imported", "set": { "memory_export": "import" } },

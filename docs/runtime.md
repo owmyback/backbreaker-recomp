@@ -1277,12 +1277,36 @@ writebacks write into guest memory. The renderer has two ways to get them there
 
 `memory_export=staging` in `settings.ini` (or `--memory-export staging` for one run) chooses the
 staging buffer where the import would work; `import` and `auto` (the default) import where the
-driver takes it. It exists because of #185: on an RTX 3070 a memory export pass into imported
-memory takes 6.6 ms of GPU time, against 0.22 ms on a Radeon RX 9070 XT, whatever it draws, and a
-frame has three. Whether the staging buffer is faster on NVIDIA is not known yet; `auto` is there
-so the default can become per graphics card once it is. To compare the two on one machine, run a
-match with timing reports on each way and read `draw (no attachments: memory export)` in the
-`GPU time` lines: milliseconds, then the number of passes.
+driver takes it.
+
+### Through video memory on NVIDIA
+Both buffers are system memory, and on NVIDIA a vertex shader's stores into system memory are slow
+(#185). Measured as GPU time per memory export draw, each writing about 55 KB, 132 of them a frame:
+
+| Card | Stores into the guest memory buffer | Stores into video memory |
+| --- | --- | --- |
+| Radeon RX 9070 XT (RADV, staging) | 4.8 us | 6.2 us with the copy |
+| RTX 3070 (Windows, import or staging) | 146 us | not measured |
+| A10G (Linux, driver 595.99, import) | 307 us | 8 us; 20 us with the copy |
+
+So with `memory_export=auto` on an NVIDIA card, export shaders store into a third buffer, in video
+memory and as large as guest memory so that addresses stay offsets (`g_exportMirror`, 512 MB), and
+the barrier that follows a run of export draws comes with one `vkCmdCopyBuffer` of the run's ranges
+into the guest memory buffer, imported or staging. The log says `memory export through video
+memory (an NVIDIA card)`. On the A10G in 60 fps mode, a frame's export draws went from 38 ms of
+GPU time to 2.2-2.7 ms, and the match from 19 fps to between 47 and 60 at resolution scale 1
+(medians of runs on a 4-core machine whose GPU is then idle half the time). `memory_export=import` or `staging` keeps the stores going straight into that buffer on
+every card, to compare; `BB_EXPORT_MIRROR=1` turns the video memory buffer on for any card and `0`
+off.
+
+The copy carries whole ranges, so this relies on an export draw writing every word of its streams.
+This game's do: `BB_EXPORT_COVERAGE=1` (staging buffer only; one GPU wait per export draw, so very
+slow) fills each range with a pattern before the draw and logs what is left of it afterwards, and
+found none in 280,000 draws of the test route. Run it again if export draws ever look wrong in a
+scene the route doesn't reach.
+
+To compare ways on one machine, run a match with timing reports on each and read `draw (no
+attachments: memory export)` in the `GPU time` lines: milliseconds, then the number of runs.
 
 ## Renderer performance line
 `timing_reports=1` in `settings.ini` (or `--timing-reports 1` for one run) turns on everything in

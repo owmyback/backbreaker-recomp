@@ -93,11 +93,13 @@ namespace gpu::render
         // same addresses; export stream ranges are copied in before and out after each draw
         uint8_t* g_exportMap = nullptr;
         // memory_export=staging (#185): the staging buffer even where guest memory can be imported.
-        // On an RTX 3070 a memory export pass into imported memory takes 6.6 ms of GPU time
-        // against 0.22 on a Radeon, whatever it draws; whether the buffer is faster there is what
-        // the setting is for finding out.
+        // It was added to find out whether the import made NVIDIA's memory export draws slow: it
+        // didn't (both buffers are system memory: see g_exportMirror).
         bool g_stagingAsked = false;
         std::string g_stagingSource;
+        // memory_export=import or staging: export shaders store straight into that buffer on every
+        // card (auto lets NVIDIA go through video memory: g_exportMirror)
+        bool g_exportDirectAsked = false;
 
         void warnOnce(const std::string& what)
         {
@@ -916,13 +918,40 @@ void main() {
         bool g_exportBatching = false; // recording an export draw that may follow the pending ones without a barrier
         std::vector<std::pair<uint32_t, uint32_t>> g_unbarrieredExports; // [start, end) written since the last barrier
 
+        // Memory export through video memory (#185). On NVIDIA, a vertex shader's stores into
+        // system memory are slow, and both guest memory buffers are system memory, imported or
+        // staging: an export draw of 55 KB took 307 us of GPU time on an A10G (146 on an RTX 3070,
+        // 5 on a Radeon RX 9070 XT), 132 draws a frame. The same stores into video memory took 8.
+        // So there the export shaders store into this buffer, as large as guest memory so that
+        // addresses stay offsets, and the barrier after a run of export draws comes with a copy
+        // of the run's ranges into the guest memory buffer: 20 us a draw on the A10G with the
+        // copy, 2.6 ms of GPU time a frame where it was 38.
+        // The copy carries whole ranges, so this relies on an export draw writing every word of
+        // its streams, as this game's do (BB_EXPORT_COVERAGE=1 counts the words one leaves).
+        // On by default on NVIDIA when memory_export is auto; BB_EXPORT_MIRROR=1 or 0 says
+        // otherwise on any card.
+        VkBuffer g_exportMirror = VK_NULL_HANDLE;
+        VkDeviceMemory g_exportMirrorMemory = VK_NULL_HANDLE;
+
         void exportBarrier(VkCommandBuffer c)
         {
             VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
             mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
             mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-            vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                 VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            VkPipelineStageFlags from = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            if (g_exportMirror && !g_unbarrieredExports.empty())
+            {
+                VkMemoryBarrier rb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+                rb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                rb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                vkCmdPipelineBarrier(c, from, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &rb, 0, nullptr, 0, nullptr);
+                std::vector<VkBufferCopy> regions; // separate ranges: draws that write the same bytes don't share a barrier
+                for (auto [s0, s1] : g_unbarrieredExports) regions.push_back({ s0, s0, s1 - s0 });
+                vkCmdCopyBuffer(c, g_exportMirror, g_guestMem, uint32_t(regions.size()), regions.data());
+                mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                from = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            }
+            vkCmdPipelineBarrier(c, from, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
             g_exportBarrierPending = false;
             g_unbarrieredExports.clear();
             g_perf.exportBarriers++;
@@ -2974,7 +3003,8 @@ void main()
             VkDeviceSize size = mem::kPhysicalSize;
             VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
             bci.size = size;
-            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT; // vertex fetches of pending writes
+            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | // vertex fetches of pending writes
+                        VK_BUFFER_USAGE_TRANSFER_DST_BIT; // exports copied out of video memory (g_exportMirror)
             VK_CHECK(vkCreateBuffer(D, &bci, nullptr, &g_guestMem));
             VkMemoryRequirements req;
             vkGetBufferMemoryRequirements(D, g_guestMem, &req);
@@ -3024,7 +3054,8 @@ void main()
             VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
             bci.pNext = &ext;
             bci.size = size;
-            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT; // vertex fetches of pending writes
+            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | // vertex fetches of pending writes
+                        VK_BUFFER_USAGE_TRANSFER_DST_BIT; // exports copied out of video memory (g_exportMirror)
             VK_CHECK(vkCreateBuffer(D, &bci, nullptr, &g_guestMem));
             VkMemoryRequirements req;
             vkGetBufferMemoryRequirements(D, g_guestMem, &req);
@@ -3049,6 +3080,40 @@ void main()
             }
             g_memExportReady = true;
             info("[render] guest physical memory imported (%llu MB) for memory export", (unsigned long long)(size >> 20));
+        }
+
+        // The buffer in video memory that export shaders store into where stores into system memory
+        // are slow (g_exportMirror). After the guest memory buffer exists; once.
+        void createExportMirror()
+        {
+            static bool tried = false;
+            if (tried || !g_memExportReady) return;
+            tried = true;
+            const char* env = getenv("BB_EXPORT_MIRROR");
+            const bool nvidia = C->props.vendorID == 0x10DE;
+            if (!(env ? atoi(env) != 0 : nvidia && !g_exportDirectAsked)) return;
+            if (getenv("BB_EXPORT_COVERAGE")) return; // that check reads the staging buffer the shaders then have to write
+            VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bci.size = mem::kPhysicalSize;
+            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            VK_CHECK(vkCreateBuffer(D, &bci, nullptr, &g_exportMirror));
+            VkMemoryRequirements req;
+            vkGetBufferMemoryRequirements(D, g_exportMirror, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = C->findMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (mai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(D, &mai, nullptr, &g_exportMirrorMemory) != VK_SUCCESS ||
+                vkBindBufferMemory(D, g_exportMirror, g_exportMirrorMemory, 0) != VK_SUCCESS)
+            {
+                warn("[render] no %llu MB of video memory for memory export: export shaders store into guest memory's buffer (slow on NVIDIA)",
+                     (unsigned long long)(mem::kPhysicalSize >> 20));
+                vkDestroyBuffer(D, g_exportMirror, nullptr);
+                g_exportMirror = VK_NULL_HANDLE;
+                return;
+            }
+            info("[render] memory export through video memory (%s): export shaders store into a %llu MB buffer there, and each run's "
+                 "ranges are copied to guest memory",
+                 env ? "BB_EXPORT_MIRROR" : "an NVIDIA card", (unsigned long long)(mem::kPhysicalSize >> 20));
         }
 
         // Submit what is recorded and wait for it, then keep recording in the same frame context
@@ -3218,7 +3283,9 @@ void main()
                 dai.descriptorSetCount = 1;
                 dai.pSetLayouts = &g_setLayouts[0];
                 VK_CHECK(vkAllocateDescriptorSets(D, &dai, &f.buffers));
+                createExportMirror();
                 VkDescriptorBufferInfo bufs[5] = { { f.upload, 0, uploadTotal }, { f.upload, 0, 4096 }, { f.upload, 0, 4096 }, { f.upload, 0, 928 },
+                                                   g_exportMirror ? VkDescriptorBufferInfo{ g_exportMirror, 0, mem::kPhysicalSize } :
                                                    g_memExportReady ? VkDescriptorBufferInfo{ g_guestMem, 0, mem::kPhysicalSize }
                                                                     : VkDescriptorBufferInfo{ f.upload, 0, 256 } };
                 VkWriteDescriptorSet w[5]{};
@@ -4701,8 +4768,17 @@ void main()
             else
                 vkCmdDraw(c, s.indexCount, 1, 0, 0);
             cpt.step(kCpRecord);
+            // BB_EXPORT_COVERAGE (#185; staging buffer only): does an export draw write every word of
+            // its streams, as g_exportMirror's copy needs? The ranges start as a pattern, and what is
+            // left of it after the draw counts. One GPU wait per export draw.
+            static const bool coverage = getenv("BB_EXPORT_COVERAGE") != nullptr;
+            constexpr uint32_t kUnwritten = 0xA5C3E1F7;
             if (memExport && g_exportMap)
-                for (auto [start, bytes] : exportRanges) std::memcpy(g_exportMap + start, mem::physical(start), bytes);
+                for (auto [start, bytes] : exportRanges)
+                {
+                    if (coverage) std::fill_n((uint32_t*)(g_exportMap + start), bytes / 4, kUnwritten);
+                    else std::memcpy(g_exportMap + start, mem::physical(start), bytes);
+                }
             if (timing_reports::cpTime() && memExport) for (auto [start, bytes] : exportRanges) g_perf.cpBytes[kCpExport] += bytes;
             if (memExport)
             {
@@ -4716,11 +4792,32 @@ void main()
                 g_exportBarrierPending = true; // recorded before whatever comes next, unless that is another export draw
                 for (auto [start, bytes] : exportRanges) g_unbarrieredExports.push_back({ start, start + bytes });
                 g_perf.exportDraws++;
-                static const bool waitPerExport = getenv("BB_EXPORT_WAIT") != nullptr; // the old way, for A/B runs
+                static const bool waitPerExport = getenv("BB_EXPORT_WAIT") != nullptr || coverage; // the old way, for A/B runs
                 if (waitPerExport)
                 {
                     g_perf.flushExport++;
                     flushAndWait();
+                    if (coverage && g_exportMap)
+                    {
+                        static uint64_t draws = 0, partial = 0, words = 0, left = 0;
+                        uint64_t leftHere = 0;
+                        for (auto [start, bytes] : exportRanges)
+                        {
+                            uint32_t* m = (uint32_t*)(g_exportMap + start);
+                            const uint32_t* g = (const uint32_t*)mem::physical(start);
+                            words += bytes / 4;
+                            for (uint32_t i = 0; i < bytes / 4; i++)
+                                if (m[i] == kUnwritten) { m[i] = g[i]; leftHere++; }
+                        }
+                        draws++;
+                        left += leftHere;
+                        if (leftHere && partial++ < 20)
+                            info("[render] export coverage: a draw of %u indices left %llu words unwritten (%zu streams, first at %08X with %u bytes)",
+                                 s.indexCount, (unsigned long long)leftHere, exportRanges.size(), exportRanges[0].first, exportRanges[0].second);
+                        if (draws % 5000 == 0)
+                            info("[render] export coverage: %llu draws, %llu left words unwritten; %llu of %llu words unwritten in all",
+                                 (unsigned long long)draws, (unsigned long long)partial, (unsigned long long)left, (unsigned long long)words);
+                    }
                     if (g_exportMap)
                         for (auto [start, bytes] : exportRanges)
                         {
@@ -4836,6 +4933,7 @@ void main()
     void setResolutionScale(uint32_t scale) { g_scale = std::clamp(scale, 1u, 4u); }
     void setAnisotropy(uint32_t n) { g_forcedAniso = std::clamp(n, 1u, 16u); }
     void setMemoryExportStaging(bool on, const std::string& source) { g_stagingAsked = on; g_stagingSource = source; }
+    void setMemoryExportDirect(bool on) { g_exportDirectAsked = on; }
     void setShaderCache(bool on) { g_shaderCacheOff = !on; }
     void requestScreenshot(uint64_t frame) { g_screenshots.insert(frame); }
     void requestScreenshotAt(double seconds, const std::string& label) { g_timedScreenshots.emplace(seconds, label); }

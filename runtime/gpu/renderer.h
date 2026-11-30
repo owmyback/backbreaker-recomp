@@ -23,6 +23,9 @@ namespace gpu::render
     // go through the renderer's staging buffer even where the driver would take guest memory
     // itself. `source` is who asked, for the log. Before the first frame.
     void setMemoryExportStaging(bool on, const std::string& source);
+    // memory_export=import or staging (not auto): export shaders store straight into that buffer.
+    // With auto, an NVIDIA card's store into a buffer in video memory that is then copied (#185).
+    void setMemoryExportDirect(bool on);
     // --no-shader-cache: compile every shader with shaderc instead of reusing compiled SPIR-V from
     // the disk cache ($XDG_CACHE_HOME/backbreaker-recomp/spirv)
     void setShaderCache(bool on);

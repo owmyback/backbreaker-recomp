@@ -573,6 +573,7 @@ int main(int argc, char** argv)
     const std::string exportSource = std::string("memory_export=") + settings::name(memoryExport) +
                                      (haveExportArg ? " from --memory-export" : std::string(" in ") + settingsName);
     gpu::render::setMemoryExportStaging(memoryExport == settings::MemoryExport::Staging, exportSource);
+    gpu::render::setMemoryExportDirect(memoryExport != settings::MemoryExport::Auto);
     if (memoryExport != settings::MemoryExport::Auto)
         info("[gpu] %s", exportSource.c_str());
     run_info::setSettings("resolution scale " + std::to_string(scale) + ", " + std::to_string(fps) + " fps, anisotropic filtering " +
