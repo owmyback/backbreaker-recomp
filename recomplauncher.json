@@ -3,7 +3,6 @@
   "format": 1,
   "name": "Backbreaker",
   "repo": "owmyback/backbreaker-recomp",
-  "min": "0.90.0-beta.63",
   "game": {
     "kind": "iso",
     "label": "Your disc image (.iso) of Backbreaker for Xbox 360, the USA/Europe release, made from your own disc.",
