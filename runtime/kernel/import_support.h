@@ -3,8 +3,11 @@
 #include <ppc_config.h>
 #include <ppc_context.h>
 
+// This header is one of the runtime kit's (CMakeLists.txt installs it with memory.h and
+// ppc_hooks.h): the installer compiles the import glue against it on the player's machine, with
+// nothing else of runtime/ there. It may include only those two and the standard library;
+// tests/kit_headers.sh checks that.
 #include "../memory.h"
-#include "../log.h"
 
 struct ImportFunction { uint32_t thunk; const char* name; };
 struct ImportVariable { uint32_t slot; const char* name; };
@@ -35,10 +38,7 @@ inline uint32_t stackArg(PPCContext& ctx, int index) { return mem::read32(ctx.r1
 
 // An import was given a buffer that is not inside guest memory (mem::span said no, #113): the one
 // log line for it. The import then fails with a status of its own choosing and touches nothing.
-inline void badGuestBuffer(const char* import, uint32_t guest, uint64_t len)
-{
-    warn("%s: a buffer of 0x%llX bytes at %08X is not inside guest memory - refused", import, (unsigned long long)len, guest);
-}
+inline void badGuestBuffer(const char* import, uint32_t guest, uint64_t len) { mem::reportBadSpan(import, guest, len); }
 
 // Xbox NTSTATUS values
 constexpr uint32_t STATUS_SUCCESS = 0x00000000;

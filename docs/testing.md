@@ -59,6 +59,16 @@ threads writing while the pages are re-protected:
 
     mkdir -p build && clang++ -std=c++20 -O2 -pthread -I runtime tests/memory_watch_test.cpp runtime/memory.cpp -o build/memory_watch_test && build/memory_watch_test
 
+The runtime kit's headers have to compile with nothing else of `runtime/` beside them: the installer
+builds the game against the kit on the player's machine, and the kit holds only the headers
+`CMakeLists.txt` installs (`ppc_hooks.h`, `memory.h`, `kernel/import_support.h`). A kit header that
+includes another runtime header builds everywhere here and on no player's machine; v0.4.2's first
+draft did that. `tests/kit_headers.sh` lays those headers out as the kit does, in an empty folder,
+and compiles the import glue and a recompiled function with an indirect call against them (it
+needs the XenonRecomp clone):
+
+    tests/kit_headers.sh
+
 The guard after the guest's window (`runtime/memory.cpp`, #212) is tested on the real layout as
 well: the 4 GB after the window are one inaccessible mapping; reads and writes fault at its first
 byte, inside it and at its last; so do a 4-byte store at 0xFFFFFFFE, a copy of 0x2000 bytes to

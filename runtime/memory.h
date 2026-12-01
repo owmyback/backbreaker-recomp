@@ -1,6 +1,9 @@
 #pragma once
 // Guest address space: one 4 GB window of host memory, guest address == offset from mem::base,
 // with another 4 GB reserved and inaccessible straight after it (kGuardAfter).
+//
+// One of the runtime kit's headers (see kernel/import_support.h): it may include only the
+// standard library.
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
@@ -119,6 +122,9 @@ namespace mem
         if (p && len) std::memset(p, value, size_t(len));
         return p != nullptr;
     }
+    // The one log line for a buffer span() refused, naming who was given it (memory.cpp)
+    void reportBadSpan(const char* who, uint32_t guest, uint64_t len);
+
     // The zero-terminated text at `guest`: up to its zero, `max` bytes or the window's end,
     // whichever comes first. Empty for an address in the null guard.
     inline std::string cstring(uint32_t guest, size_t max = 1024)

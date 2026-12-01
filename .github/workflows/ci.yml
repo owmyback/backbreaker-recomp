@@ -52,6 +52,9 @@ jobs:
       - name: Run instruction tests
         run: ./build/instr_semantics
 
+      - name: The runtime kit's headers stand alone (what the installer compiles against on a player's machine)
+        run: tests/kit_headers.sh
+
       - name: Build tiling test (header-only, two translation units)
         run: |
           mkdir -p build

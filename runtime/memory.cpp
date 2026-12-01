@@ -354,6 +354,11 @@ namespace mem
         uint32_t protectedPages() { return g_protectedCount.load(); }
     }
 
+    void reportBadSpan(const char* who, uint32_t guest, uint64_t len)
+    {
+        warn("%s: a buffer of 0x%llX bytes at %08X is not inside guest memory - refused", who, (unsigned long long)len, guest);
+    }
+
     long readFile(int fd, uint32_t guest, uint32_t len, int64_t offset)
     {
         if (!span(guest, len)) // the callers check and say so; never write outside the window (#113)
