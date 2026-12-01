@@ -77,8 +77,8 @@ GUEST_IMPORT(NetDll_XNetGetTitleXnAddr)
         write32(addr + 0x00, 0x7F000001); // INADDR_LOOPBACK
         write32(addr + 0x04, 0);
         write16(addr + 0x08, 0);
-        std::memset(host(addr + 0x0A), 0xCC, 6);
-        std::memset(host(addr + 0x10), 0, 20);
+        fill(addr + 0x0A, 0xCC, 6); // nothing written if the structure isn't guest memory (#113)
+        fill(addr + 0x10, 0, 20);
     }
     ctx.r3.u64 = 0x04; // XNET_GET_XNADDR_STATIC
 }
@@ -89,7 +89,7 @@ GUEST_IMPORT(NetDll_XNetGetTitleXnAddr)
 GUEST_IMPORT(NetDll_XNetDnsLookup)
 {
     uint32_t hostName = ctx.r4.u32, event = ctx.r5.u32, result = ctx.r6.u32;
-    info("[net] DNS lookup of \"%s\": no network", hostName ? (const char*)host(hostName) : "");
+    info("[net] DNS lookup of \"%s\": no network", cstring(hostName, 256).c_str());
     if (result)
     {
         uint32_t dns = virtualAlloc(40, 16); // zeroed
@@ -474,7 +474,8 @@ GUEST_IMPORT(NetDll_WSASendTo)
 // from r4 it pointed at guest address 1 and segfaulted the title on the way to the online menus.
 GUEST_IMPORT(NetDll_inet_addr)
 {
-    const char* s = ctx.r3.u32 ? (const char*)host(ctx.r3.u32) : nullptr;
+    const std::string text = cstring(ctx.r3.u32, 64); // an address is 15 characters; never read past the window (#113)
+    const char* s = ctx.r3.u32 ? text.c_str() : nullptr;
     uint32_t value = parseIPv4(s);
     if (uint64_t n; shouldLog("inet_addr", n))
         info("[net] inet_addr(\"%s\") -> %08X", s ? s : "", value);

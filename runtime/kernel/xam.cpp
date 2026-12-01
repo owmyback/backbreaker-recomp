@@ -188,7 +188,15 @@ GUEST_IMPORT(XamUserReadProfileSettings)
         uint32_t id = read32(ids + i * 4), type = id >> 28;
         if (type == 4 || type == 6) extra += (((id >> 16) & 0xFFF) + 3) & ~3u;
     }
-    uint32_t needed = 8 + users * count * 0x28 + users * extra;
+    // In 64 bits: the counts are the guest's, and a product that wrapped would pass for a small buffer
+    const uint64_t needed64 = 8 + uint64_t(users) * count * 0x28 + uint64_t(users) * extra;
+    if (needed64 > 0x1000000) // 16 MB: the real answer is a few hundred bytes
+    {
+        warn("[xam] XamUserReadProfileSettings: %u users x %u settings is not a request - refused", users, count);
+        ctx.r3.u64 = ERROR_INVALID_PARAMETER;
+        return;
+    }
+    uint32_t needed = uint32_t(needed64);
     uint32_t have = pSize ? read32(pSize) : 0;
     if (!buf || have < needed)
     {
@@ -198,7 +206,12 @@ GUEST_IMPORT(XamUserReadProfileSettings)
         return;
     }
 
-    memset(host(buf), 0, needed);
+    if (!fill(buf, 0, needed))
+    {
+        badGuestBuffer("XamUserReadProfileSettings", buf, needed);
+        ctx.r3.u64 = ERROR_INVALID_PARAMETER;
+        return;
+    }
     uint32_t settings = buf + 8, data = settings + users * count * 0x28;
     write32(buf + 0, users * count);
     write32(buf + 4, settings);
@@ -271,9 +284,18 @@ GUEST_IMPORT(XamUserGetName)
 {
     if (ctx.r3.u32 != 0) { ctx.r3.u64 = ERROR_NO_SUCH_USER; return; }
     uint32_t buf = ctx.r4.u32, size = ctx.r5.u32;
-    size_t n = std::min<size_t>(strlen(kGamertag), size ? size - 1 : 0);
-    memcpy(host(buf), kGamertag, n);
-    if (size) host(buf)[n] = 0;
+    if (size)
+    {
+        const size_t n = std::min<size_t>(strlen(kGamertag), size - 1);
+        char text[32] = {};
+        memcpy(text, kGamertag, std::min(n, sizeof text - 1));
+        if (!copyIn(buf, text, std::min(n, sizeof text - 1) + 1)) // the name and its zero
+        {
+            badGuestBuffer("XamUserGetName", buf, n + 1);
+            ctx.r3.u64 = ERROR_INVALID_PARAMETER;
+            return;
+        }
+    }
     ctx.r3.u64 = ERROR_SUCCESS;
 }
 

@@ -10,6 +10,7 @@
 #include "import_support.h"
 #include "xam_enum.h"
 #include "guest_path.h"
+#include "../memory.h"
 #include "../log.h"
 #include "../recomp_achievements.h"
 
@@ -51,6 +52,11 @@ namespace
         static ContentData read(uint32_t p)
         {
             ContentData c;
+            if (!span(p, kContentDataSize)) // the whole structure has to be guest memory (#113)
+            {
+                badGuestBuffer("XCONTENT_DATA", p, kContentDataSize);
+                return c; // no file name: every caller refuses that
+            }
             c.deviceId = read32(p);
             c.contentType = read32(p + 4);
             for (uint32_t i = 0; i < 128; i++)
@@ -162,6 +168,12 @@ namespace
         uint32_t write(uint32_t buf, uint32_t length, uint32_t& count) override
         {
             count = uint32_t(std::min<size_t>({ items.size() - next, perCall, length / kContentDataSize }));
+            if (!span(buf, uint64_t(count) * kContentDataSize)) // `length` is the guest's word for it
+            {
+                badGuestBuffer("XamEnumerate (content)", buf, uint64_t(count) * kContentDataSize);
+                count = 0;
+                return ERROR_INVALID_PARAMETER;
+            }
             for (uint32_t i = 0; i < count; i++) memcpy(host(buf + i * kContentDataSize), items[next + i].data(), kContentDataSize);
             next += count;
             return count ? ERROR_SUCCESS : ERROR_NO_MORE_FILES;
@@ -170,9 +182,7 @@ namespace
 
     std::string guestString(uint32_t p)
     {
-        if (!p) return {};
-        const char* s = (const char*)host(p);
-        return std::string(s, strnlen(s, 256));
+        return p ? cstring(p, 256) : std::string();
     }
 }
 
@@ -331,8 +341,13 @@ GUEST_IMPORT(XamContentSetThumbnail)
     fs::path path = packagePath(c);
     if (!exists(c))
         result = ERROR_PATH_NOT_FOUND;
+    else if (const uint8_t* png = span(buf, size); !png || size > (16u << 20)) // 16 MB: a thumbnail is a few KB
+    {
+        badGuestBuffer("XamContentSetThumbnail", buf, size);
+        result = ERROR_INVALID_PARAMETER;
+    }
     else
-        std::ofstream(path.string() + ".png", std::ios::binary).write((const char*)host(buf), size);
+        std::ofstream(path.string() + ".png", std::ios::binary).write((const char*)png, size);
     ctx.r3.u64 = kernel::completeOverlapped(ctx.r7.u32, result);
 }
 
@@ -344,7 +359,7 @@ GUEST_IMPORT(XamContentGetDeviceData)
     uint32_t device = ctx.r3.u32, p = ctx.r4.u32;
     if (device != kHddDeviceId && device != kOddDeviceId) { ctx.r3.u64 = ERROR_DEVICE_NOT_CONNECTED; return; }
     bool hdd = device == kHddDeviceId;
-    memset(host(p), 0, 0x50);
+    if (!fill(p, 0, 0x50)) { badGuestBuffer("XamContentGetDeviceData", p, 0x50); ctx.r3.u64 = ERROR_INVALID_PARAMETER; return; }
     write32(p + 0x00, device);
     write32(p + 0x04, hdd ? 1 : 4);
     write64(p + 0x08, (hdd ? 20ull : 7ull) << 30); // Xenia's dummy sizes: 20 GB hard drive, 7 GB disc

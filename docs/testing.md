@@ -68,6 +68,19 @@ goes on without the guard and reports it. Each access that must fault runs in a 
 
     mkdir -p build && clang++ -std=c++20 -O2 -Wall -Wextra -pthread -I runtime tests/guest_window_guard_test.cpp runtime/memory.cpp -o build/guest_window_guard_test && build/guest_window_guard_test
 
+That host code doesn't follow a guest buffer out of guest memory (`runtime/memory.h`, #113) is
+tested with the helpers themselves (`span`, `physicalSpan`, `copyIn`, `copyOut`, `fill`, `cstring`:
+at the window's last byte, one past it, in the null guard, with lengths up to 64 bits) and with the
+real imports given a buffer in the window's last page: `NtReadFile` and `NtWriteFile` of 0x2000
+bytes at 0xFFFFF000 are access violations that read and write nothing, `sprintf` and `_vsnprintf`
+fail without writing, a format or a `%s` argument with no zero before the window's end is read to
+the end and no further, a path string or content data that ends past the window opens and creates
+nothing. The guard of #212 lies after the window, so anything that ran past the end would crash
+the test (like the first test, it needs the XenonRecomp clone):
+
+    X=third_party/XenonRecomp
+    mkdir -p build && clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -pthread -I runtime/sdk -I runtime -I $X/XenonUtils -I $X/thirdparty/simde tests/guest_buffer_test.cpp runtime/kernel/objects.cpp runtime/kernel/files.cpp runtime/kernel/pack_overlay.cpp runtime/kernel/xam_content.cpp runtime/kernel/strings.cpp runtime/memory.cpp -o build/guest_buffer_test && build/guest_buffer_test
+
 That a guest path stays inside the host folder its mount stands for (`runtime/kernel/guest_path.h`,
 #112) is tested in two parts. The rules as text, the same on every host: which names are one file
 or folder (no drive name, data stream, Windows device name, or name Windows would change), and how

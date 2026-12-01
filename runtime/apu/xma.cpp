@@ -75,6 +75,12 @@ namespace
 
     struct DecodeTarget { HwContext* hw; uint32_t id; };
 
+    // Where the decoder reads packets and writes samples: addresses the game put in a context.
+    // physical() keeps the start inside the 512 MB of physical memory, and the decoder goes at most
+    // a context's 4,095 packets of 2,048 bytes (a 12-bit count) or 31 output blocks of 256 bytes
+    // (5 bits) past it: 8.4 MB, inside the window, where the next view of the same memory lies
+    // (#113). The contexts themselves are the runtime's own array, indexed below kContextCount.
+    static_assert(4096ull * apu::xma::kBytesPerPacket <= mem::kPhysicalHeadroom);
     uint8_t* hostPhysical(void*, uint32_t address) { return physical(address); }
 
     bool hostDecode(void* user, int rate, int channels, bool reset, const uint8_t* packet, int size, uint8_t* out)

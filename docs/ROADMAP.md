@@ -10,7 +10,8 @@ stands in for the Xbox 360 kernel, GPU, audio and input.
 Work that can be picked up is tracked as GitHub issues and linked from each phase below; see
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to take one.
 
-Last updated: 2026-12-01 (phase 12: guest paths stay inside their mount's folder, #112).
+Last updated: 2026-12-01 (phase 12: host code doesn't follow a guest buffer out of guest memory, #113,
+the last of the six security prerequisites in the runtime). Before that, 2026-12-01 (phase 12: guest paths stay inside their mount's folder, #112).
 Before that, 2026-12-01 (phase 12: a handle is only used as the kind of object it names, #211).
 Before that, 2026-12-01 (phase 12: 4 GB of inaccessible address space reserved after the guest's
 window, #212). Before that, 2026-12-01 (phase 12: the table indirect calls read is host memory outside the guest's
@@ -104,7 +105,7 @@ timing hid (#129).
 | 9 | Gameplay correctness and performance | **In progress** (60 fps, #89; frame-rate dips fixed, #73; heavy scenes hold 60 at scale 2, #121; crashes fixed, #127, #129; Steam Deck CPU-bound in matches, geometry cache, #146) | `d92ef75`, `2d55d49`, `5cd6844`, `7e0b5c8` |
 | 10 | Packaging and launcher | **Started** (one-step setup script done, #4; portable build for Steam Deck and other distributions merged and play-tested on the Deck, #134: #136 and #137; docker path untested; installer #138: RecompLauncher as the front end; the runtime kit, the tools in C++ and the headless install done, the install tried on a Steam Deck; Add to Steam, #160, tried on the Deck; draft GitHub releases, #160) | `54f3038` |
 | 11 | Achievements (unlocks, pop-ups, achievements screen) | Done (database, unlocks, store: #97; overlay list and pop-up: #101; pop-ups take turns, with a sound: #105; the player's list without the 3 online ones, rescaled to 1000 G) | `d46b648`, `5d400ab`, `57278f3` |
-| 12 | Online multiplayer (session service, game browser) - last | Planned (research written, plan reviewed 2026-12-01: for the Title Update 2 build, security issues #210-#214 added, #210, #111, #212, #211 and #112 done; `docs/multiplayer.md`) | - |
+| 12 | Online multiplayer (session service, game browser) - last | Planned (research written, plan reviewed 2026-12-01: for the Title Update 2 build, security issues #210-#214 added, #210, #111, #212, #211, #112 and #113 done; `docs/multiplayer.md`) | - |
 
 Naming note: in early discussion, phase 3 was called "Phase 1 (headless GPU)" and phase 4
 "Phase 2 (Vulkan renderer)". The numbering above replaces that.
@@ -1008,8 +1009,8 @@ Planned parts:
    table of host function pointers is read (#210), that table is host memory the guest can
    neither write nor read (#111), 4 GB of inaccessible address space after the guest window
    catches an overrun (#212), a handle is only used as the kind of object it names (#211), and a
-   guest path stays inside its mount's folder (#112). Open: imports trust guest lengths (#113).
-   Before internet play: a sandbox for the game process, on Linux
+   guest path stays inside its mount's folder (#112), and imports check every guest buffer
+   against the window (#113). Before internet play: a sandbox for the game process, on Linux
    and on Windows (#213), and fuzzing of the game's own packet handlers (#214).
 3. LAN proof: real sockets, XNADDR mapping, XSession calls answered by a local session service,
    online sign-in. Goal: two instances reach a pregame lobby and kick off.
@@ -1026,7 +1027,7 @@ Depends on: phases 4 and 9 (menus and matches render reliably at full speed; a s
 everyone), 8 (profile and gamertag), 10 (if the browser lives in the launcher) and 11 (the overlay
 for gamer cards, the keyboard and friends).
 
-Open issues: #108-#110, #113, #213 and #214, all labelled `after the game is done`: none of them starts
+Open issues: #108-#110, #213 and #214, all labelled `after the game is done`: none of them starts
 before the game is complete offline. The later parts (3-6) get issues when the research is in.
 
 ---
@@ -1043,11 +1044,12 @@ before the game is complete offline. The later parts (3-6) get issues when the r
 - Renderer shortcuts: see phase 4 steps 5-13 and the remaining steps (some resolves not written
   to memory, per-frame texture re-uploads).
 - Virtual memory grows ~1 MB per 20 s in the front end (not investigated).
-- The runtime trusts the guest: imports don't bound guest lengths. That's fine while the guest is
-  only ever the game; it must change before phase 12 (#113; `docs/multiplayer.md`, "Security").
-  Done since: an indirect call's target is checked (#210), the table it reads is out of the
-  guest's reach (#111), an overrun past the guest window faults (#212), handles are checked for
-  their kind (#211), and guest paths stay inside their mount's folder (#112).
+- The runtime trusted the guest in six ways that had to change before phase 12; all are done: an
+  indirect call's target is checked (#210), the table it reads is out of the guest's reach
+  (#111), an overrun past the guest window faults (#212), handles are checked for their kind
+  (#211), guest paths stay inside their mount's folder (#112), and imports check guest buffers
+  against the window (#113). What is left is listed in `docs/multiplayer.md`, "Security": the
+  sandbox (#213), fuzzing the game's packet handlers (#214), and two things without an issue.
 
 ## Open questions
 

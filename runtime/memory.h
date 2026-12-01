@@ -3,6 +3,9 @@
 // with another 4 GB reserved and inaccessible straight after it (kGuardAfter).
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
+#include <cstring>
+#include <string>
 
 namespace mem
 {
@@ -64,6 +67,67 @@ namespace mem
     // Physical address (as the GPU sees it) -> host pointer
     inline uint8_t* physical(uint32_t p) { return base + kPhysicalBase + (p & 0x1FFFFFFF); }
     inline bool isGuest(const void* p) { return (const uint8_t*)p >= base && (const uint8_t*)p < base + 0x100000000ull; }
+
+    // ---- Guest buffers handed to host code (#113) ----
+    // host() and physical() turn an address into a pointer and know nothing of a length. The
+    // accessors below (read32, write8, ...) are safe by themselves: the address is 32 bits, so it
+    // names memory of the window (or the guard after it, for the last bytes). What is not safe by
+    // itself is host code that takes a pointer and a length, both the guest's, and copies, fills,
+    // scans or hands them to a system call: address + length can pass the window's end. Every such
+    // place goes through one of these, which say "no" instead:
+    constexpr uint64_t kWindowSize = 0x100000000ull;
+
+    // [guest, guest + len) as host memory, or null when it is not all memory a guest address names:
+    // it begins in the null guard or ends past the window. A length of 0 is always fine (and the
+    // pointer is then not to be used).
+    inline uint8_t* span(uint32_t guest, uint64_t len)
+    {
+        if (len == 0) return base + guest;
+        return guest >= kNullGuardEnd && uint64_t(guest) + len <= kWindowSize ? base + guest : nullptr;
+    }
+    // What the window holds straight after any address physical() can return: the next view of the
+    // same physical memory, on Linux and on Windows. So host code that starts at physical(p) and
+    // reads or writes at most this much stays inside the window, wherever p is. The GPU and audio
+    // code rely on it where a length is bounded by the width of a field (a 16-bit count, a 24-bit
+    // size) and say so with a static_assert beside the read.
+    constexpr uint64_t kPhysicalHeadroom = kPhysicalSize;
+    static_assert(kPhysicalBase + 2ull * kPhysicalSize <= kWindowSize);
+
+    // [p, p + len) of physical memory as host memory, or null when it does not fit in the 512 MB
+    // there are. For the GPU's and the audio decoder's addresses, which are physical.
+    inline uint8_t* physicalSpan(uint64_t p, uint64_t len)
+    {
+        return p <= kPhysicalSize && len <= kPhysicalSize - p ? base + kPhysicalBase + uint32_t(p) : nullptr;
+    }
+    // Copies into and out of guest memory, and a fill: false, with nothing touched, when the guest's
+    // end of it is not a span
+    inline bool copyIn(uint32_t guest, const void* src, uint64_t len)
+    {
+        uint8_t* p = span(guest, len);
+        if (p && len) std::memcpy(p, src, size_t(len));
+        return p != nullptr;
+    }
+    inline bool copyOut(void* dst, uint32_t guest, uint64_t len)
+    {
+        const uint8_t* p = span(guest, len);
+        if (p && len) std::memcpy(dst, p, size_t(len));
+        return p != nullptr;
+    }
+    inline bool fill(uint32_t guest, uint8_t value, uint64_t len)
+    {
+        uint8_t* p = span(guest, len);
+        if (p && len) std::memset(p, value, size_t(len));
+        return p != nullptr;
+    }
+    // The zero-terminated text at `guest`: up to its zero, `max` bytes or the window's end,
+    // whichever comes first. Empty for an address in the null guard.
+    inline std::string cstring(uint32_t guest, size_t max = 1024)
+    {
+        if (guest < kNullGuardEnd) return {};
+        const uint64_t room = std::min<uint64_t>(max, kWindowSize - guest);
+        const char* s = (const char*)(base + guest);
+        return std::string(s, strnlen(s, size_t(room)));
+    }
 
     // Write watch on physical memory (#73). The renderer used to read every texture every frame to
     // see whether it had changed. Now it protects a texture's pages (read-only, in all three

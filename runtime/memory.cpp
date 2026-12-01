@@ -356,6 +356,11 @@ namespace mem
 
     long readFile(int fd, uint32_t guest, uint32_t len, int64_t offset)
     {
+        if (!span(guest, len)) // the callers check and say so; never write outside the window (#113)
+        {
+            errno = EFAULT;
+            return -1;
+        }
         if (guest < kPhysicalBase || watch::protectedPages() == 0)
             return pread(fd, host(guest), len, offset);
         static thread_local std::vector<uint8_t> buffer;

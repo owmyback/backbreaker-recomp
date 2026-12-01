@@ -33,6 +33,8 @@ int main()
     expect(0xC0000004, 24, "STATUS_INFO_LENGTH_MISMATCH -> ERROR_BAD_LENGTH");
     expect(0xC0000003, 87, "STATUS_INVALID_INFO_CLASS -> ERROR_INVALID_PARAMETER");
     expect(0xC0000023, 122, "STATUS_BUFFER_TOO_SMALL -> ERROR_INSUFFICIENT_BUFFER");
+    // A buffer that is not inside guest memory (#113)
+    expect(0xC0000005, 998, "STATUS_ACCESS_VIOLATION -> ERROR_NOACCESS");
     // A handle of another kind than the call takes (#211)
     expect(0xC0000024, 6, "STATUS_OBJECT_TYPE_MISMATCH -> ERROR_INVALID_HANDLE");
     expect(0xC0000017, 8, "STATUS_NO_MEMORY -> ERROR_NOT_ENOUGH_MEMORY");

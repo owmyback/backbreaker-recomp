@@ -16,6 +16,9 @@ namespace
     std::mutex g_tlsLock;
     uint64_t g_tlsUsed = 0; // 64 slots
 
+    // One word at a guest address, for the atomic operations below (the list headers further down
+    // are one 8-byte word each): like a load or store of the game's own, it names memory of the
+    // window, or the guard after it for an address in its last bytes. No length comes with it (#113).
     inline uint32_t* raw32(uint32_t guest) { return (uint32_t*)host(guest); }
     inline uint32_t be(uint32_t v) { return __builtin_bswap32(v); }
 

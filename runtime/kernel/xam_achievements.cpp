@@ -132,8 +132,15 @@ namespace
             if (std::strncmp((const char*)host(e), want, 8) != 0) continue;
             uint32_t address = read32(e + 8), size = read32(e + 12);
             std::string error;
-            g_spaBlob = host(address);
-            if (!kernel::spa::parse(host(address), size, g_spa, error))
+            // An address and a size from the executable's header, which sits in guest memory: the
+            // parser reads `size` bytes, so they have to be guest memory (#113)
+            g_spaBlob = span(address, size);
+            if (!g_spaBlob)
+            {
+                warn("[xam] achievement data (%s): %u bytes at %08X are not inside guest memory", want, size, address);
+                return;
+            }
+            if (!kernel::spa::parse(g_spaBlob, size, g_spa, error))
             {
                 warn("[xam] achievement data (%s at %08X) unusable: %s", want, address, error.c_str());
                 return;

@@ -77,7 +77,13 @@ namespace
         if (!pStr) return {};
         uint16_t len = read16(pStr);
         uint32_t buf = read32(pStr + 4);
-        return std::string((const char*)host(buf), len);
+        const uint8_t* text = span(buf, len); // a pointer and a length, both the guest's (#113)
+        if (!text)
+        {
+            badGuestBuffer("a path or name string", buf, len);
+            return {};
+        }
+        return std::string((const char*)text, len);
     }
 
     // OBJECT_ATTRIBUTES { u32 RootDirectory; ANSI_STRING* ObjectName; u32 Attributes; }
@@ -472,6 +478,13 @@ GUEST_IMPORT(NtReadFile)
     uint32_t event = ctx.r4.u32, iosb = ctx.r7.u32, buf = ctx.r8.u32, len = ctx.r9.u32, pOffset = ctx.r10.u32;
     File* f = fileFromHandle(ctx.r3.u32);
     if (!f || f->fd < 0) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
+    if (!span(buf, len)) // the read below writes `len` bytes there
+    {
+        badGuestBuffer("NtReadFile", buf, len);
+        setIoStatus(iosb, STATUS_ACCESS_VIOLATION, 0);
+        ctx.r3.u64 = STATUS_ACCESS_VIOLATION;
+        return;
+    }
     uint64_t off = pOffset ? read64(pOffset) : f->position;
     debug::threadtimes::Timer timer(debug::threadtimes::kFile, uint32_t(ctx.lr));
     ssize_t n = f->pack ? readPack(*f, buf, len, off)
@@ -498,6 +511,7 @@ GUEST_IMPORT(NtReadFileScatter)
     {
         uint32_t page = read32(segs + i * 8 + 4); // 64-bit element, low word is the address
         uint32_t chunk = std::min<uint32_t>(0x1000, len - total);
+        if (!span(page, chunk)) { badGuestBuffer("NtReadFileScatter", page, chunk); break; }
         ssize_t n = f->pack ? readPack(*f, page, chunk, off + total) : mem::readFile(f->fd, page, chunk, off + total);
         if (n <= 0) break;
         total += n;
@@ -517,6 +531,13 @@ GUEST_IMPORT(NtWriteFile)
     uint32_t event = ctx.r4.u32, iosb = ctx.r7.u32, buf = ctx.r8.u32, len = ctx.r9.u32, pOffset = ctx.r10.u32;
     File* f = fileFromHandle(ctx.r3.u32);
     if (!f || f->fd < 0) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
+    if (!span(buf, len)) // the write below reads `len` bytes from there
+    {
+        badGuestBuffer("NtWriteFile", buf, len);
+        setIoStatus(iosb, STATUS_ACCESS_VIOLATION, 0);
+        ctx.r3.u64 = STATUS_ACCESS_VIOLATION;
+        return;
+    }
     uint64_t off = pOffset ? read64(pOffset) : f->position;
     ssize_t n = pwrite(f->fd, host(buf), len, off);
     if (n < 0) { setIoStatus(iosb, STATUS_ACCESS_DENIED, 0); ctx.r3.u64 = STATUS_ACCESS_DENIED; return; }
@@ -689,7 +710,12 @@ GUEST_IMPORT(NtQueryDirectoryFile)
     write64(out + 0x30, (st.st_size + 0xFFF) & ~0xFFFull);
     write32(out + 0x38, attributesOf(st, false));
     write32(out + 0x3C, uint32_t(name.size()));
-    memcpy(host(out + 0x40), name.data(), name.size());
+    if (!copyIn(out + 0x40, name.data(), name.size()))
+    {
+        badGuestBuffer("NtQueryDirectoryFile", out + 0x40, name.size());
+        ctx.r3.u64 = STATUS_ACCESS_VIOLATION;
+        return;
+    }
     setIoStatus(iosb, STATUS_SUCCESS, uint32_t(0x40 + name.size()));
     ctx.r3.u64 = STATUS_SUCCESS;
 }

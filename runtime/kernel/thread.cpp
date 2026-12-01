@@ -263,10 +263,11 @@ GUEST_IMPORT(RtlRaiseException)
     {
         // ExceptionInformation: [0]=0x1000, [1]=name, [2]=thread id
         uint32_t name = read32(rec + 0x18), id = read32(rec + 0x1C);
-        info("thread %d named \"%s\"", int32_t(id), name ? (const char*)host(name) : "?");
+        const std::string text = cstring(name, 64); // a thread's name: short, and never read past the window (#113)
+        info("thread %d named \"%s\"", int32_t(id), name ? text.c_str() : "?");
         if (name)
             debug::threadtimes::nameGuest(id == 0xFFFFFFFF && kernel::currentThread() ? kernel::currentThread()->id : id,
-                                          (const char*)host(name));
+                                          text.c_str());
         return;
     }
     warn("RtlRaiseException(code %08X) ignored", code);

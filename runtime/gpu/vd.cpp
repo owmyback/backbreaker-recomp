@@ -29,7 +29,7 @@ GUEST_IMPORT(VdEnableRingBufferRPtrWriteBack) { gpu::enableReadPointerWriteBack(
 // void VdGetSystemCommandBuffer(void* Buffer, u32* Value)
 GUEST_IMPORT(VdGetSystemCommandBuffer)
 {
-    memset(host(ctx.r3.u32), 0, 0x94);
+    if (!fill(ctx.r3.u32, 0, 0x94)) return; // not a buffer in guest memory (#113)
     write32(ctx.r3.u32, 0xBEEF0000);
     write32(ctx.r4.u32, 0xBEEF0001);
 }
@@ -45,7 +45,7 @@ GUEST_IMPORT(VdQueryVideoFlags) { ctx.r3.u64 = 1 | 2; }
 GUEST_IMPORT(VdGetCurrentDisplayInformation)
 {
     uint32_t d = ctx.r3.u32, w = gpu::kDisplayWidth, h = gpu::kDisplayHeight;
-    memset(host(d), 0, 0x58);
+    if (!fill(d, 0, 0x58)) return; // not a structure in guest memory (#113)
     write16(d + 0x00, w);   // front buffer width
     write16(d + 0x02, h);   // front buffer height
     write8(d + 0x04, 6);    // front buffer color format

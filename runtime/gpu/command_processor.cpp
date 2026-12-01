@@ -403,6 +403,8 @@ namespace gpu
                 uint32_t addrType = r.next(), startSize = r.next();
                 r.skip(count - 2);
                 uint32_t size = startSize & 0xFFFF;
+                // A 16-bit count of dwords from a physical address: inside the window (#113)
+                static_assert(0xFFFFull * 4 <= mem::kPhysicalHeadroom);
                 const uint32_t* words = (const uint32_t*)physical(addrType & ~3u);
                 uint64_t hash = shaderHash(words, size); // once, for both
                 capture::onShaderLoad(addrType & 3, startSize >> 16, size, words, hash);

@@ -203,12 +203,20 @@ What already contains it:
   test. Before, `..` became the parent folder with no check, so `cache:\..\..\x` or the same
   through an open save's mount read, created or overwrote any file the player could. The mods
   folder is the exception for links: it is the player's own and only read (`docs/modding.md`).
+- Host code does not follow a guest buffer out of guest memory (#113, done). Where an import
+  takes a pointer and a length from the game and copies, fills, scans or hands them to a system
+  call, it asks `mem::span` first (or `copyIn`, `copyOut`, `fill`, `cstring`, in
+  `runtime/memory.h`): a buffer that begins in the null guard or ends past the window fails the
+  call, with `STATUS_ACCESS_VIOLATION` from the file imports, and nothing is read or written.
+  That covers file reads and writes, paths and other strings, the printf family, saved content
+  and its thumbnails, profile settings and the audio frames. The GPU and audio decoder work with
+  physical addresses, and there every read and write either is checked against the 512 MB of
+  physical memory or has a length bounded by a field's width, with a `static_assert` beside it
+  that the bound fits in the window. Before, `NtReadFile` with a buffer near the top of the
+  window read the file over whatever the host had mapped after it.
 
-What doesn't. They're fine offline, where the guest is the game, but they must change before any
-networking ships. It was found while writing this:
-- **Imports trust guest lengths** (#113). `mem::host(addr)` is `base + addr`. An import that copies
-  `len` bytes from a guest pointer near the top of the window reads or writes past the 4 GB mapping.
-  Fix: one checked helper for every guest buffer an import touches.
+What doesn't, with no issue yet. The six found before any networking are done (above); these two
+are about what the host does with guest data once it has it:
 - **Other host code that parses guest data**: the PM4 command processor, the shader translator,
   texture untiling and the FFmpeg XMA decoder. Offline they only see the game's own data. Fuzzing
   them would be worth it. No issue yet.
@@ -306,7 +314,7 @@ All of it waits until the game is complete offline. The issues carry the label
      (option 2). (#110)
 1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210,
    done) and move the call table out of guest memory (#111, done), clamp guest paths (#112, done), a checked guest-buffer helper
-   (#113) with a guard after the window (#212, done), handle type checks (#211, done). The sandbox (#213) and
+   (#113, done) with a guard after the window (#212, done), handle type checks (#211, done). The sandbox (#213) and
    the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
    the LAN proof can run without them, play with strangers can't.
 2. **LAN proof**: two instances on one machine or LAN, a local session service, plain sockets, the

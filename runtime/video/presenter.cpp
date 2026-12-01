@@ -548,6 +548,9 @@ namespace video
             {
                 if (width != vk.sourceWidth || height != vk.sourceHeight)
                     createSource(width, height);
+                // At most 8192 x 8192 pixels (the test above), from a physical address: inside the
+                // window, and the staging buffer was made for exactly this size (#113)
+                static_assert(8192ull * 8192 * 4 <= mem::kPhysicalHeadroom);
                 memcpy(vk.stagingMap, mem::physical(front), size_t(width) * height * 4);
                 uploadedFrame = frame;
                 upload = true;

@@ -78,9 +78,9 @@ GUEST_IMPORT(RtlImageXexHeaderField)
 GUEST_IMPORT(XexGetModuleHandle)
 {
     uint32_t name = ctx.r3.u32;
-    if (name && strcasecmp((const char*)host(name), "default.xex") != 0)
+    if (name && strcasecmp(cstring(name, 260).c_str(), "default.xex") != 0)
     {
-        warn("XexGetModuleHandle(\"%s\") - only the game module exists", (const char*)host(name));
+        warn("XexGetModuleHandle(\"%s\") - only the game module exists", cstring(name, 260).c_str());
         write32(ctx.r4.u32, 0);
         ctx.r3.u64 = STATUS_OBJECT_NAME_NOT_FOUND;
         return;

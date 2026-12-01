@@ -116,9 +116,11 @@ int main()
         return 0;
     }) == -SIGSEGV, "a clear of 0xFFFFFFFF bytes from 0xFFFFFF00 faults");
 
-    // NtReadFile with a buffer at 0xFFFFF000 and a length of 0x2000 (mem::readFile): the system call
-    // can't write past the window, so it reads short or fails. With pages under the write watch the
-    // read goes through a host buffer and a copy, which faults like the copy above.
+    // NtReadFile with a buffer at 0xFFFFF000 and a length of 0x2000 (mem::readFile). Since #113
+    // readFile refuses a buffer that ends past the window before it touches the file, on both of its
+    // paths: straight into guest memory, and through a host buffer when pages are under the write
+    // watch. Before, the first came back short or with EFAULT because of the guard, and the second
+    // faulted in its copy like the copy above; a short read stays accepted here for that reason.
     {
         char path[] = "/tmp/guest_window_guard_test_XXXXXX";
         const int fd = mkstemp(path);
@@ -133,11 +135,13 @@ int main()
             return n == 0x1000 && mem::read8(0xFFFFFFFF) == 0xCD ? 2 : 5; // short: only the part inside
         });
         ok(r == 1 || r == 2, "a file read of 0x2000 bytes into 0xFFFFF000 is short or fails with EFAULT (" + std::to_string(r) + ")");
-        ok(childOf([&] {
+        const int buffered = childOf([&] {
             mem::watch::protect(0x100000, 0x101000); // any watched page puts reads above 0xA0000000 on the buffered path
-            mem::readFile(fd, 0xFFFFF000, 0x2000, 0);
-            return 0;
-        }) == -SIGSEGV, "the same read through the host buffer faults");
+            errno = 0;
+            const long n = mem::readFile(fd, 0xFFFFF000, 0x2000, 0);
+            return n < 0 && errno == EFAULT && mem::read8(0xFFFFF000) == 0 ? 1 : 3; // refused, nothing written
+        });
+        ok(buffered == 1, "the same read through the host buffer is refused with EFAULT and writes nothing (" + std::to_string(buffered) + ")");
         close(fd);
         unlink(path);
     }

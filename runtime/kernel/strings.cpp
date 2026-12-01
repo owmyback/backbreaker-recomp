@@ -36,19 +36,25 @@ namespace
         }
     };
 
-    std::string guestString(uint32_t a) { return a ? std::string((const char*)host(a)) : "(null)"; }
+    // Text the game passes to a printf: up to its zero, never past the window's end (#113), and
+    // capped where no real format or argument comes near
+    constexpr size_t kMaxText = 64 << 10;
+    std::string guestString(uint32_t a) { return a ? cstring(a, kMaxText) : "(null)"; }
 
     std::string guestWide(uint32_t a)
     {
         if (!a) return "(null)";
         std::string s;
-        for (uint16_t c; (c = read16(a)) != 0; a += 2)
+        for (uint16_t c; s.size() < kMaxText && (c = read16(a)) != 0; a += 2)
             s += c < 0x80 ? char(c) : '?';
         return s;
     }
 
-    std::string format(const char* fmt, ArgReader args)
+    // `formatAddress`: the guest address of the format text
+    std::string format(uint32_t formatAddress, ArgReader args)
     {
+        const std::string text = cstring(formatAddress, kMaxText); // a copy: the walk below can't leave it
+        const char* fmt = text.c_str();
         std::string out;
         char buf[512];
         for (const char* p = fmt; *p; p++)
@@ -142,11 +148,16 @@ namespace
         return out;
     }
 
-    void writeOut(uint32_t dst, uint32_t cap, const std::string& s)
+    // The text and its zero into a guest buffer of `cap` bytes, cut to fit. False, with nothing
+    // written, when what it would write is not inside guest memory.
+    bool writeOut(const char* who, uint32_t dst, uint32_t cap, const std::string& s)
     {
-        size_t n = cap ? std::min<size_t>(s.size(), cap - 1) : 0;
+        if (!cap) return true;
+        const size_t n = std::min<size_t>(s.size(), cap - 1);
+        if (!span(dst, n + 1)) { badGuestBuffer(who, dst, n + 1); return false; }
         memcpy(host(dst), s.data(), n);
-        if (cap) host(dst)[n] = 0;
+        host(dst)[n] = 0;
+        return true;
     }
 }
 
@@ -154,8 +165,13 @@ namespace
 GUEST_IMPORT(sprintf)
 {
     uint32_t dst = ctx.r3.u32;
-    std::string s = format((const char*)host(ctx.r4.u32), { &ctx, 5, 0 });
-    memcpy(host(dst), s.c_str(), s.size() + 1);
+    std::string s = format(ctx.r4.u32, { &ctx, 5, 0 });
+    if (!copyIn(dst, s.c_str(), s.size() + 1)) // sprintf has no size: what it writes still has to be guest memory
+    {
+        badGuestBuffer("sprintf", dst, s.size() + 1);
+        ctx.r3.u64 = uint64_t(-1);
+        return;
+    }
     ctx.r3.u64 = s.size();
 }
 
@@ -163,15 +179,15 @@ GUEST_IMPORT(sprintf)
 GUEST_IMPORT(_vsnprintf)
 {
     uint32_t dst = ctx.r3.u32, cap = ctx.r4.u32;
-    std::string s = format((const char*)host(ctx.r5.u32), { &ctx, 0, ctx.r6.u32 });
-    writeOut(dst, cap, s);
-    ctx.r3.u64 = s.size() < cap ? s.size() : uint64_t(-1);
+    std::string s = format(ctx.r5.u32, { &ctx, 0, ctx.r6.u32 });
+    const bool written = writeOut("_vsnprintf", dst, cap, s);
+    ctx.r3.u64 = written && s.size() < cap ? s.size() : uint64_t(-1);
 }
 
 // u32 DbgPrint(const char* Format, ...)
 GUEST_IMPORT(DbgPrint)
 {
-    std::string s = format((const char*)host(ctx.r3.u32), { &ctx, 4, 0 });
+    std::string s = format(ctx.r3.u32, { &ctx, 4, 0 });
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
     std::fprintf(stderr, "[game] %s\n", s.c_str());
     ctx.r3.u64 = 0;
@@ -181,7 +197,8 @@ GUEST_IMPORT(DbgPrint)
 GUEST_IMPORT(RtlInitAnsiString)
 {
     uint32_t str = ctx.r3.u32, src = ctx.r4.u32;
-    uint32_t len = src ? strlen((const char*)host(src)) : 0;
+    // The length is a 16-bit field; the scan stops there and at the window's end (#113)
+    uint32_t len = src ? uint32_t(cstring(src, 0xFFFE).size()) : 0;
     write16(str, len);
     write16(str + 2, src ? len + 1 : 0);
     write32(str + 4, src);
@@ -206,7 +223,7 @@ GUEST_IMPORT(RtlMultiByteToUnicodeN)
     uint32_t dst = ctx.r3.u32, maxBytes = ctx.r4.u32, pWritten = ctx.r5.u32, src = ctx.r6.u32, srcBytes = ctx.r7.u32;
     uint32_t n = std::min(maxBytes / 2, srcBytes);
     for (uint32_t i = 0; i < n; i++)
-        write16(dst + i * 2, host(src)[i]);
+        write16(dst + i * 2, read8(src + i)); // each address is 32 bits: it can't leave the window (#113)
     if (pWritten) write32(pWritten, n * 2);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
@@ -219,7 +236,7 @@ GUEST_IMPORT(RtlUnicodeToMultiByteN)
     for (uint32_t i = 0; i < n; i++)
     {
         uint16_t c = read16(src + i * 2);
-        host(dst)[i] = c < 0x100 ? char(c) : '?';
+        write8(dst + i, c < 0x100 ? uint8_t(c) : '?');
     }
     if (pWritten) write32(pWritten, n);
     ctx.r3.u64 = STATUS_SUCCESS;
@@ -243,9 +260,9 @@ GUEST_IMPORT(RtlUnicodeStringToAnsiString)
     for (uint32_t i = 0; i < n; i++)
     {
         uint16_t c = read16(buf + i * 2);
-        host(out)[i] = c < 0x100 ? char(c) : '?';
+        write8(out + i, c < 0x100 ? uint8_t(c) : '?');
     }
-    if (cap) host(out)[n] = 0;
+    if (cap) write8(out + n, 0);
     write16(dst, n);
     ctx.r3.u64 = STATUS_SUCCESS;
 }

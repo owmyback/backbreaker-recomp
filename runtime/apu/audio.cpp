@@ -458,7 +458,14 @@ GUEST_IMPORT(XAudioUnregisterRenderDriverClient)
 // u32 XAudioSubmitRenderDriverFrame(u32 Driver, float* Samples)
 GUEST_IMPORT(XAudioSubmitRenderDriverFrame)
 {
-    const uint8_t* frame = (const uint8_t*)host(ctx.r4.u32);
+    // One frame is read from there: 6 channels of 256 samples (#113)
+    const uint8_t* frame = span(ctx.r4.u32, apu::frame::kBytes);
+    if (!frame)
+    {
+        badGuestBuffer("XAudioSubmitRenderDriverFrame", ctx.r4.u32, apu::frame::kBytes);
+        ctx.r3.u64 = 0;
+        return;
+    }
     g_submitted++;
     accumulate(frame);
     float stereo[apu::frame::kSamples * 2];

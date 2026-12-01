@@ -701,6 +701,9 @@ void main() {
         // Guest physical ranges [start, end) written by GPU work (resolve writebacks, memory export)
         // that are not in guest memory yet. `serial` is the submit that carries the write (0: still
         // being recorded); retire() copies a range out once the GPU has finished that submit.
+        // Both ends are inside physical memory when a range is made (a resolve's memory is checked
+        // against kPhysicalSize, an export range is cut to it), which is what lets retire() and
+        // copyInAroundPending() copy [start, end) to and from guest memory as they are (#113).
         struct PendingWrite { uint32_t start, end; uint64_t serial; bool exported; };
         std::vector<PendingWrite> g_pendingWrites;
         // A draw whose textures or indices come from a pending memory export cannot read them out of
@@ -2608,6 +2611,8 @@ void main()
         constexpr uint64_t kStaleFrames = 30;
         const bool g_debugResolveCheck = getenv("BB_DEBUG_RESOLVE_CHECK") != nullptr;
 
+        // The guest memory of a resolve image, always inside physical memory (the check on `e`): the
+        // fingerprints, hashes and watches below read [start, end) on the strength of it (#113)
         bool memRange(const Image& img, uint32_t& start, uint32_t& end)
         {
             if (!img.guestPitch) return false;
@@ -2961,6 +2966,7 @@ void main()
                     for (uint32_t layer = 0; layer < layers; layer++)
                     {
                         swapped.resize(r.srcBytes);
+                        // Every region was checked to end inside physical memory, above (#113)
                         const uint32_t* src = (const uint32_t*)mem::physical((r.mip ? mipAddress : base) + r.offset + layer * r.sliceStride);
                         for (uint32_t i = 0; i < r.srcBytes / 4; i++) ((uint32_t*)swapped.data())[i] = gpuSwap(src[i], endian);
                         const uint8_t* linear = swapped.data();
@@ -3605,6 +3611,7 @@ void main()
             {
                 int64_t at = (int64_t(i) + s.indexOffset) * p.stride + p.offset;
                 if (at < 0 || (sizeDw && uint64_t(at) + dwords > sizeDw)) return false;
+                // At most 4 dwords of one vertex, from a physical address: inside the window (#113)
                 const uint32_t* v = (const uint32_t*)mem::physical(uint32_t((baseDw + uint64_t(at)) * 4));
                 auto comp = [&](uint32_t c) {
                     uint8_t k = p.comp[c];
@@ -4397,6 +4404,14 @@ void main()
             // The guest's indices, decoded in one tight loop per byte order instead of a call, an
             // endian switch and a size check per index (10.8% of the CP thread, #73)
             static std::vector<uint32_t> guest;
+            // The index count is a 16-bit field of the draw: at most 64 K words read from a physical
+            // address, inside the window. Checked, not assumed: a count from anywhere else that got
+            // here would be refused, not read (#113).
+            if (dma && uint64_t(count) * 4 + 4 > mem::kPhysicalHeadroom)
+            {
+                warnOnce("indices: a count that is no draw's - nothing read");
+                count = 0;
+            }
             if (dma)
             {
                 guest.resize(count);
@@ -4530,7 +4545,10 @@ void main()
             return geometry::mayWatch(h, g_frameSerial, end - start) && noGpuWriteSince(h.gpuWrites, start, end);
         }
 
-        // A copy of the range was made (into the cache or the frame's part): remember what it looked like
+        // A copy of the range was made (into the cache or the frame's part): remember what it looked like.
+        // This and the two shadow functions below read [start, end) of guest memory: their callers
+        // only pass a range that ends inside physical memory (indices are cut to kPhysicalSize, a
+        // vertex range has a history only when it ends there) (#113).
         void geomObserve(geometry::History& h, uint64_t start, uint64_t end, uint64_t gpuWrites)
         {
             if (h.lastSeen != g_frameSerial || !h.stableFrames)
@@ -4742,6 +4760,8 @@ void main()
                     static const uint8_t sizes[64] = { 0, 0, 1, 0, 0, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 4,
                                                        8, 0, 0, 0, 2, 4, 8, 4, 8, 16, 4, 8, 16 }; // as xeElementSize() in the shader
                     uint64_t start = uint64_t(x & 0x3FFFFFFF) << 2, bytes = uint64_t(w & 0x7FFFFF) * sizes[(z >> 8) & 0x3F];
+                    // Cut to physical memory here: every copy of an export range, into the staging
+                    // buffer and back out to guest memory, takes start and bytes as they are (#113)
                     if (bytes && start < mem::kPhysicalSize)
                         exportRanges.push_back({ uint32_t(start), uint32_t(std::min<uint64_t>(bytes, mem::kPhysicalSize - start)) });
                     // Logged once per kind of stream (the constant and its format word), with the first
@@ -4816,6 +4836,8 @@ void main()
                     if (sizeDw) end = std::min(end, sizeDw);
                 }
                 end = std::min(end, first + (4u << 20));
+                // 16 MB at most, then, from a physical address: the copy below stays inside the window (#113)
+                static_assert((4ull << 20) * 4 <= mem::kPhysicalHeadroom);
                 uint64_t dwords = end > first ? end - first : 0;
                 uint32_t src = uint32_t((baseDw + first) * 4);
                 // Parts written by a memory export or resolve writeback that is recorded but not yet

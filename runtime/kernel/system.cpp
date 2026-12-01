@@ -197,7 +197,7 @@ namespace kernel
     // XVIDEO_MODE as reported by XGetVideoMode / VdQueryVideoMode
     void fillVideoMode(uint32_t m)
     {
-    memset(host(m), 0, 0x30);
+    if (!fill(m, 0, 0x30)) return; // not a structure in guest memory: nothing to fill in (#113)
     write32(m + 0x00, 1280);  // DisplayWidth
     write32(m + 0x04, 720);   // DisplayHeight
     write32(m + 0x08, 0);     // IsInterlaced
