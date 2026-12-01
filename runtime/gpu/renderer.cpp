@@ -1419,12 +1419,22 @@ void main() {
         // always holds it.
         uint32_t g_tileStencilGen[2048];
         const bool g_tileStencilGenSet = (std::fill_n(g_tileStencilGen, 2048, 1u), true); // 0: an image that never had the tile
+        // Both are read by transfer() alone, and only without stencil export, so a device that has
+        // the extension keeps neither (stencilKept). With them kept, a scene's draws note the same
+        // values over the same tiles one after another, a few hundred tiles a draw: g_stencilNoted
+        // is the last note, and it stands for as long as nothing else has touched the records
+        // (g_stencilEpoch: a tile changed owner, or a transfer ran).
+        bool stencilKept() { return !C->stencilExport; }
+        uint64_t g_stencilEpoch = 1;
+        struct StencilNote { const Image* t = nullptr; VkRect2D r{}, whole{}; std::bitset<256> values; uint64_t epoch = 0; } g_stencilNoted;
 
         void setOwner(uint32_t tile, Image* t)
         {
             if (g_owner[tile] == t) return;
             g_owner[tile] = t;
             g_ownerGen++;
+            g_stencilEpoch++;
+            if (!stencilKept()) return;
             // A color target's bits are the tile's stencil too when a depth target reads them: any
             // value, and no depth target's stencil plane holds them. This has to be exact: the
             // game clears color targets through 4x depth targets at the same tiles, with the
@@ -1482,12 +1492,46 @@ void main() {
         // else afterwards
         void noteStencil(Image& t, VkRect2D r, const std::bitset<256>& values, VkRect2D whole)
         {
+            if (!stencilKept()) return;
+            auto same = [](const VkRect2D& a, const VkRect2D& b) {
+                return a.offset.x == b.offset.x && a.offset.y == b.offset.y && a.extent.width == b.extent.width && a.extent.height == b.extent.height;
+            };
+            // The same note again with the records untouched since: the values are there already,
+            // and t is still the only image that holds these tiles' stencil
+            StencilNote& n = g_stencilNoted;
+            const bool again = n.t == &t && n.epoch == g_stencilEpoch && same(n.r, r) && same(n.whole, whole) && n.values == values;
+            // BB_STENCIL_NOTE_CHECK=1: is a note that is left out one that would change nothing?
+            // It would have to leave each tile's values as they are, and no other image may hold
+            // a tile's stencil (the note would make that image's copy stale).
+            static const bool check = getenv("BB_STENCIL_NOTE_CHECK") != nullptr;
+            if (check)
+            {
+                static uint64_t notes = 0, leftOut = 0, tiles = 0, wrong = 0;
+                notes++;
+                if (again)
+                {
+                    leftOut++;
+                    forEachTile(t, r, [&](uint32_t tile) {
+                        tiles++;
+                        bool ok = t.stencilGen.size() == 2048 && t.stencilGen[tile] == g_tileStencilGen[tile] &&
+                                  (tileInside(t, tile, whole) ? g_tileStencil[tile] == values : (g_tileStencil[tile] & values) == values);
+                        for (auto& [key, other] : g_targets)
+                            if (&other != &t && other.stencilGen.size() == 2048 && other.stencilGen[tile] == g_tileStencilGen[tile]) ok = false;
+                        if (!ok && wrong++ < 10) warn("[render] stencil note check: tile %u of target %08X differs", tile, t.edramBase);
+                    });
+                }
+                if (notes % 200000 == 0)
+                    info("[render] stencil note check: %llu notes, %llu left out (%llu tiles checked), %llu tiles wrong",
+                         (unsigned long long)notes, (unsigned long long)leftOut, (unsigned long long)tiles, (unsigned long long)wrong);
+            }
+            if (again) return;
             t.stencilGen.resize(2048);
             forEachTile(t, r, [&](uint32_t tile) {
                 if (tileInside(t, tile, whole)) g_tileStencil[tile] = values;
                 else g_tileStencil[tile] |= values;
                 t.stencilGen[tile] = ++g_tileStencilGen[tile];
             });
+            n = { &t, r, whole, values, g_stencilEpoch };
         }
 
         void markWritten(Image* t, VkRect2D r)
@@ -1970,6 +2014,7 @@ void main() {
                 rects = tileRects(dst, m);
                 return true;
             };
+            g_stencilEpoch++; // dst's stencilGen changes below
             dst.stencilGen.resize(2048);
             uint32_t held[64] = {}, stale[64] = {}, anyMask[64] = {};
             bool anyHeld = false, anyStale = false, any = false;
@@ -4885,7 +4930,7 @@ void main()
                     covered = {};
                 for (int i = 0; i < 4; i++) syncTarget(color[i], edramRect, colorOverwritten[i] ? covered : VkRect2D{});
                 syncTarget(depth, edramRect, depthOverwritten ? covered : VkRect2D{});
-                if (depth && s.stencil)
+                if (depth && s.stencil && stencilKept())
                 {
                     std::bitset<256> values; // what the draw may leave in the stencil plane
                     auto note = [&](const StencilFace& f) {

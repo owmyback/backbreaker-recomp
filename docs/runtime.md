@@ -680,6 +680,30 @@ carry bytes nobody reads; leaving a tile's stencil where it is until something r
 remove them. `BB_NO_STENCIL_EXPORT=1` runs this path on a card that has the extension, to test it
 without an NVIDIA card: on the test route its picture matches the extension's.
 
+Keeping `g_tileStencil` costs the command processor thread time too, in the "EDRAM sync" step of
+each draw that writes stencil (`noteStencil()`): the test route has 2 million such draws, of
+about 400 tiles each. As first written, every card paid that, and a player's RTX 3070
+with a Ryzen 5 5600X turned out to be limited by that thread, not by the card, at resolution
+scale 1 in 60 fps mode (#202). Now:
+- a device with the extension keeps no records, since only a transfer without it reads them;
+- without it, a note that repeats the last one is left out while nothing else has touched the
+  records (no tile changed owner and no transfer ran: `g_stencilEpoch`). The scene's draws repeat
+  one note over the same rectangle, so 92% of the notes on the test route are left out.
+  `BB_STENCIL_NOTE_CHECK=1` checks each note that is left out against the records: it would have
+  had to leave every tile's values as they are, with no other image holding a tile's stencil. On
+  the route: 1.84 million notes left out, 734 million tiles, none wrong.
+
+EDRAM sync per frame in the match (Ryzen 7 9800X3D, RX 9070 XT, headless Exhibition route, 60 fps
+mode, scale 1):
+
+| | With stencil export | Without (`BB_NO_STENCIL_EXPORT=1`) |
+| --- | --- | --- |
+| Before the stencil records (#209) | 0.43 ms | (the black strip) |
+| With the records kept on every draw | 1.13-1.17 ms | 1.25-1.41 ms |
+| Now | 0.53 ms | 0.74-0.76 ms |
+
+The second column's 0.2 ms over the first comes with the 278 stencil draws a frame it records.
+
 ## Vulkan validation
 `BB_VK_VALIDATION=1` runs the process under the Khronos validation layer; `2` adds the layer's
 info messages. `runtime/video/vk_context.cpp` installs one `VK_EXT_debug_utils` messenger, both
