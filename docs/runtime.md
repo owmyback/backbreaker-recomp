@@ -744,10 +744,14 @@ down and makes another one after `vkDeviceWaitIdle`), iconified and back (the mi
 with the same line: 0 errors, and only the loader's own note left.
 
 ## Layout
-- `runtime/main.cpp` - loader, indirect call table, crash handler. An indirect call's target is
-  checked before the table is read (`PPC_CALL_INDIRECT_CHECKED` in `runtime/ppc_hooks.h`, #210):
-  it has to be an instruction of the game's code, or the run ends with `indirect call to guest
-  ...: outside the game's code` (or `not an instruction's address`) and the caller
+- `runtime/main.cpp` - loader, crash handler
+- `runtime/function_table.*` - the table indirect calls go through: one slot per instruction of
+  the game's code, host memory outside the guest's window, read-only once built (#111).
+  XenonRecomp's own table, inside guest memory after the image, is not used. An indirect call's
+  target is checked before the table is read (`PPC_CALL_INDIRECT_CHECKED` in
+  `runtime/ppc_hooks.h`, #210): it has to be an instruction of the game's code, or the run ends
+  with `indirect call to guest ...: outside the game's code` (or `not an instruction's address`)
+  and the caller
 - `runtime/memory.*` - 4 GB guest address space and allocators; every tracked allocation records
   the import that made it, which is what the report above can group by
 - `runtime/kernel/` - kernel/XAM imports

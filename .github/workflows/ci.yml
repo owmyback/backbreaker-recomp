@@ -181,14 +181,14 @@ jobs:
       - name: Run memory write watch test
         run: ./build/memory_watch_test
 
-      - name: Indirect call check test, both executables' layouts (runtime/ppc_hooks.h, #210)
+      - name: Indirect call test, both executables' layouts (the check #210, the table #111)
         run: |
           X=third_party/XenonRecomp
           mkdir -p build
           for sdk in runtime/sdk runtime/sdk/tu2; do
             clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -Wextra \
-              -I $sdk -I $X/XenonUtils -I $X/thirdparty/simde -include runtime/ppc_hooks.h \
-              tests/indirect_call_test.cpp -o build/indirect_call_test
+              -I $sdk -I runtime -I $X/XenonUtils -I $X/thirdparty/simde -include runtime/ppc_hooks.h \
+              tests/indirect_call_test.cpp runtime/function_table.cpp -o build/indirect_call_test
             ./build/indirect_call_test
           done
 

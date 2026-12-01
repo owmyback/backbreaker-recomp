@@ -67,7 +67,7 @@ if (NOT BB_RUNTIME_ONLY)
 endif()
 
 # The runtime is compiled against its own copy of the executable's layout (runtime/sdk/ppc_config.h),
-# so it doesn't need ppc/. When ppc/ is there, both must say the same: PPC_LOOKUP_FUNC indexes the
+# so it doesn't need ppc/. When ppc/ is there, both must say the same: PPC_INDIRECT_SLOT (ppc_hooks.h) indexes the
 # function table with these values, and a runtime built for another layout would call the wrong code.
 function(bb_layout header out)
     file(STRINGS ${header} lines REGEX "^#define PPC_(IMAGE|CODE)_(BASE|SIZE)[ \t]")

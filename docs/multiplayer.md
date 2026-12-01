@@ -171,16 +171,17 @@ What already contains it:
   target's address unchecked: a function pointer or vtable changed in guest memory, which is what
   a heap overflow usually gives, could point it into the guest heap or outside the window, and the
   host called whatever 8 bytes were there, without the table ever being written.
+- The table those calls read is not in guest memory (#111, done). It is host memory outside the
+  4 GB window, where no guest load or store reaches, and read-only once it is built
+  (`runtime/function_table.cpp`). Before, XenonRecomp's table of host function pointers sat
+  inside guest memory after the image (0x82E20000-0x83EE7D90 in the disc's build,
+  0x82E30000-0x83F0ED90 in Title Update 2's), mapped read-write like the rest of the window: a
+  guest write there sent the next indirect call anywhere in the host process, and a guest read
+  gave away host code addresses, which defeats ASLR.
 
 What doesn't. They're fine offline, where the guest is the game, but they must change before any
-networking ships. The first three were found while writing this, the next two in the review of
+networking ships. The first two were found while writing this, the next two in the review of
 2026-12-01:
-- **The indirect-call table is writable from guest code** (#111). The host function pointers sit
-  inside guest memory, after the image: 0x82E20000-0x83EE7D90 in the disc's build,
-  0x82E30000-0x83F0ED90 in Title Update 2's (`PPC_LOOKUP_FUNC`, filled by `buildFunctionTable` in
-  `runtime/main.cpp`), mapped read-write like the rest of the window. A guest write there sends
-  the next indirect call anywhere in the host process, and a guest read leaks host addresses,
-  which defeats ASLR. Fix: the table read-only once it is built, or better, out of guest memory.
 - **`..` in a guest path climbs above the mount root** (#112; `resolve` in
   `runtime/kernel/files.cpp`). Through the writable `save:` mount, a hijacked guest could create or
   overwrite any file the user can, such as shell startup files. Fix: clamp at the root and refuse
@@ -292,7 +293,7 @@ All of it waits until the game is complete offline. The issues carry the label
    - Verify local multiplayer with two controllers (option 1), then write up streamed play
      (option 2). (#110)
 1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210,
-   done) and protect the call table (#111), clamp guest paths (#112), a checked guest-buffer helper
+   done) and move the call table out of guest memory (#111, done), clamp guest paths (#112), a checked guest-buffer helper
    (#113) with a guard after the window (#212), handle type checks (#211). The sandbox (#213) and
    the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
    the LAN proof can run without them, play with strangers can't.

@@ -6,7 +6,7 @@
 //
 // CMakeLists.txt compares these values with ppc/ppc_config.h whenever ppc/ exists, and
 // packaging/installer/link_game.sh does the same before linking: a runtime built for another
-// layout would index the function table wrong (PPC_LOOKUP_FUNC), so a mismatch stops the build.
+// layout would index the function table wrong (PPC_INDIRECT_SLOT, ppc_hooks.h), so a mismatch stops the build.
 #pragma once
 #ifndef PPC_CONFIG_H_INCLUDED
 #define PPC_CONFIG_H_INCLUDED

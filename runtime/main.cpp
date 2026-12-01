@@ -26,6 +26,7 @@
 #include "settings.h"
 #include "timing_reports.h"
 #include "ppc_hooks.h"
+#include "function_table.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -311,22 +312,16 @@ namespace
         return false;
     }
 
+    // The table indirect calls go through (function_table.h): filled, checked to be where no guest
+    // address reaches, and made read-only before any guest code runs (#111)
     void buildFunctionTable()
     {
-        uint8_t* base = mem::base;
-        for (uint64_t a = PPC_CODE_BASE; a < PPC_CODE_BASE + PPC_CODE_SIZE; a += 4)
-            PPC_LOOKUP_FUNC(base, a) = missingFunction;
-        size_t n = 0;
-        for (PPCFuncMapping* m = PPCFuncMappings; m->host; m++, n++)
-        {
-            // A checked call (ppc_hooks.h) only reaches slots of the code section, and a slot for
-            // anything else would be written outside the table
-            if (!PPC_INDIRECT_TARGET_OK(m->guest))
-                fatal("function mapping %08X is not in the game's code (%08llX-%08llX)", uint32_t(m->guest), PPC_CODE_BASE,
-                      PPC_CODE_BASE + PPC_CODE_SIZE);
-            PPC_LOOKUP_FUNC(base, m->guest) = m->host;
-        }
-        info("indirect call table: %zu functions", n);
+        const size_t n = function_table::build(PPCFuncMappings, missingFunction);
+        if (mem::isGuest(function_table::begin()) || mem::isGuest((const uint8_t*)function_table::end() - 1))
+            fatal("the indirect call table is inside the guest's address space");
+        if (!function_table::protect())
+            fatal("could not make the indirect call table read-only");
+        info("indirect call table: %zu functions, outside guest memory and read-only", n);
     }
 }
 
