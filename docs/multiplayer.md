@@ -13,6 +13,15 @@ built from Title Update 2 ([`title-update.md`](title-update.md)). What the revie
   the game's own packet handlers (#214). See "Security", threat 1.
 - **The compatibility check** covers more than the executable.
 
+**Decided 2026-12-01** (the maintainer; #223 has them with what is still open):
+- **The game's own online menus stay**, with the service behind them, and there are three ways to
+  find a match: a friend code, quick match as the original had, and a "who's hosting" list
+  outside the game.
+- **One public session service, run by the project.**
+- **Players' IP addresses are hidden from each other**: all match traffic goes through a relay the
+  project runs. No direct connection between players, so no hole punching and no UPnP.
+- Left out at first: ranked matches and leaderboards, voice chat, mods online.
+
 ## What the game already has
 
 Checked in the decrypted executable (`strings -n 5 game/extracted/default.pe`), the import list
@@ -95,8 +104,9 @@ build option 3 at the end.
    game-data-plus-voice UDP) become UDP with their header kept.
 2. **XNet addressing.** On the console, an `XNADDR` and the IN_ADDR that `XNetXnAddrToInAddr`
    returns are addresses of secure associations that the system maps to real peers. The runtime
-   does that mapping: each peer gets a virtual address, and the socket layer sends to that peer's
-   real (or relayed) endpoint.
+   does that mapping: each peer gets a virtual address, and the socket layer sends what the game
+   addresses to it to the relay, marked for that peer (the game never has a peer's real address,
+   and neither does the player's computer).
 3. **XSession and QoS.** The messages behind `XMsgStartIORequest` (create, search, search by ID,
    join/leave local and remote, modify, start, end, delete, get details, arbitration register)
    become calls to the session service. A QoS lookup returns the host's published payload (the
@@ -108,27 +118,48 @@ build option 3 at the end.
 6. **Later**: voice (XHV2 to SDL3 capture and playback), stats and leaderboards, friends and
    gamer cards through phase 11's overlay, invites.
 
-### The session service
+### The session service and the relay
 
-A small, self-hostable server:
+One public service that the project runs (decided 2026-12-01; #223). It does two jobs.
+
+Sessions:
 - hosts register a session (mode, slots, properties, QoS payload) and send heartbeats; a session
   without heartbeats expires
-- search returns open sessions; join by ID; invite codes for private games
-- rendezvous for UDP hole punching (each side learns the other's public endpoint)
-- an optional relay for hosts that can't be reached directly, and for players who don't want to
-  share their IP address
-- per-session keys (see Security, threat 2)
+- search returns open public sessions of the same game version and mode: that is quick match
+- join by ID, for friend codes and the list below
+- keys for a session's members (see Security, threat 2)
 
-Xenia Canary's netplay fork does this for Xenia: Xenia Web Services, a self-hostable REST API, and
-UPnP port forwarding, which it ships turned off for security reasons. It is the first thing to
-read; check its license before reusing any code.
+The relay:
+- each player connects out to it, and it forwards packets between the members of one session and
+  to no one else; it never tells one member another's address
+- the traffic is encrypted and authenticated end to end between the players, so the relay passes
+  packets along and can neither read nor change them
+- size and rate limits per session
 
-### The game browser
+With a relay there is nothing to set up between two players' networks: no rendezvous for hole
+punching, no UPnP. The price is one more hop for every packet, so where the relay runs decides
+the delay, and a service that is down means no online play.
 
-The game's own Hosted Games table comes first. A separate list (in the launcher from phase 10, or
-a web page) can show open sessions and start the game straight into one. It would use the game's
-own invite path (`INVITATION_HANDLER_STATE_SEARCH_FOR_SESSION`, search by ID, join, then the
-pregame lobby), the way an accepted invite works on the console.
+Xenia Canary's netplay fork has a session service for Xenia (Xenia Web Services, a self-hostable
+REST API) and direct connections with UPnP port forwarding, which it ships turned off for security
+reasons. It is the first thing to read for the session calls; check its license before reusing any
+code.
+
+### Finding a match
+
+Three ways (decided 2026-12-01):
+1. **A friend code.** The host gets a short code for its session, which is then private: search
+   doesn't return it and the list doesn't show it. The friend enters the code, the game resolves
+   it to the session and joins through its own invite path
+   (`INVITATION_HANDLER_STATE_SEARCH_FOR_SESSION`, search by ID, join, then the pregame lobby),
+   the way an accepted invite works on the console. It works with two players and no one else
+   online, which is why it comes first.
+2. **Quick match**, the original's menu option: the game asks who is hosting and joins, or hosts
+   and waits. The service answers the question.
+3. **A "who's hosting" list** outside the game (a web page, the launcher, or the overlay: to
+   decide), showing open public sessions without any address. Joining from it starts the game
+   into that session by the same invite path. If the game's own Hosted Games table is reachable
+   in its menus (#109), the service fills it as well.
 
 ### Compatibility check
 
@@ -254,27 +285,29 @@ the runtime only forwards to the endpoints the session service gave it for this 
 
 ### 3. Your IP address
 
-With direct peer-to-peer, the players in a session see each other's IP addresses, and the session
-service sees everyone's. The risks are denial-of-service attacks on a home connection and a rough
-location. Mitigations: relay mode (peers see only the relay), invite-only sessions, and a plain
-statement in the UI of what hosting exposes.
+With direct peer-to-peer, the players in a session would see each other's IP addresses: a
+denial-of-service attack on a home connection and a rough location. So there is none (decided
+2026-12-01): match traffic goes through the project's relay, a player's computer only ever
+connects to the service, and no player learns another's address. The service sees everyone's. It
+keeps as little as it can, briefly, and says what it keeps.
 
 ### 4. Opening the router
 
-UPnP opens a port on the router to the whole internet, and many routers' UPnP code has bugs of its
-own. Prefer hole punching through the session service with relay fallback, and offer UPnP only as
-an opt-in that's off by default, as Xenia's netplay fork does.
+Not needed. Players connect out to the relay, so nothing has to reach a player's computer from
+outside: no UPnP (which opens a port to the whole internet, through router code with bugs of its
+own) and no hole punching.
 
 ### 5. Running the session service
 
-Someone has to run and pay for it, and it faces the internet:
+The project runs it (decided 2026-12-01), which means someone pays for it, watches it and answers
+for it, and it faces the internet. With the relay, online play depends on it being up.
 - HTTPS only, rate limits per IP, size limits on everything it stores
 - player names and session descriptions are free text: a word filter (the game asks for string
   verification anyway) and a way to report abuse
 - store the minimum (IP, session properties, heartbeat) and keep logs briefly; a public instance
   has privacy obligations (GDPR for EU players)
-- self-hostable, with the server address in `settings.ini`, so the project isn't a single point of
-  failure
+- whether the server address stays a setting in `settings.ini`, so that a group can run its own
+  when the project's is down or gone, is still to decide (#223; proposed: yes)
 - it's the project's own service: no Microsoft or Xbox LIVE names or logos, and it never connects
   to Microsoft's servers
 
@@ -312,17 +345,19 @@ All of it waits until the game is complete offline. The issues carry the label
      and check whether Backbreaker is on Xenia netplay's compatibility list. (#109)
    - Verify local multiplayer with two controllers (option 1), then write up streamed play
      (option 2). (#110)
-1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210,
-   done) and move the call table out of guest memory (#111, done), clamp guest paths (#112, done), a checked guest-buffer helper
-   (#113, done) with a guard after the window (#212, done), handle type checks (#211, done). The sandbox (#213) and
-   the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
-   the LAN proof can run without them, play with strangers can't.
+1. **Security prerequisites**, before any networking is merged, all done: check indirect-call
+   targets (#210) and move the call table out of guest memory (#111), clamp guest paths (#112),
+   a checked guest-buffer helper (#113) with a guard after the window (#212), handle type checks
+   (#211). The sandbox (#213) and the fuzzing of the game's packet handlers (#214, which needs
+   #108's result) come before step 3: the LAN proof can run without them, play with strangers
+   can't.
 2. **LAN proof**: two instances on one machine or LAN, a local session service, plain sockets, the
    signed-in state. Goal: from the Xbox LIVE menu to a pregame lobby, then a kickoff.
-3. **Internet play**: the session service, hole punching, encryption, the Hosted Games table, the
-   compatibility check.
-4. **Relay, voice, invites and the external game browser.**
-5. **Maybe**: stats and leaderboards (unverified), friends.
+3. **Internet play** (#223): the project's session service and relay, encryption end to end,
+   friend codes, quick match, the compatibility check. The sandbox (#213) and the fuzzing (#214)
+   come before a public instance.
+4. **The "who's hosting" list**, and the game's own Hosted Games table if its menus reach it.
+5. **Later, if at all**: voice, stats and leaderboards (unverified), friends.
 
 ## Open questions
 
@@ -335,8 +370,10 @@ All of it waits until the game is complete offline. The issues carry the label
 5. Did a title update change the network code? Partly answered: Title Update 2 has another set of
    game messages than the disc ("What the game already has"), so online play is for the update
    only. What else it changed in the network code isn't known.
-6. Who runs the public session service, and is a project-run instance wanted at all, or only
-   self-hosted ones for groups of friends?
+6. Who runs the public session service? Answered: the project, one public instance, with a relay
+   that hides players' addresses from each other. What is still open about it is in #223: where
+   a code is entered and the list shown, where the relay runs, whether the server address stays
+   a setting, and how it is hosted and watched.
 7. Which sandbox on Windows, and what happens where none can be set up: no online play, or a
    warning (#213)?
 8. Mods online: none at all, or the same on both sides ("Compatibility check")?

@@ -10,7 +10,9 @@ stands in for the Xbox 360 kernel, GPU, audio and input.
 Work that can be picked up is tracked as GitHub issues and linked from each phase below; see
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to take one.
 
-Last updated: 2026-12-01 (phase 12: host code doesn't follow a guest buffer out of guest memory, #113,
+Last updated: 2026-12-01 (phase 12: how online play will work is decided, #223: friend codes, quick
+match and a "who's hosting" list on one public service the project runs, with a relay that hides
+players' addresses). Before that, 2026-12-01 (phase 12: host code doesn't follow a guest buffer out of guest memory, #113,
 the last of the six security prerequisites in the runtime). Before that, 2026-12-01 (phase 12: guest paths stay inside their mount's folder, #112).
 Before that, 2026-12-01 (phase 12: a handle is only used as the kind of object it names, #211).
 Before that, 2026-12-01 (phase 12: 4 GB of inaccessible address space reserved after the guest's
@@ -1014,21 +1016,23 @@ Planned parts:
    and on Windows (#213), and fuzzing of the game's own packet handlers (#214).
 3. LAN proof: real sockets, XNADDR mapping, XSession calls answered by a local session service,
    online sign-in. Goal: two instances reach a pregame lobby and kick off.
-4. Internet play: a self-hostable session service (registration, search, hole punching,
-   per-session encryption keys), the Hosted Games table filled from it, and a check on join of
-   the executable, the update's archive, the mods folder and the protocol version.
-5. Relay for unreachable hosts and for players who don't want to share their IP, voice,
-   invites, and an external game browser (launcher or web) that joins through the game's own
-   invite flow.
-6. Maybe: stats and leaderboards, labelled unverified (anyone can claim any XUID, and the host
-   controls the match).
+4. Internet play (#223; decided 2026-12-01): one public session service run by the project, and a
+   relay all match traffic goes through, so that players never see each other's IP address and
+   nothing has to be opened on a router. Encryption end to end between the players. Three ways
+   to find a match: a friend code (through the game's own invite flow), quick match as the
+   original had, and, as part 5, a "who's hosting" list. A check on join of the executable, the
+   update's archive, the mods folder and the protocol version.
+5. The "who's hosting" list outside the game (web, launcher or overlay), and the game's own
+   Hosted Games table if its menus reach it.
+6. Later, if at all: voice; stats and leaderboards, labelled unverified (anyone can claim any
+   XUID, and the host controls the match).
 
 Depends on: phases 4 and 9 (menus and matches render reliably at full speed; a slow host slows
 everyone), 8 (profile and gamertag), 10 (if the browser lives in the launcher) and 11 (the overlay
 for gamer cards, the keyboard and friends).
 
-Open issues: #108-#110, #213 and #214, all labelled `after the game is done`: none of them starts
-before the game is complete offline. The later parts (3-6) get issues when the research is in.
+Open issues: #108-#110, #213, #214 and #223, all labelled `after the game is done`: none of them starts
+before the game is complete offline. Part 4 has #223; the other later parts get issues when the research is in.
 
 ---
 
