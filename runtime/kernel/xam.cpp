@@ -101,8 +101,8 @@ namespace kernel
         write32(overlapped + 0x04, length);
         write32(overlapped + 0x18, result);
         if (uint32_t ev = read32(overlapped + 0x0C))
-            if (auto* o = kernel::objectFromHandle(ev); o && o->type == kernel::Object::Type::Event)
-                kernel::setEvent(static_cast<kernel::Event*>(o));
+            if (auto* e = kernel::objectAs<kernel::Event>(kernel::objectFromHandle(ev)))
+                kernel::setEvent(e);
         return ERROR_IO_PENDING;
     }
 }

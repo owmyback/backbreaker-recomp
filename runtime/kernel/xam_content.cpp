@@ -203,7 +203,7 @@ GUEST_IMPORT(XamContentCreateEnumerator)
 GUEST_IMPORT(XamEnumerate)
 {
     uint32_t handle = ctx.r3.u32, buf = ctx.r5.u32, length = ctx.r6.u32, pReturned = ctx.r7.u32, overlapped = ctx.r8.u32;
-    auto* e = dynamic_cast<kernel::XamEnumerator*>(kernel::objectFromHandle(handle));
+    auto* e = kernel::objectAs<kernel::XamEnumerator>(kernel::objectFromHandle(handle));
     if (!e)
     {
         warn("[xam] XamEnumerate on handle %08X: not an enumerator", handle);

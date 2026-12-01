@@ -14,6 +14,7 @@ namespace
 {
     constexpr uint32_t STATUS_TIMEOUT = 0x00000102;
     constexpr uint32_t STATUS_INVALID_HANDLE = 0xC0000008;
+    constexpr uint32_t STATUS_OBJECT_TYPE_MISMATCH = 0xC0000024;
 
     // DISPATCHER_HEADER types
     constexpr uint8_t kNotificationEvent = 0, kSynchronizationEvent = 1, kSemaphore = 5;
@@ -41,24 +42,25 @@ namespace
 
     void syncGuestState(kernel::Object* o)
     {
-        if (!o->guest || o->type == kernel::Object::Type::Thread || o->type == kernel::Object::Type::Socket)
-            return; // sockets have no DISPATCHER_HEADER signal state to write back
-        uint32_t state = o->type == kernel::Object::Type::Semaphore ? uint32_t(static_cast<kernel::Semaphore*>(o)->count)
-                                                                    : uint32_t(static_cast<kernel::Event*>(o)->signaled);
-        write32(o->guest + 4, state); // SignalState
+        if (!o->guest)
+            return;
+        // SignalState. Only events (timers among them) and semaphores have one to write back:
+        // threads, sockets, files and enumerators don't
+        if (auto* s = kernel::objectAs<kernel::Semaphore>(o))
+            write32(o->guest + 4, uint32_t(s->count));
+        else if (auto* e = kernel::objectAs<kernel::Event>(o))
+            write32(o->guest + 4, uint32_t(e->signaled));
     }
 
     void acquire(kernel::Object* o)
     {
-        using T = kernel::Object::Type;
-        if (o->type == T::Event || o->type == T::Timer)
+        if (auto* e = kernel::objectAs<kernel::Event>(o))
         {
-            auto* e = static_cast<kernel::Event*>(o);
             if (!e->manualReset) e->signaled = false;
         }
-        else if (o->type == T::Semaphore)
+        else if (auto* s = kernel::objectAs<kernel::Semaphore>(o))
         {
-            static_cast<kernel::Semaphore*>(o)->count--;
+            s->count--;
         }
         syncGuestState(o);
     }
@@ -272,6 +274,30 @@ namespace
         if (!o) warn("%s: invalid handle %08X", who, handle);
         return o;
     }
+
+    // The T behind a handle for an Nt* import, or null with the import's status set: no such handle,
+    // or a handle of another kind (#211), which leaves that object as it is
+    template <class T> T* resolveAs(PPCContext& ctx, uint32_t handle, const char* who)
+    {
+        Object* o = resolve(handle, who);
+        if (!o) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return nullptr; }
+        T* t = objectAs<T>(o);
+        if (!t)
+        {
+            warn("%s: handle %08X is not the kind of object this call takes", who, handle);
+            ctx.r3.u64 = STATUS_OBJECT_TYPE_MISMATCH;
+        }
+        return t;
+    }
+
+    // The event at a guest address for a Ke* call, or null: what is there is a semaphore, a thread
+    // or another registered object, and stays as it is
+    Event* eventFromGuest(uint32_t guest, const char* who)
+    {
+        Event* e = objectAs<Event>(objectFromGuest(guest));
+        if (!e) warn("%s: the object at %08X is not an event", who, guest);
+        return e;
+    }
 }
 
 // ---- Events ----
@@ -285,9 +311,8 @@ GUEST_IMPORT(NtCreateEvent)
 
 GUEST_IMPORT(NtSetEvent)
 {
-    auto* o = resolve(ctx.r3.u32, "NtSetEvent");
-    if (!o) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
-    auto* e = static_cast<Event*>(o);
+    auto* e = resolveAs<Event>(ctx, ctx.r3.u32, "NtSetEvent");
+    if (!e) return;
     uint32_t prev;
     {
         std::lock_guard lock(g_dispatchLock);
@@ -302,11 +327,11 @@ GUEST_IMPORT(NtSetEvent)
 
 GUEST_IMPORT(NtClearEvent)
 {
-    auto* o = resolve(ctx.r3.u32, "NtClearEvent");
-    if (!o) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
+    auto* e = resolveAs<Event>(ctx, ctx.r3.u32, "NtClearEvent");
+    if (!e) return;
     std::lock_guard lock(g_dispatchLock);
-    static_cast<Event*>(o)->signaled = false;
-    syncGuestState(o);
+    e->signaled = false;
+    syncGuestState(e);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
@@ -317,9 +342,8 @@ GUEST_IMPORT(NtClearEvent)
 // returns from its wait as if the event had been signaled for it (waitForObjects, pulsedBy).
 GUEST_IMPORT(NtPulseEvent)
 {
-    auto* o = resolve(ctx.r3.u32, "NtPulseEvent");
-    if (!o) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
-    auto* e = static_cast<Event*>(o);
+    auto* e = resolveAs<Event>(ctx, ctx.r3.u32, "NtPulseEvent");
+    if (!e) return;
     std::lock_guard lock(g_dispatchLock);
     for (Waiter* w : e->waiters)
     {
@@ -337,7 +361,8 @@ GUEST_IMPORT(NtPulseEvent)
 // LONG KeSetEvent(KEVENT* Event, KPRIORITY Increment, BOOLEAN Wait)
 GUEST_IMPORT(KeSetEvent)
 {
-    auto* e = static_cast<Event*>(objectFromGuest(ctx.r3.u32));
+    auto* e = eventFromGuest(ctx.r3.u32, "KeSetEvent");
+    if (!e) { ctx.r3.u64 = 0; return; }
     std::lock_guard lock(g_dispatchLock);
     uint32_t prev = e->signaled;
     e->signaled = true;
@@ -348,7 +373,8 @@ GUEST_IMPORT(KeSetEvent)
 
 GUEST_IMPORT(KeResetEvent)
 {
-    auto* e = static_cast<Event*>(objectFromGuest(ctx.r3.u32));
+    auto* e = eventFromGuest(ctx.r3.u32, "KeResetEvent");
+    if (!e) { ctx.r3.u64 = 0; return; }
     std::lock_guard lock(g_dispatchLock);
     uint32_t prev = e->signaled;
     e->signaled = false;
@@ -368,9 +394,8 @@ GUEST_IMPORT(NtCreateSemaphore)
 // NTSTATUS NtReleaseSemaphore(HANDLE Handle, LONG ReleaseCount, LONG* PreviousCount)
 GUEST_IMPORT(NtReleaseSemaphore)
 {
-    auto* o = resolve(ctx.r3.u32, "NtReleaseSemaphore");
-    if (!o) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
-    auto* s = static_cast<Semaphore*>(o);
+    auto* s = resolveAs<Semaphore>(ctx, ctx.r3.u32, "NtReleaseSemaphore");
+    if (!s) return;
     int32_t prev;
     {
         std::lock_guard lock(g_dispatchLock);
@@ -462,6 +487,7 @@ namespace
     {
         std::atomic<uint64_t> generation{0};
         explicit Timer(bool manual) : Event(manual, false) { type = Type::Timer; }
+        static bool isType(Type t) { return t == Type::Timer; }
     };
 }
 
@@ -477,8 +503,8 @@ GUEST_IMPORT(NtCreateTimer)
 //                       BOOL Resume, LONG Period /* ms */, BOOL* PreviousState)
 GUEST_IMPORT(NtSetTimerEx)
 {
-    auto* t = dynamic_cast<Timer*>(objectFromHandle(ctx.r3.u32));
-    if (!t) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
+    auto* t = resolveAs<Timer>(ctx, ctx.r3.u32, "NtSetTimerEx");
+    if (!t) return;
     uint32_t apc = ctx.r5.u32;
     int32_t period = int32_t(ctx.r9.u32);
     uint32_t pPrev = ctx.r10.u32;
@@ -514,8 +540,8 @@ GUEST_IMPORT(NtSetTimerEx)
 // NTSTATUS NtCancelTimer(HANDLE Timer, BOOL* CurrentState)
 GUEST_IMPORT(NtCancelTimer)
 {
-    auto* t = dynamic_cast<Timer*>(objectFromHandle(ctx.r3.u32));
-    if (!t) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
+    auto* t = resolveAs<Timer>(ctx, ctx.r3.u32, "NtCancelTimer");
+    if (!t) return;
     t->generation++;
     if (ctx.r4.u32) write32(ctx.r4.u32, t->signaled);
     ctx.r3.u64 = STATUS_SUCCESS;

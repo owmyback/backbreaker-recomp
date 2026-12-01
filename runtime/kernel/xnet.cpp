@@ -98,8 +98,8 @@ GUEST_IMPORT(NetDll_XNetDnsLookup)
     }
     if (event)
     {
-        if (auto* o = kernel::objectFromHandle(event); o && o->type == kernel::Object::Type::Event)
-            kernel::setEvent(static_cast<kernel::Event*>(o));
+        if (auto* e = kernel::objectAs<kernel::Event>(kernel::objectFromHandle(event)))
+            kernel::setEvent(e);
         else
             warn("[net] XNetDnsLookup: %08X is not an event", event);
     }
@@ -144,6 +144,7 @@ namespace
         uint32_t boundAddr = 0, boundPort = 0; // network order, exactly as bind() got them
         Socket(uint32_t f, uint32_t t, uint32_t p)
             : Object(Type::Socket), family(f), type(t), protocol(p) {}
+        static bool isType(Object::Type t) { return t == Object::Type::Socket; }
     };
 
     // Guards the socket fields and the log bookkeeping below. Separate from the dispatcher lock in
@@ -168,21 +169,17 @@ namespace
     // stays valid until closesocket, which drops it from the kernel handle table.
     Socket* socketFromHandle(uint32_t handle)
     {
-        kernel::Object* o = kernel::objectFromHandle(handle);
-        if (!o || o->type != kernel::Object::Type::Socket)
-        {
+        Socket* s = kernel::objectAs<Socket>(kernel::objectFromHandle(handle));
+        if (!s)
             t_lastError = WSAENOTSOCK;
-            return nullptr;
-        }
-        return static_cast<Socket*>(o);
+        return s;
     }
 
     // Same question without the side effect: select checks its fd_sets for information only, and
     // must not leave WSAENOTSOCK behind for a later NetDll_WSAGetLastError.
     bool isSocket(uint32_t handle)
     {
-        kernel::Object* o = kernel::objectFromHandle(handle);
-        return o && o->type == kernel::Object::Type::Socket;
+        return kernel::objectAs<Socket>(kernel::objectFromHandle(handle)) != nullptr;
     }
 
     const char* sockTypeName(uint32_t t) { return t == 1 ? "STREAM" : t == 2 ? "DGRAM" : "raw"; }

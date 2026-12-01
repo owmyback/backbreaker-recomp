@@ -186,10 +186,17 @@ What already contains it:
   and offsets below the window aren't covered. Where the address space is limited so that the
   guard can't be reserved, the game runs without it and the log says so; online play will have
   to refuse to start in that case.
+- A handle or a guest pointer is only used as the kind of object it names (#211, done). The guest
+  chooses the number, so it can hand an import any object. Every kind has its own tag now (files
+  and enumerators shared one), and one lookup, `kernel::objectAs<T>`, is the only way from a
+  looked-up object to a kind. Before, `NtSetEvent`, `NtClearEvent`, `NtPulseEvent`,
+  `NtReleaseSemaphore` and the `Ke*` event calls cast whatever they were given: a thread's
+  address passed to `KeSetEvent` wrote the event's flag into the host `Thread` object, over part
+  of a pointer it holds. Now the call answers `STATUS_OBJECT_TYPE_MISMATCH` (or does nothing, for
+  a `Ke*` call) and the object stays as it was.
 
 What doesn't. They're fine offline, where the guest is the game, but they must change before any
-networking ships. The first two were found while writing this, the third in the review of
-2026-12-01:
+networking ships. Both were found while writing this:
 - **`..` in a guest path climbs above the mount root** (#112; `resolve` in
   `runtime/kernel/files.cpp`). Through the writable `save:` mount, a hijacked guest could create or
   overwrite any file the user can, such as shell startup files. Fix: clamp at the root and refuse
@@ -198,10 +205,6 @@ networking ships. The first two were found while writing this, the third in the 
 - **Imports trust guest lengths** (#113). `mem::host(addr)` is `base + addr`. An import that copies
   `len` bytes from a guest pointer near the top of the window reads or writes past the 4 GB mapping.
   Fix: one checked helper for every guest buffer an import touches.
-- **Handles aren't checked for their type** (#211). Several imports cast the object behind a handle
-  to the type they expect (`NtSetEvent`, `NtReleaseSemaphore`, the `Ke*` event calls), and files
-  and enumerators share one type tag. A handle of another kind makes the host use one C++ object
-  as another. Fix: one checked lookup, and a tag per type.
 - **Other host code that parses guest data**: the PM4 command processor, the shader translator,
   texture untiling and the FFmpeg XMA decoder. Offline they only see the game's own data. Fuzzing
   them would be worth it. No issue yet.
@@ -299,7 +302,7 @@ All of it waits until the game is complete offline. The issues carry the label
      (option 2). (#110)
 1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210,
    done) and move the call table out of guest memory (#111, done), clamp guest paths (#112), a checked guest-buffer helper
-   (#113) with a guard after the window (#212, done), handle type checks (#211). The sandbox (#213) and
+   (#113) with a guard after the window (#212, done), handle type checks (#211, done). The sandbox (#213) and
    the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
    the LAN proof can run without them, play with strangers can't.
 2. **LAN proof**: two instances on one machine or LAN, a local session service, plain sockets, the

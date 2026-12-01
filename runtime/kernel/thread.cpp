@@ -209,8 +209,8 @@ GUEST_IMPORT(ExTerminateThread) { throw ThreadExit{ ctx.r3.u32 }; }
 // NTSTATUS NtSuspendThread(HANDLE Thread, u32* PreviousCount)
 GUEST_IMPORT(NtSuspendThread)
 {
-    auto* th = static_cast<Thread*>(objectFromHandle(ctx.r3.u32));
-    if (!th || th->type != Object::Type::Thread) { ctx.r3.u64 = 0xC0000008; return; }
+    auto* th = objectAs<Thread>(objectFromHandle(ctx.r3.u32));
+    if (!th) { ctx.r3.u64 = 0xC0000008; return; }
     std::lock_guard lock(g_dispatchLock);
     if (ctx.r4.u32) write32(ctx.r4.u32, th->suspendCount);
     if (th != currentThreadObject())
@@ -222,8 +222,8 @@ GUEST_IMPORT(NtSuspendThread)
 // NTSTATUS NtResumeThread(HANDLE Thread, u32* PreviousCount)
 GUEST_IMPORT(NtResumeThread)
 {
-    auto* th = static_cast<Thread*>(objectFromHandle(ctx.r3.u32));
-    if (!th || th->type != Object::Type::Thread) { ctx.r3.u64 = 0xC0000008; return; }
+    auto* th = objectAs<Thread>(objectFromHandle(ctx.r3.u32));
+    if (!th) { ctx.r3.u64 = 0xC0000008; return; }
     std::lock_guard lock(g_dispatchLock);
     if (ctx.r4.u32) write32(ctx.r4.u32, th->suspendCount);
     if (th->suspendCount > 0) th->suspendCount--;

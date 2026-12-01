@@ -60,7 +60,8 @@ namespace
         // come from it instead of fd. packIndex: this is its .pkh, otherwise its .pkd.
         std::shared_ptr<const kernel::pack::Overlay> pack;
         bool packIndex = false;
-        File() : kernel::Object(Type::Other) {}
+        File() : kernel::Object(Type::File) {}
+        static bool isType(Type t) { return t == Type::File; }
         ~File() override { if (fd >= 0) close(fd); }
     };
 
@@ -85,8 +86,7 @@ namespace
         uint32_t root = read32(attr);
         if (root && root != 0xFFFFFFFD)
         {
-            auto* dir = static_cast<File*>(kernel::objectFromHandle(root));
-            if (dir && dir->type == kernel::Object::Type::Other)
+            if (auto* dir = kernel::objectAs<File>(kernel::objectFromHandle(root)))
                 name = dir->guestPath + "\\" + name;
         }
         return name;
@@ -263,14 +263,13 @@ namespace
     void signalCompletion(uint32_t event)
     {
         if (!event) return;
-        if (auto* o = kernel::objectFromHandle(event); o && o->type == kernel::Object::Type::Event)
-            kernel::setEvent(static_cast<kernel::Event*>(o));
+        if (auto* e = kernel::objectAs<kernel::Event>(kernel::objectFromHandle(event)))
+            kernel::setEvent(e);
     }
 
     File* fileFromHandle(uint32_t h)
     {
-        auto* o = kernel::objectFromHandle(h);
-        return o && o->type == kernel::Object::Type::Other ? static_cast<File*>(o) : nullptr;
+        return kernel::objectAs<File>(kernel::objectFromHandle(h)); // not an enumerator or any other kind (#211)
     }
 
     // Shared by NtCreateFile / NtOpenFile

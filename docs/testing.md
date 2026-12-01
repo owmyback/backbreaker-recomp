@@ -68,6 +68,19 @@ goes on without the guard and reports it. Each access that must fault runs in a 
 
     mkdir -p build && clang++ -std=c++20 -O2 -Wall -Wextra -pthread -I runtime tests/guest_window_guard_test.cpp runtime/memory.cpp -o build/guest_window_guard_test && build/guest_window_guard_test
 
+That a handle is only used as the kind of object it names (`runtime/kernel/objects.h`, #211) is
+tested with the real handle table, dispatcher objects and file imports on the real memory layout,
+and stand-ins for the little around them. An event, a semaphore, a timer, a thread, an enumerator
+and a file opened with `NtCreateFile` are each passed to the imports of the other kinds, by handle
+and, for the `Ke*` calls, by the guest address of their header: the call has to answer
+`STATUS_OBJECT_TYPE_MISMATCH` (`STATUS_INVALID_HANDLE` from the file imports, nothing from a `Ke*`
+call) and leave the object as it was, down to the file still reading its contents. The right kind
+still works, a timer counts as an event, and waits take any kind as before (like the first test,
+it needs the XenonRecomp clone):
+
+    X=third_party/XenonRecomp
+    mkdir -p build && clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -pthread -I runtime/sdk -I runtime -I $X/XenonUtils -I $X/thirdparty/simde tests/handle_type_test.cpp runtime/kernel/objects.cpp runtime/kernel/files.cpp runtime/kernel/pack_overlay.cpp runtime/memory.cpp -o build/handle_type_test && build/handle_type_test
+
 What an indirect call goes through is tested with both executables' real layouts (`runtime/sdk` for
 the disc, `runtime/sdk/tu2` for Title Update 2) and `runtime/ppc_hooks.h` force-included as it is
 into the recompiled files:

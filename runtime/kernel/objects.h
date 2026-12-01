@@ -26,7 +26,10 @@ namespace kernel
 
     struct Object
     {
-        enum class Type { Event, Semaphore, Thread, Timer, Socket, Other };
+        // What the object is. Every kind has a tag of its own, and a handle or a guest pointer is
+        // only ever used as a kind after objectAs has looked at the tag (#211): the guest chooses
+        // the number, so it can name any object where an import expects a particular one.
+        enum class Type { Event, Semaphore, Thread, Timer, Socket, File, Enumerator };
         Type type;
         uint32_t guest = 0; // guest DISPATCHER_HEADER address
         std::vector<Waiter*> waiters; // threads waiting for it (under g_dispatchLock)
@@ -39,12 +42,14 @@ namespace kernel
         bool manualReset;
         bool signaled;
         Event(bool manual, bool initial) : Object(Type::Event), manualReset(manual), signaled(initial) {}
+        static bool isType(Type t) { return t == Type::Event || t == Type::Timer; } // a timer is an event (objects.cpp)
     };
 
     struct Semaphore : Object
     {
         int32_t count, maximum;
         Semaphore(int32_t c, int32_t m) : Object(Type::Semaphore), count(c), maximum(m) {}
+        static bool isType(Type t) { return t == Type::Semaphore; }
     };
 
     struct Thread : Object
@@ -55,7 +60,12 @@ namespace kernel
         uint32_t exitCode = 0;
         int suspendCount = 0;
         Thread() : Object(Type::Thread) {}
+        static bool isType(Type t) { return t == Type::Thread; }
     };
+
+    // The object as a T, or null when there is none or it is of another kind. The only way from an
+    // Object* that came out of a lookup to one of its kinds: no import casts by itself.
+    template <class T> T* objectAs(Object* o) { return o && T::isType(o->type) ? static_cast<T*>(o) : nullptr; }
 
     // All dispatcher state is protected by one lock. A change to an object wakes the threads waiting
     // for that object (signalObject). It used to wake every waiting thread through one condition
