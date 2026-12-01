@@ -187,6 +187,16 @@ jobs:
           clang++ -std=c++20 -O2 -Wall -Wextra -pthread -I runtime tests/guest_window_guard_test.cpp runtime/memory.cpp -o build/guest_window_guard_test
           ./build/guest_window_guard_test
 
+      - name: Guest path test (runtime/kernel/guest_path.h, files.cpp and xam_content.cpp, #112)
+        run: |
+          X=third_party/XenonRecomp
+          mkdir -p build
+          clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -pthread \
+            -I runtime/sdk -I runtime -I $X/XenonUtils -I $X/thirdparty/simde \
+            tests/guest_path_test.cpp runtime/kernel/objects.cpp runtime/kernel/files.cpp runtime/kernel/pack_overlay.cpp \
+            runtime/kernel/xam_content.cpp runtime/memory.cpp -o build/guest_path_test
+          ./build/guest_path_test
+
       - name: Handle type test (runtime/kernel/objects.cpp and files.cpp, #211)
         run: |
           X=third_party/XenonRecomp

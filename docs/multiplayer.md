@@ -194,14 +194,18 @@ What already contains it:
   address passed to `KeSetEvent` wrote the event's flag into the host `Thread` object, over part
   of a pointer it holds. Now the call answers `STATUS_OBJECT_TYPE_MISMATCH` (or does nothing, for
   a `Ke*` call) and the object stays as it was.
+- A guest path stays inside the host folder its mount stands for (#112, done;
+  `runtime/kernel/guest_path.h`). `..` stops at the mount's root. A component that could mean
+  something other than one file or folder to the host refuses the whole path: a drive name
+  (`D:`), a data stream (`file:stream`), a Windows device (`NUL`, `COM1`), a name Windows would
+  change (`save.`). And a link in a mount's folder that leads out of it is not followed. The
+  names of saved content, which become folders that are created and removed, go through the same
+  test. Before, `..` became the parent folder with no check, so `cache:\..\..\x` or the same
+  through an open save's mount read, created or overwrote any file the player could. The mods
+  folder is the exception for links: it is the player's own and only read (`docs/modding.md`).
 
 What doesn't. They're fine offline, where the guest is the game, but they must change before any
-networking ships. Both were found while writing this:
-- **`..` in a guest path climbs above the mount root** (#112; `resolve` in
-  `runtime/kernel/files.cpp`). Through the writable `save:` mount, a hijacked guest could create or
-  overwrite any file the user can, such as shell startup files. Fix: clamp at the root and refuse
-  symlinks that lead out of it. On Windows a component can also name another drive, a data stream
-  or a device; the issue lists the cases to test.
+networking ships. It was found while writing this:
 - **Imports trust guest lengths** (#113). `mem::host(addr)` is `base + addr`. An import that copies
   `len` bytes from a guest pointer near the top of the window reads or writes past the 4 GB mapping.
   Fix: one checked helper for every guest buffer an import touches.
@@ -301,7 +305,7 @@ All of it waits until the game is complete offline. The issues carry the label
    - Verify local multiplayer with two controllers (option 1), then write up streamed play
      (option 2). (#110)
 1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210,
-   done) and move the call table out of guest memory (#111, done), clamp guest paths (#112), a checked guest-buffer helper
+   done) and move the call table out of guest memory (#111, done), clamp guest paths (#112, done), a checked guest-buffer helper
    (#113) with a guard after the window (#212, done), handle type checks (#211, done). The sandbox (#213) and
    the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
    the LAN proof can run without them, play with strangers can't.

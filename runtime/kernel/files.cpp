@@ -4,6 +4,7 @@
 #include "../platform.h"
 #include "import_support.h"
 #include "pack_overlay.h"
+#include "guest_path.h"
 #include "../log.h"
 #include "../debug/thread_times.h"
 
@@ -112,7 +113,9 @@ namespace
     // .pkh; null for one it replaces nothing in. Built at the first open. Under g_fsLock.
     std::map<std::string, std::shared_ptr<const kernel::pack::Overlay>> g_packs;
 
-    // Guest path -> host path. Returns false if no mount matches. Called with g_fsLock held.
+    // Guest path -> host path. Returns false if no mount matches, or if the path would not stay
+    // inside its mount's host folder (guest_path.h, #112): a component that can't be a file name,
+    // or a link in the mount that leads out of it. Called with g_fsLock held.
     bool resolve(std::string guest, fs::path& out, bool& writable)
     {
         std::replace(guest.begin(), guest.end(), '/', '\\');
@@ -138,23 +141,34 @@ namespace
             if (lg.rfind(m.prefix, 0) != 0)
                 continue;
             std::string rest = guest.substr(m.prefix.size());
+            if (!rest.empty() && rest[0] != '\\')
+                continue; // a device whose name only begins like this mount's
+            // ".." stops at the mount's root, and a component that could mean something else to the
+            // host than one file or folder (a drive, a data stream, a device) refuses the path
+            std::vector<std::string> comps;
+            if (!kernel::guest_path::components(rest, comps))
+            {
+                warn("path \"%s\": a component can't be a file name - refused", guest.c_str());
+                return false;
+            }
             auto walk = [&](fs::path p) {
-                size_t i = 0;
-                while (i < rest.size())
-                {
-                    size_t j = rest.find('\\', i);
-                    if (j == std::string::npos) j = rest.size();
-                    std::string comp = rest.substr(i, j - i);
-                    if (!comp.empty() && comp != ".")
-                        p = comp == ".." ? p.parent_path() : matchComponent(p, comp);
-                    i = j + 1;
-                }
+                for (const std::string& comp : comps)
+                    p = matchComponent(p, comp);
                 return p;
             };
             out = walk(m.root);
             writable = m.writable;
+            // Links are followed as far as the path exists: a link in the mount's folder that leads
+            // out of it is not one the game gets to use
+            if (!kernel::guest_path::inside(m.root, out))
+            {
+                warn("path \"%s\": leads out of its device's folder (%s) through a link - refused", guest.c_str(), m.root.string().c_str());
+                return false;
+            }
             // A file in the overlay at the same path (matched without case, like the disc) is used
-            // instead. Only files: directories, and so directory listings, stay the root's.
+            // instead. Only files: directories, and so directory listings, stay the root's. The
+            // mods folder is the player's own and read-only to the game, so a link in it is followed
+            // wherever the player pointed it (docs/modding.md).
             if (!m.overlay.empty())
             {
                 std::error_code ec;

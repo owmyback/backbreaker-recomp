@@ -9,6 +9,7 @@
 #include "objects.h"
 #include "import_support.h"
 #include "xam_enum.h"
+#include "guest_path.h"
 #include "../log.h"
 #include "../recomp_achievements.h"
 
@@ -78,10 +79,12 @@ namespace
         }
     };
 
-    // Host folder of a package; empty if the file name can't be used as a folder name
+    // Host folder of a package; empty if the file name can't be used as a folder name. The name is
+    // the guest's, and the folder is created, mounted writable and removed under it: it has to be
+    // one plain component, on any host (guest_path.h, #112).
     fs::path packagePath(const ContentData& c)
     {
-        if (c.fileName.empty() || c.fileName == "." || c.fileName == ".." || c.fileName.find_first_of("/\\") != std::string::npos)
+        if (!kernel::guest_path::validComponent(c.fileName))
             return {};
         char type[16];
         snprintf(type, sizeof(type), "%08X", c.contentType);

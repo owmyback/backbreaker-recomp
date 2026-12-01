@@ -68,6 +68,19 @@ goes on without the guard and reports it. Each access that must fault runs in a 
 
     mkdir -p build && clang++ -std=c++20 -O2 -Wall -Wextra -pthread -I runtime tests/guest_window_guard_test.cpp runtime/memory.cpp -o build/guest_window_guard_test && build/guest_window_guard_test
 
+That a guest path stays inside the host folder its mount stands for (`runtime/kernel/guest_path.h`,
+#112) is tested in two parts. The rules as text, the same on every host: which names are one file
+or folder (no drive name, data stream, Windows device name, or name Windows would change), and how
+a path splits, with `..` stopping at the root. Then the real file imports and saved-content calls
+against folders and links in a temporary directory, with a folder beside the mounts that nothing
+may read, change or add to: `..` from the disc, the update, the cache and an open save; refused
+components; links that lead out of a mount (not followed) and one that stays inside (followed); a
+mount whose own folder is a link; the mods folder, where a link is followed; and content names
+that are not one plain component (like the first test, it needs the XenonRecomp clone):
+
+    X=third_party/XenonRecomp
+    mkdir -p build && clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -pthread -I runtime/sdk -I runtime -I $X/XenonUtils -I $X/thirdparty/simde tests/guest_path_test.cpp runtime/kernel/objects.cpp runtime/kernel/files.cpp runtime/kernel/pack_overlay.cpp runtime/kernel/xam_content.cpp runtime/memory.cpp -o build/guest_path_test && build/guest_path_test
+
 That a handle is only used as the kind of object it names (`runtime/kernel/objects.h`, #211) is
 tested with the real handle table, dispatcher objects and file imports on the real memory layout,
 and stand-ins for the little around them. An event, a semaphore, a timer, a thread, an enumerator
