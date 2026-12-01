@@ -10,7 +10,8 @@ stands in for the Xbox 360 kernel, GPU, audio and input.
 Work that can be picked up is tracked as GitHub issues and linked from each phase below; see
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to take one.
 
-Last updated: 2026-11-18 (modding, #169: a file in the mods folder replaces a single entry of the
+Last updated: 2026-12-01 (phase 12: the plan reviewed; online play is for the Title Update 2 build,
+#108-#113 brought up to date and #210-#214 added, `docs/multiplayer.md`). Before that, 2026-11-18 (modding, #169: a file in the mods folder replaces a single entry of the
 game's archive, so a changed play shows up in a match, and `tools/pkd.py` extracts and repacks the
 archive and shares mods as changes, `docs/modding.md`; phase 9: the Deck is CPU-bound in matches, and a geometry cache cuts the command processor's work by
 a quarter on the PC, #146, and thread timing reports the long frames that remain; phase 10: the AppImage runs on the Steam Deck, play-tested in Gaming Mode; the
@@ -98,7 +99,7 @@ timing hid (#129).
 | 9 | Gameplay correctness and performance | **In progress** (60 fps, #89; frame-rate dips fixed, #73; heavy scenes hold 60 at scale 2, #121; crashes fixed, #127, #129; Steam Deck CPU-bound in matches, geometry cache, #146) | `d92ef75`, `2d55d49`, `5cd6844`, `7e0b5c8` |
 | 10 | Packaging and launcher | **Started** (one-step setup script done, #4; portable build for Steam Deck and other distributions merged and play-tested on the Deck, #134: #136 and #137; docker path untested; installer #138: RecompLauncher as the front end; the runtime kit, the tools in C++ and the headless install done, the install tried on a Steam Deck; Add to Steam, #160, tried on the Deck; draft GitHub releases, #160) | `54f3038` |
 | 11 | Achievements (unlocks, pop-ups, achievements screen) | Done (database, unlocks, store: #97; overlay list and pop-up: #101; pop-ups take turns, with a sound: #105; the player's list without the 3 online ones, rescaled to 1000 G) | `d46b648`, `5d400ab`, `57278f3` |
-| 12 | Online multiplayer (session service, game browser) - last | Planned (research written, `docs/multiplayer.md`) | - |
+| 12 | Online multiplayer (session service, game browser) - last | Planned (research written, plan reviewed 2026-12-01: for the Title Update 2 build, security issues #210-#214 added; `docs/multiplayer.md`) | - |
 
 Naming note: in early discussion, phase 3 was called "Phase 1 (headless GPU)" and phase 4
 "Phase 2 (Vulkan renderer)". The numbering above replaces that.
@@ -983,22 +984,32 @@ ranked matches, a pregame lobby, invites, voice chat and leaderboards, all on Na
 the game browser can be the game's own menu, fed by our server. There is no system link, so LAN
 tunneling (XLink Kai) can't work. Instead, the runtime has to stand in for the Xbox LIVE side.
 One host runs the session, and the in-match message names (`kGameMessage_Sync_*`, remote
-controllers) suggest the host simulates the match and sends its state. If that holds, two
-separately compiled builds can play together, because they don't need to agree bit for bit as a
-lockstep game would. Confirming it is the first research item.
+controllers) suggest the host simulates the match and sends its state. If that holds, a Linux and
+a Windows build, or two releases of this project, can play together, because they don't need to
+agree bit for bit as a lockstep game would. Confirming it is the first research item.
+
+Online play is for the Title Update 2 build only (reviewed 2026-12-01). The update has another set
+of game messages than the disc (`kGameMessage_AudioEvent` in place of `_PlayMusic`, `_PlaySound`,
+`_PlaySpeech` and `_StopMusic`), so the two versions can't be mixed. The research is done on
+`build-tu2`, and the disc's build doesn't offer online play.
 
 Planned parts:
-1. Research: confirm the netcode model (#108), list the online calls the menus make (#109), verify
-   local two-controller play and document streamed play (Steam Remote Play Together, Parsec),
-   which works with no network code (#110).
+1. Research: confirm the netcode model and find the packet handlers (#108), list the online calls
+   the menus make, where the game sends and what a peer supplies (#109), verify local
+   two-controller play and document streamed play (Steam Remote Play Together, Parsec), which
+   works with no network code (#110).
 2. Security prerequisites, before any networking lands. Offline the guest is trusted; online, a
-   peer's packets reach the game's parsers. Found so far: the indirect-call table (host function
-   pointers) is writable from guest code (#111), `..` in guest paths escapes the mount root
-   (#112), and imports trust guest lengths (#113). Plus a sandbox for the game process.
+   peer's packets reach the game's parsers. Found so far: an indirect call's target isn't checked
+   (#210) and the table of host function pointers it uses is writable from guest code (#111),
+   `..` in guest paths escapes the mount root (#112), imports trust guest lengths (#113) and
+   nothing is reserved after the guest window to catch an overrun (#212), and handles aren't
+   checked for their type (#211). Before internet play: a sandbox for the game process, on Linux
+   and on Windows (#213), and fuzzing of the game's own packet handlers (#214).
 3. LAN proof: real sockets, XNADDR mapping, XSession calls answered by a local session service,
    online sign-in. Goal: two instances reach a pregame lobby and kick off.
 4. Internet play: a self-hostable session service (registration, search, hole punching,
-   per-session encryption keys), the Hosted Games table filled from it, and a version check on join.
+   per-session encryption keys), the Hosted Games table filled from it, and a check on join of
+   the executable, the update's archive, the mods folder and the protocol version.
 5. Relay for unreachable hosts and for players who don't want to share their IP, voice,
    invites, and an external game browser (launcher or web) that joins through the game's own
    invite flow.
@@ -1009,8 +1020,8 @@ Depends on: phases 4 and 9 (menus and matches render reliably at full speed; a s
 everyone), 8 (profile and gamertag), 10 (if the browser lives in the launcher) and 11 (the overlay
 for gamer cards, the keyboard and friends).
 
-Open issues: #108-#113, all labelled `after the game is done`: none of them starts before the
-game is complete offline. The later parts (3-6 and the sandbox) get issues when the research is in.
+Open issues: #108-#113 and #210-#214, all labelled `after the game is done`: none of them starts
+before the game is complete offline. The later parts (3-6) get issues when the research is in.
 
 ---
 
@@ -1026,17 +1037,18 @@ game is complete offline. The later parts (3-6 and the sandbox) get issues when 
 - Renderer shortcuts: see phase 4 steps 5-13 and the remaining steps (some resolves not written
   to memory, per-frame texture re-uploads).
 - Virtual memory grows ~1 MB per 20 s in the front end (not investigated).
-- The runtime trusts the guest. The indirect-call table is writable from guest memory, `..` in a
-  guest path climbs out of the mount root, and imports don't bound guest lengths. That's fine
-  while the guest is only ever the game; it must change before phase 12 (#111, #112, #113;
-  `docs/multiplayer.md`, "Security").
+- The runtime trusts the guest. An indirect call's target isn't checked and the table it uses is
+  writable from guest memory, `..` in a guest path climbs out of the mount root, imports don't
+  bound guest lengths, nothing is reserved after the guest window, and handles aren't checked for
+  their type. That's fine while the guest is only ever the game; it must change before phase 12
+  (#111, #112, #113, #210, #211, #212; `docs/multiplayer.md`, "Security").
 
 ## Open questions
 
 - Which save/content calls the game makes after enumeration (expected: XamContentCreateEx).
 - XMA2 decoder source for phase 6 (RPM Fusion FFmpeg vs. vendored decoder).
-- Is online play host-authoritative or lockstep (phase 12)? It decides whether two separately
-  compiled builds can play each other.
+- Is online play host-authoritative or lockstep (phase 12, #108)? If both sides simulate, both need
+  the same release of this project, and Linux against Windows has to be tested or refused.
 - High-level (hook Direct3D calls) vs. low-level (emulate Xenos PM4, like Xenia) rendering:
   the current command processor follows the low-level route, which needs no knowledge of the
   game's statically linked D3D library.

@@ -3,6 +3,16 @@
 Research for roadmap phase 12, the last phase. Nothing here is implemented: the runtime has
 only ever run offline (`runtime/kernel/xnet.cpp`, see docs/runtime.md).
 
+**Reviewed 2026-12-01.** Since this was written the game got a Windows build (#182) and can be
+built from Title Update 2 ([`title-update.md`](title-update.md)). What the review changed:
+- **Online play is for the Title Update 2 build only.** The update changed the network messages
+  (below), so the two versions can't be mixed and one has to be chosen. The research is done on
+  that executable, and the disc's build refuses online play with a message saying why.
+- **Security:** three more things between the game and the host that have to change before any
+  networking (#210, #211, #212), an issue for the sandbox, on both systems (#213), and fuzzing of
+  the game's own packet handlers (#214). See "Security", threat 1.
+- **The compatibility check** covers more than the executable.
+
 ## What the game already has
 
 Checked in the decrypted executable (`strings -n 5 game/extracted/default.pe`), the import list
@@ -33,6 +43,11 @@ Checked in the decrypted executable (`strings -n 5 game/extracted/default.pe`), 
   host simulating the match and sending its state, with the client sending its controller.
   **Not confirmed:** these may be an internal message bus that is also forwarded over the network.
   Open question 1.
+- **Title Update 2 has another message set.** The same search in `game/extracted/tu2/default.pe`:
+  the disc's `kGameMessage_PlayMusic`, `_PlaySound`, `_PlaySpeech` and `_StopMusic` are gone and
+  `kGameMessage_AudioEvent` is new; the other names, and all the session packet types
+  (`kNmgCommsPacketType_*`), are in both. So the two versions can't be assumed to understand each
+  other, whatever else the update changed in the network code (open question 5).
 - **No system link.** No "system link" text in the executable (ASCII or UTF-16) or the disc's
   loose files, and no source mentions it. (The packed archives may be compressed, so that part of
   the search is weaker.) Without system link, LAN tunneling like XLink Kai has nothing to carry,
@@ -48,11 +63,17 @@ Checked in the decrypted executable (`strings -n 5 game/extracted/default.pe`), 
   card, player review, sign-in, keyboard); voice (`XamVoiceCreate`, `XamVoiceSubmitPacket`,
   `XamVoiceHeadsetPresent`).
 
-Why the topology matters: every player builds the executable from their own disc, with their own
-compiler. In a lockstep game both machines run the simulation and must agree bit for bit, so any
-floating-point difference between two builds would desync the match. Euphoria and PhysX are
-float-heavy, and docs/feasibility.md already flags them. A host-authoritative game only needs both
-sides to agree on the packet layouts, and they do when both run the same game executable.
+Why the topology matters: every player builds the executable from their own disc. In a lockstep
+game both machines run the simulation and must agree bit for bit, so any floating-point difference
+between two builds would desync the match. Euphoria and PhysX are float-heavy, and
+docs/feasibility.md already flags them. A host-authoritative game only needs both sides to agree on
+the packet layouts, and they do when both run the same game executable.
+
+When this was written each player compiled with their own compiler. The installer now compiles
+with the compiler and the arguments the release carries (docs/runtime.md), so two players on the
+same release and the same system get the same code. What a lockstep game would still trip over is
+Linux against Windows (each package has its own compiler, and the C libraries differ: glibc, and
+UCRT with llvm-mingw) and two different releases of this project.
 
 ## Ways to play together
 
@@ -111,9 +132,20 @@ pregame lobby), the way an accepted invite works on the console.
 
 ### Compatibility check
 
-On join, both sides compare the runtime's network protocol version and the hash of
-`default.xex`. A different region or title update can change the game's packets. A mismatch is
-refused with a message saying why.
+On join, both sides compare what decides whether their games understand each other. A mismatch is
+refused with a message saying which part differs.
+- **The runtime's network protocol version.**
+- **The game's executable.** Online play is for Title Update 2, so this is the hash of
+  `default.xex` and of the update's patch, `default.xexp` (the installer already checks both
+  against known SHA-256 values). A different region's disc can change the game's packets too. The
+  disc's build doesn't offer online play.
+- **The update's archive** (`PatchPackedOutputX360`), which holds the plays both sides select from.
+- **The mods folder.** A mod can replace plays, playbooks and other files a match is played from
+  (docs/modding.md), and the two sides would then not have the same play behind a number. To
+  decide: no online play with mods at all, or both sides compare a hash of what their mods folders
+  replace. Start with none.
+- **This project's release**, if #108 finds that both sides simulate (see "Why the topology
+  matters" above); otherwise it is only shown, for bug reports.
 
 ## Security
 
@@ -132,27 +164,60 @@ What already contains it:
 - Guest loads and stores are base + 32-bit address, so they stay inside the 4 GB guest window.
 - There is no JIT. Guest code can't create new code, only reuse existing functions.
 
-What doesn't. These were found while writing this. They're fine offline, where the guest is the
-game, but they must change before any networking ships:
-- **The indirect-call table is writable from guest code.** The host function pointers sit inside
-  guest memory at 0x82E20000-0x83EE7D90 (`PPC_LOOKUP_FUNC`, filled by `buildFunctionTable` in
-  `runtime/main.cpp:197`), mapped read-write like the rest of the window
-  (`runtime/memory.cpp:117`). A guest write there sends the next indirect call anywhere in the
-  host process, and a guest read leaks host addresses, which defeats ASLR. Fix: `mprotect` the
-  table read-only once it is built.
-- **`..` in a guest path climbs above the mount root** (`runtime/kernel/files.cpp:131`). Through the
-  writable `save:` mount, a hijacked guest could create or overwrite any file the user can, such as
-  shell startup files. Fix: clamp at the root and refuse symlinks that lead out of it.
-- **Imports trust guest lengths.** `mem::host(addr)` is `base + addr`. An import that copies `len`
-  bytes from a guest pointer near the top of the window reads or writes past the 4 GB mapping.
+What doesn't. They're fine offline, where the guest is the game, but they must change before any
+networking ships. The first three were found while writing this, the next three in the review of
+2026-12-01:
+- **The indirect-call table is writable from guest code** (#111). The host function pointers sit
+  inside guest memory, after the image: 0x82E20000-0x83EE7D90 in the disc's build,
+  0x82E30000-0x83F0ED90 in Title Update 2's (`PPC_LOOKUP_FUNC`, filled by `buildFunctionTable` in
+  `runtime/main.cpp`), mapped read-write like the rest of the window. A guest write there sends
+  the next indirect call anywhere in the host process, and a guest read leaks host addresses,
+  which defeats ASLR. Fix: the table read-only once it is built, or better, out of guest memory.
+- **`..` in a guest path climbs above the mount root** (#112; `resolve` in
+  `runtime/kernel/files.cpp`). Through the writable `save:` mount, a hijacked guest could create or
+  overwrite any file the user can, such as shell startup files. Fix: clamp at the root and refuse
+  symlinks that lead out of it. On Windows a component can also name another drive, a data stream
+  or a device; the issue lists the cases to test.
+- **Imports trust guest lengths** (#113). `mem::host(addr)` is `base + addr`. An import that copies
+  `len` bytes from a guest pointer near the top of the window reads or writes past the 4 GB mapping.
   Fix: one checked helper for every guest buffer an import touches.
+- **An indirect call's target isn't checked** (#210). The lookup takes the table slot from the
+  target's address without checking the target is inside the code. A function pointer or vtable
+  changed in guest memory, which is what a heap overflow usually gives, can point the slot into
+  the guest heap or outside the window, and the host calls whatever 8 bytes are there. The table
+  is never written, so protecting it doesn't stop this. Fix: a range and alignment check before
+  every lookup (`PPC_CALL_INDIRECT_FUNC` can be redefined), with anything else going to the
+  runtime's "no function there" report.
+- **Handles aren't checked for their type** (#211). Several imports cast the object behind a handle
+  to the type they expect (`NtSetEvent`, `NtReleaseSemaphore`, the `Ke*` event calls), and files
+  and enumerators share one type tag. A handle of another kind makes the host use one C++ object
+  as another. Fix: one checked lookup, and a tag per type.
+- **Nothing is reserved after the window** (#212). The window is exactly 4 GB, so an overrun lands
+  in whatever the host mapped next. Fix: reserve 4 GB of inaccessible memory after it, so that an
+  overrun #113's helper misses is a crash and nothing more.
 - **Other host code that parses guest data**: the PM4 command processor, the shader translator,
   texture untiling and the FFmpeg XMA decoder. Offline they only see the game's own data. Fuzzing
-  them would be worth it.
+  them would be worth it. No issue yet.
+- **The build has no hardening options.** No stack protector and no `_FORTIFY_SOURCE` for the
+  runtime (`CMakeLists.txt` sets neither, and the portable build imports no `__stack_chk_fail`).
+  The portable build is position independent; a plain developer build is not. No issue yet.
 
-Defense in depth: run the game in a sandbox that allows only the game directory, its saves, the
-GPU, audio, input and its one network socket (Landlock and seccomp, or bubblewrap / Flatpak). Then
-even a full takeover can't read the rest of the home directory.
+**The game's own parsers** are where a takeover would start, and the list above only limits what
+comes after. The recompiled game is ordinary host code, so its packet handlers can be called
+directly with made-up input: #214 fuzzes them (both roles, every session packet type and every
+game message that crosses the network, the QoS payload, and whatever else a peer supplies), and
+each packet the game mishandles gets a check in front of the game.
+
+**What a hijacked game can still do through the imports it is meant to have**: read and write
+the files in its mounts (saves, cache), and use its socket. So the socket layer lets the game
+reach the session's peers and the session service and nothing else, whatever address the guest
+asks for; otherwise the game could be used to reach other computers on the player's network.
+
+Defense in depth (#213): run the game in a sandbox that allows only the game directory, its saves,
+the GPU, audio, input and its one network socket. On Linux, Landlock and seccomp applied by the
+game to itself, or a bubblewrap / Flatpak wrapper; on Windows, an AppContainer or a restricted
+token with a job object. Which, and what the game does where none can be set up, is decided in
+the issue. Then even a full takeover can't read the rest of the home directory.
 
 ### 2. Strangers injecting packets
 
@@ -161,6 +226,9 @@ session. Each gets a per-session key, and every packet is encrypted and authenti
 or the Noise protocol, for example). Anything else is dropped before the game sees it. Packet
 sizes are capped as on the console, and rates are limited. This doesn't protect against a
 malicious player inside your own session, so threat 1 still needs fixing.
+
+The same layer is what limits where the game can send: a guest socket is not a host socket, and
+the runtime only forwards to the endpoints the session service gave it for this session.
 
 ### 3. Your IP address
 
@@ -212,17 +280,21 @@ service and the project's own UI don't use Microsoft's names or logos.
 All of it waits until the game is complete offline. The issues carry the label
 `after the game is done`.
 
-0. **Research.** No network code needed.
+0. **Research**, on the Title Update 2 build (`build-tu2`). No network code needed.
    - Confirm the netcode model: follow `kGameMessage_Sync_*` and `kGameMessage_Controller_Standard`
      in the code (`tools/fninfo.py`, `GUEST_TRACE`). Does an offline match already route those
-     messages through the comms layer? (#108)
+     messages through the comms layer? Also list which function handles each packet type, for
+     #214. (#108)
    - List every XSession message, XNet call and sign-in check the online menus make, with the
-     existing import logging, and check whether Backbreaker is on Xenia netplay's compatibility
-     list. (#109)
+     existing import logging, every address the game sends to and every buffer a peer supplies,
+     and check whether Backbreaker is on Xenia netplay's compatibility list. (#109)
    - Verify local multiplayer with two controllers (option 1), then write up streamed play
      (option 2). (#110)
-1. **Security prerequisites**, before any networking is merged: write-protect the call table
-   (#111), clamp guest paths (#112), a checked guest-buffer helper (#113), a sandbox.
+1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210)
+   and protect the call table (#111), clamp guest paths (#112), a checked guest-buffer helper
+   (#113) with a guard after the window (#212), handle type checks (#211). The sandbox (#213) and
+   the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
+   the LAN proof can run without them, play with strangers can't.
 2. **LAN proof**: two instances on one machine or LAN, a local session service, plain sockets, the
    signed-in state. Goal: from the Xbox LIVE menu to a pregame lobby, then a kickoff.
 3. **Internet play**: the session service, hole punching, encryption, the Hosted Games table, the
@@ -232,15 +304,20 @@ All of it waits until the game is complete offline. The issues carry the label
 
 ## Open questions
 
-1. Is in-match play host-authoritative or lockstep? This decides whether separately compiled
-   builds can play each other at all.
+1. Is in-match play host-authoritative or lockstep? If both sides simulate, both need the same
+   release of this project, and Linux against Windows has to be tested or refused (#108).
 2. Which ports and socket types does the game ask for? The import logging shows that.
 3. Does starting a player match need arbitration or a stats session, or only ranked?
 4. How good can latency get? Reviews criticized the original online play, so the best case may be
    "as it was in 2010".
-5. Did a title update change the network code? Players on different versions couldn't play.
+5. Did a title update change the network code? Partly answered: Title Update 2 has another set of
+   game messages than the disc ("What the game already has"), so online play is for the update
+   only. What else it changed in the network code isn't known.
 6. Who runs the public session service, and is a project-run instance wanted at all, or only
    self-hosted ones for groups of friends?
+7. Which sandbox on Windows, and what happens where none can be set up: no online play, or a
+   warning (#213)?
+8. Mods online: none at all, or the same on both sides ("Compatibility check")?
 
 ## Sources
 
