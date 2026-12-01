@@ -59,6 +59,17 @@ threads writing while the pages are re-protected:
 
     mkdir -p build && clang++ -std=c++20 -O2 -pthread -I runtime tests/memory_watch_test.cpp runtime/memory.cpp -o build/memory_watch_test && build/memory_watch_test
 
+The check in front of every indirect call (`runtime/ppc_hooks.h`, #210) is tested with both
+executables' real layouts (`runtime/sdk` for the disc, `runtime/sdk/tu2` for Title Update 2) and the
+header force-included as it is into the recompiled files. Targets below the code, after it, not a
+multiple of 4, and the ones whose table slot would be in the guest heap or outside the 4 GB window
+must end in the bad-call report with nothing looked up: where the unchecked lookup would have read
+guest memory the test plants a function that must not run, and outside the window that read would
+crash the test. Run it once for each layout (like the first test, it needs the XenonRecomp clone):
+
+    X=third_party/XenonRecomp
+    for sdk in runtime/sdk runtime/sdk/tu2; do clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -Wextra -I $sdk -I $X/XenonUtils -I $X/thirdparty/simde -include runtime/ppc_hooks.h tests/indirect_call_test.cpp -o build/indirect_call_test && build/indirect_call_test; done
+
 The settings file (`runtime/settings.cpp`, #115) is read and written in a temporary directory:
 defaults, a file from before `resolution_scale` existed, save-then-load of every key, hand-edited
 lines, and out-of-range or non-numeric scales:

@@ -13,6 +13,7 @@
 #include "../memory.h"
 #include "../frame_rate.h"
 #include "../platform.h"
+#include "../ppc_hooks.h"
 #include "../recomp_achievements.h"
 #include "../run_info.h"
 #include "../timing_reports.h"
@@ -167,7 +168,7 @@ namespace gpu
             ctx.r4.u64 = g_callbackData;
             ctx.lr = 0;
             write8(g_irqThread->pcr + 0x10C, uint8_t(cpu));
-            (PPC_LOOKUP_FUNC(base, g_callback))(ctx, base);
+            PPC_CALL_INDIRECT_CHECKED(ctx, base, g_callback);
         }
 
         bool compare(uint32_t func, uint32_t value, uint32_t ref)

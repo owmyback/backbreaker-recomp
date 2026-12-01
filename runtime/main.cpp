@@ -25,6 +25,7 @@
 #include "run_info.h"
 #include "settings.h"
 #include "timing_reports.h"
+#include "ppc_hooks.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -270,17 +271,23 @@ namespace
         info("loaded %s at %08llX (0x%zX bytes)", path.c_str(), PPC_IMAGE_BASE, size);
     }
 
-    // Every slot without a recompiled function points here, so a bad indirect call reports
-    // its target (bctr/bctrl jump through ctr) instead of jumping to a null host address.
-    PPC_FUNC(missingFunction)
+    // An indirect call (bctr/bctrl jump through ctr) that can't be made: says where it was going
+    // and who made it, and ends the game
+    [[noreturn]] void reportBadIndirectCall(const PPCContext& ctx, uint32_t target, const char* why)
     {
-        std::fprintf(stderr, "\n==== indirect call to guest %08X: no recompiled function there (caller lr %08X) ====\n",
-                     ctx.ctr.u32, uint32_t(ctx.lr));
+        std::fprintf(stderr, "\n==== indirect call to guest %08X: %s (caller lr %08X) ====\n", target, why, uint32_t(ctx.lr));
         kernel::GuestThread* gt = kernel::currentThread();
         kernel::printScopes(gt);
         if (gt) kernel::printTrace(gt->id, 16);
         printExitSummary();
         _exit(3);
+    }
+
+    // Every slot without a recompiled function points here, so a call into the middle of a function
+    // or into data inside the code section is reported instead of jumping to a null host address.
+    PPC_FUNC(missingFunction)
+    {
+        reportBadIndirectCall(ctx, ctx.ctr.u32, "no recompiled function there");
     }
 
     // Calls fn for each item of a comma-separated option value ("300,1200,2400")
@@ -311,9 +318,23 @@ namespace
             PPC_LOOKUP_FUNC(base, a) = missingFunction;
         size_t n = 0;
         for (PPCFuncMapping* m = PPCFuncMappings; m->host; m++, n++)
+        {
+            // A checked call (ppc_hooks.h) only reaches slots of the code section, and a slot for
+            // anything else would be written outside the table
+            if (!PPC_INDIRECT_TARGET_OK(m->guest))
+                fatal("function mapping %08X is not in the game's code (%08llX-%08llX)", uint32_t(m->guest), PPC_CODE_BASE,
+                      PPC_CODE_BASE + PPC_CODE_SIZE);
             PPC_LOOKUP_FUNC(base, m->guest) = m->host;
+        }
         info("indirect call table: %zu functions", n);
     }
+}
+
+// Where PPC_CALL_INDIRECT_CHECKED (ppc_hooks.h) sends a target that fails its check: the table has
+// no slot for it, so nothing is looked up (#210)
+void GuestBadIndirectCall(PPCContext& ctx, uint8_t*, uint32_t target)
+{
+    reportBadIndirectCall(ctx, target, (target & 3) ? "not an instruction's address" : "outside the game's code");
 }
 
 namespace

@@ -163,9 +163,17 @@ process.
 What already contains it:
 - Guest loads and stores are base + 32-bit address, so they stay inside the 4 GB guest window.
 - There is no JIT. Guest code can't create new code, only reuse existing functions.
+- An indirect call only reaches a recompiled function, an import or the runtime's report of a bad
+  call (#210, done). The target is checked to be an instruction of the game's code before the
+  table of host functions is read (`PPC_CALL_INDIRECT_CHECKED` in `runtime/ppc_hooks.h`, used by
+  every `bctr`/`bctrl` and by the runtime where it calls a guest address: a thread's start
+  routine, the graphics interrupt and audio callbacks). Before, the slot was taken from the
+  target's address unchecked: a function pointer or vtable changed in guest memory, which is what
+  a heap overflow usually gives, could point it into the guest heap or outside the window, and the
+  host called whatever 8 bytes were there, without the table ever being written.
 
 What doesn't. They're fine offline, where the guest is the game, but they must change before any
-networking ships. The first three were found while writing this, the next three in the review of
+networking ships. The first three were found while writing this, the next two in the review of
 2026-12-01:
 - **The indirect-call table is writable from guest code** (#111). The host function pointers sit
   inside guest memory, after the image: 0x82E20000-0x83EE7D90 in the disc's build,
@@ -181,13 +189,6 @@ networking ships. The first three were found while writing this, the next three 
 - **Imports trust guest lengths** (#113). `mem::host(addr)` is `base + addr`. An import that copies
   `len` bytes from a guest pointer near the top of the window reads or writes past the 4 GB mapping.
   Fix: one checked helper for every guest buffer an import touches.
-- **An indirect call's target isn't checked** (#210). The lookup takes the table slot from the
-  target's address without checking the target is inside the code. A function pointer or vtable
-  changed in guest memory, which is what a heap overflow usually gives, can point the slot into
-  the guest heap or outside the window, and the host calls whatever 8 bytes are there. The table
-  is never written, so protecting it doesn't stop this. Fix: a range and alignment check before
-  every lookup (`PPC_CALL_INDIRECT_FUNC` can be redefined), with anything else going to the
-  runtime's "no function there" report.
 - **Handles aren't checked for their type** (#211). Several imports cast the object behind a handle
   to the type they expect (`NtSetEvent`, `NtReleaseSemaphore`, the `Ke*` event calls), and files
   and enumerators share one type tag. A handle of another kind makes the host use one C++ object
@@ -290,8 +291,8 @@ All of it waits until the game is complete offline. The issues carry the label
      and check whether Backbreaker is on Xenia netplay's compatibility list. (#109)
    - Verify local multiplayer with two controllers (option 1), then write up streamed play
      (option 2). (#110)
-1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210)
-   and protect the call table (#111), clamp guest paths (#112), a checked guest-buffer helper
+1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210,
+   done) and protect the call table (#111), clamp guest paths (#112), a checked guest-buffer helper
    (#113) with a guard after the window (#212), handle type checks (#211). The sandbox (#213) and
    the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
    the LAN proof can run without them, play with strangers can't.

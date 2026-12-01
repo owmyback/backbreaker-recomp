@@ -18,6 +18,7 @@
 #include "../log.h"
 #include "../debug/thread_times.h"
 #include "../paths.h"
+#include "../ppc_hooks.h"
 
 #include <SDL3/SDL.h>
 
@@ -227,7 +228,7 @@ namespace
             ctx.r1.u64 = g_audioThread->stackBase - 0x100;
             ctx.r3.u64 = c.argPtr;
             ctx.lr = 0;
-            (PPC_LOOKUP_FUNC(base, c.callback))(ctx, base);
+            PPC_CALL_INDIRECT_CHECKED(ctx, base, c.callback);
             g_callbacks++;
         }
     }

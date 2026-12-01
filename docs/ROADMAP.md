@@ -10,7 +10,8 @@ stands in for the Xbox 360 kernel, GPU, audio and input.
 Work that can be picked up is tracked as GitHub issues and linked from each phase below; see
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to take one.
 
-Last updated: 2026-12-01 (phase 12: the plan reviewed; online play is for the Title Update 2 build,
+Last updated: 2026-12-01 (phase 12: the first security prerequisite, an indirect call's target is
+checked before the table lookup, #210). Before that, 2026-12-01 (phase 12: the plan reviewed; online play is for the Title Update 2 build,
 #108-#113 brought up to date and #210-#214 added, `docs/multiplayer.md`). Before that, 2026-11-18 (modding, #169: a file in the mods folder replaces a single entry of the
 game's archive, so a changed play shows up in a match, and `tools/pkd.py` extracts and repacks the
 archive and shares mods as changes, `docs/modding.md`; phase 9: the Deck is CPU-bound in matches, and a geometry cache cuts the command processor's work by
@@ -99,7 +100,7 @@ timing hid (#129).
 | 9 | Gameplay correctness and performance | **In progress** (60 fps, #89; frame-rate dips fixed, #73; heavy scenes hold 60 at scale 2, #121; crashes fixed, #127, #129; Steam Deck CPU-bound in matches, geometry cache, #146) | `d92ef75`, `2d55d49`, `5cd6844`, `7e0b5c8` |
 | 10 | Packaging and launcher | **Started** (one-step setup script done, #4; portable build for Steam Deck and other distributions merged and play-tested on the Deck, #134: #136 and #137; docker path untested; installer #138: RecompLauncher as the front end; the runtime kit, the tools in C++ and the headless install done, the install tried on a Steam Deck; Add to Steam, #160, tried on the Deck; draft GitHub releases, #160) | `54f3038` |
 | 11 | Achievements (unlocks, pop-ups, achievements screen) | Done (database, unlocks, store: #97; overlay list and pop-up: #101; pop-ups take turns, with a sound: #105; the player's list without the 3 online ones, rescaled to 1000 G) | `d46b648`, `5d400ab`, `57278f3` |
-| 12 | Online multiplayer (session service, game browser) - last | Planned (research written, plan reviewed 2026-12-01: for the Title Update 2 build, security issues #210-#214 added; `docs/multiplayer.md`) | - |
+| 12 | Online multiplayer (session service, game browser) - last | Planned (research written, plan reviewed 2026-12-01: for the Title Update 2 build, security issues #210-#214 added, #210 done; `docs/multiplayer.md`) | - |
 
 Naming note: in early discussion, phase 3 was called "Phase 1 (headless GPU)" and phase 4
 "Phase 2 (Vulkan renderer)". The numbering above replaces that.
@@ -999,9 +1000,9 @@ Planned parts:
    two-controller play and document streamed play (Steam Remote Play Together, Parsec), which
    works with no network code (#110).
 2. Security prerequisites, before any networking lands. Offline the guest is trusted; online, a
-   peer's packets reach the game's parsers. Found so far: an indirect call's target isn't checked
-   (#210) and the table of host function pointers it uses is writable from guest code (#111),
-   `..` in guest paths escapes the mount root (#112), imports trust guest lengths (#113) and
+   peer's packets reach the game's parsers. Done: an indirect call's target is checked before the
+   table of host function pointers is read (#210). Open: that table is writable from guest code
+   (#111), `..` in guest paths escapes the mount root (#112), imports trust guest lengths (#113) and
    nothing is reserved after the guest window to catch an overrun (#212), and handles aren't
    checked for their type (#211). Before internet play: a sandbox for the game process, on Linux
    and on Windows (#213), and fuzzing of the game's own packet handlers (#214).
@@ -1020,7 +1021,7 @@ Depends on: phases 4 and 9 (menus and matches render reliably at full speed; a s
 everyone), 8 (profile and gamertag), 10 (if the browser lives in the launcher) and 11 (the overlay
 for gamer cards, the keyboard and friends).
 
-Open issues: #108-#113 and #210-#214, all labelled `after the game is done`: none of them starts
+Open issues: #108-#113 and #211-#214, all labelled `after the game is done`: none of them starts
 before the game is complete offline. The later parts (3-6) get issues when the research is in.
 
 ---
@@ -1037,11 +1038,11 @@ before the game is complete offline. The later parts (3-6) get issues when the r
 - Renderer shortcuts: see phase 4 steps 5-13 and the remaining steps (some resolves not written
   to memory, per-frame texture re-uploads).
 - Virtual memory grows ~1 MB per 20 s in the front end (not investigated).
-- The runtime trusts the guest. An indirect call's target isn't checked and the table it uses is
-  writable from guest memory, `..` in a guest path climbs out of the mount root, imports don't
-  bound guest lengths, nothing is reserved after the guest window, and handles aren't checked for
-  their type. That's fine while the guest is only ever the game; it must change before phase 12
-  (#111, #112, #113, #210, #211, #212; `docs/multiplayer.md`, "Security").
+- The runtime trusts the guest. The table indirect calls use is writable from guest memory, `..` in
+  a guest path climbs out of the mount root, imports don't bound guest lengths, nothing is
+  reserved after the guest window, and handles aren't checked for their type. That's fine while
+  the guest is only ever the game; it must change before phase 12 (#111, #112, #113, #211, #212;
+  `docs/multiplayer.md`, "Security"). An indirect call's target is checked since #210.
 
 ## Open questions
 

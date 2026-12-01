@@ -3,6 +3,7 @@
 #include "import_support.h"
 #include "../log.h"
 #include "../debug/thread_times.h"
+#include "../ppc_hooks.h"
 
 #include <atomic>
 #include <csignal>
@@ -97,7 +98,7 @@ namespace
         uint32_t code = 0;
         try
         {
-            (PPC_LOOKUP_FUNC(base, fn))(ctx, base);
+            PPC_CALL_INDIRECT_CHECKED(ctx, base, fn); // a start address is the guest's to choose (#210)
             code = ctx.r3.u32;
         }
         catch (const ThreadExit& e)

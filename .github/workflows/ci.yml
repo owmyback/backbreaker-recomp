@@ -181,6 +181,17 @@ jobs:
       - name: Run memory write watch test
         run: ./build/memory_watch_test
 
+      - name: Indirect call check test, both executables' layouts (runtime/ppc_hooks.h, #210)
+        run: |
+          X=third_party/XenonRecomp
+          mkdir -p build
+          for sdk in runtime/sdk runtime/sdk/tu2; do
+            clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -Wextra \
+              -I $sdk -I $X/XenonUtils -I $X/thirdparty/simde -include runtime/ppc_hooks.h \
+              tests/indirect_call_test.cpp -o build/indirect_call_test
+            ./build/indirect_call_test
+          done
+
       - name: Build settings file test (game/settings.ini, #115)
         run: clang++ -std=c++20 -Wall -Wextra -O2 -I runtime tests/settings_test.cpp runtime/settings.cpp -o build/settings_test
 
