@@ -284,7 +284,8 @@ and MinGW-w64 with the UCRT, all redistributable). `ppc/` is the same generated 
 `backbreaker.exe` is linked statically: it needs only Windows' own DLLs, the UCRT that Windows 10
 and 11 have, and `vulkan-1.dll`, which the GPU driver installs. Like every build it holds the game's
 code, so it's never shared. What's different there:
-- **Guest memory** (`runtime/memory.cpp`): one 4 GB placeholder reservation (`VirtualAlloc2`), with
+- **Guest memory** (`runtime/memory.cpp`): one placeholder reservation (`VirtualAlloc2`) of the 4 GB
+  window and the 4 GB kept inaccessible after it (#212; that part simply stays a placeholder), with
   the 512 MB of physical memory as a section viewed at 0xA0000000 and 0xC0000000 (`MapViewOfFile3`),
   and the rest committed. Windows maps views only at 64 KB boundaries, so the console's 0xE0000000
   view, which starts at physical 0x1000, isn't there: the range stays reserved. On Linux, with that
@@ -752,7 +753,9 @@ with the same line: 0 errors, and only the loader's own note left.
   `runtime/ppc_hooks.h`, #210): it has to be an instruction of the game's code, or the run ends
   with `indirect call to guest ...: outside the game's code` (or `not an instruction's address`)
   and the caller
-- `runtime/memory.*` - 4 GB guest address space and allocators; every tracked allocation records
+- `runtime/memory.*` - 4 GB guest address space, with 4 GB reserved and inaccessible after it so
+  that host code running past the window's end faults instead of reaching other host memory
+  (#212), and allocators; every tracked allocation records
   the import that made it, which is what the report above can group by
 - `runtime/kernel/` - kernel/XAM imports
   - `objects.*` handles, events, semaphores, waits

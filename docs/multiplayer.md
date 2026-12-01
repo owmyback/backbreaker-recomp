@@ -178,9 +178,17 @@ What already contains it:
   0x82E30000-0x83F0ED90 in Title Update 2's), mapped read-write like the rest of the window: a
   guest write there sent the next indirect call anywhere in the host process, and a guest read
   gave away host code addresses, which defeats ASLR.
+- Nothing else can be mapped straight after the window (#212, done). `mem::init` reserves 4 GB of
+  inaccessible address space after the 4 GB window, so host code that runs past the window's end
+  with a guest address and a guest length (both 32 bits, so by 4 GB at most) faults there, or gets
+  `EFAULT` from a system call, instead of reading or writing whatever the host had put next. It
+  is the net under #113's checks, not a replacement: an overrun is a crash, not a clean error,
+  and offsets below the window aren't covered. Where the address space is limited so that the
+  guard can't be reserved, the game runs without it and the log says so; online play will have
+  to refuse to start in that case.
 
 What doesn't. They're fine offline, where the guest is the game, but they must change before any
-networking ships. The first two were found while writing this, the next two in the review of
+networking ships. The first two were found while writing this, the third in the review of
 2026-12-01:
 - **`..` in a guest path climbs above the mount root** (#112; `resolve` in
   `runtime/kernel/files.cpp`). Through the writable `save:` mount, a hijacked guest could create or
@@ -194,9 +202,6 @@ networking ships. The first two were found while writing this, the next two in t
   to the type they expect (`NtSetEvent`, `NtReleaseSemaphore`, the `Ke*` event calls), and files
   and enumerators share one type tag. A handle of another kind makes the host use one C++ object
   as another. Fix: one checked lookup, and a tag per type.
-- **Nothing is reserved after the window** (#212). The window is exactly 4 GB, so an overrun lands
-  in whatever the host mapped next. Fix: reserve 4 GB of inaccessible memory after it, so that an
-  overrun #113's helper misses is a crash and nothing more.
 - **Other host code that parses guest data**: the PM4 command processor, the shader translator,
   texture untiling and the FFmpeg XMA decoder. Offline they only see the game's own data. Fuzzing
   them would be worth it. No issue yet.
@@ -294,7 +299,7 @@ All of it waits until the game is complete offline. The issues carry the label
      (option 2). (#110)
 1. **Security prerequisites**, before any networking is merged: check indirect-call targets (#210,
    done) and move the call table out of guest memory (#111, done), clamp guest paths (#112), a checked guest-buffer helper
-   (#113) with a guard after the window (#212), handle type checks (#211). The sandbox (#213) and
+   (#113) with a guard after the window (#212, done), handle type checks (#211). The sandbox (#213) and
    the fuzzing of the game's packet handlers (#214, which needs #108's result) come before step 3:
    the LAN proof can run without them, play with strangers can't.
 2. **LAN proof**: two instances on one machine or LAN, a local session service, plain sockets, the

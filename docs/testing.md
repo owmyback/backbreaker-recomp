@@ -59,6 +59,15 @@ threads writing while the pages are re-protected:
 
     mkdir -p build && clang++ -std=c++20 -O2 -pthread -I runtime tests/memory_watch_test.cpp runtime/memory.cpp -o build/memory_watch_test && build/memory_watch_test
 
+The guard after the guest's window (`runtime/memory.cpp`, #212) is tested on the real layout as
+well: the 4 GB after the window are one inaccessible mapping; reads and writes fault at its first
+byte, inside it and at its last; so do a 4-byte store at 0xFFFFFFFE, a copy of 0x2000 bytes to
+0xFFFFF000 and a clear of 0xFFFFFFFF bytes; a file read of 0x2000 bytes into 0xFFFFF000 comes back
+short or with `EFAULT`; and with the address space limited so that only the window fits, `init`
+goes on without the guard and reports it. Each access that must fault runs in a child process:
+
+    mkdir -p build && clang++ -std=c++20 -O2 -Wall -Wextra -pthread -I runtime tests/guest_window_guard_test.cpp runtime/memory.cpp -o build/guest_window_guard_test && build/guest_window_guard_test
+
 What an indirect call goes through is tested with both executables' real layouts (`runtime/sdk` for
 the disc, `runtime/sdk/tu2` for Title Update 2) and `runtime/ppc_hooks.h` force-included as it is
 into the recompiled files:

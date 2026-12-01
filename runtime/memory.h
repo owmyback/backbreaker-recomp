@@ -1,5 +1,6 @@
 #pragma once
-// Guest address space: one 4 GB host reservation, guest address == offset from mem::base.
+// Guest address space: one 4 GB window of host memory, guest address == offset from mem::base,
+// with another 4 GB reserved and inaccessible straight after it (kGuardAfter).
 #include <cstddef>
 #include <cstdint>
 
@@ -24,7 +25,18 @@ namespace mem
 
     extern uint8_t* base;
 
+    // Host address space kept inaccessible straight after the window (#212). Host code that works on
+    // a guest buffer computes base + a 32-bit address + a 32-bit length, which can pass the window's
+    // end by up to 4 GB, and a 4- or 8-byte access at the last guest addresses passes it by a few
+    // bytes. With nothing else able to be mapped there, such an overrun faults at the window's end
+    // (a crash with the usual report, or EFAULT from a system call) instead of reading or writing
+    // whatever the host put next. It is the net under the checks imports make themselves (#113),
+    // and it doesn't cover offsets below base.
+    constexpr uint64_t kGuardAfter = 0x100000000ull;
+
     void init();
+    // False when init could reserve the window but not the guard with it (it says so in the log)
+    bool guardedAfter();
 
     // Zeroed allocations; return a guest address. Abort on exhaustion.
     uint32_t kernelAlloc(size_t size, size_t align = 16);

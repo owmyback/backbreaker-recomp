@@ -25,6 +25,11 @@ namespace mem
 
     namespace
     {
+        bool g_guardedAfter = false; // kGuardAfter is reserved behind the window (init)
+    }
+
+    namespace
+    {
         struct Bump
         {
             const char* name;
@@ -153,11 +158,20 @@ namespace mem
         HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_COMMIT, 0, kPhysicalSize, nullptr);
         if (!section)
             fatal("could not create physical memory backing (error %lu)", GetLastError());
-        auto* p = (uint8_t*)virtualAlloc2(self, nullptr, 0x100000000ull, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
+        // The window and the guard after it (memory.h) as one placeholder. What is never replaced
+        // below stays a placeholder: reserved, so nothing else can be put there, and inaccessible.
+        auto* p = (uint8_t*)virtualAlloc2(self, nullptr, 0x100000000ull + kGuardAfter, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
+        g_guardedAfter = p != nullptr;
         if (!p)
-            fatal("could not reserve 4 GB guest address space (error %lu)", GetLastError());
+        {
+            const DWORD why = GetLastError();
+            p = (uint8_t*)virtualAlloc2(self, nullptr, 0x100000000ull, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
+            if (!p)
+                fatal("could not reserve 4 GB guest address space (error %lu)", GetLastError());
+            warn("[mem] could not reserve 4 GB after guest memory as well (error %lu): running without that guard", why);
+        }
         base = p;
-        // [0, A0000000) [A0000000, C0000000) [C0000000, E0000000) [E0000000, 4 GB)
+        // [0, A0000000) [A0000000, C0000000) [C0000000, E0000000) [E0000000, the end)
         for (uint32_t at : { 0xA0000000u, 0xC0000000u })
             if (!VirtualFree(base + at, kPhysicalSize, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER))
                 fatal("could not split the guest address space at %08X (error %lu)", at, GetLastError());
@@ -170,16 +184,30 @@ namespace mem
                 fatal("could not map physical view at %08X (error %lu)", at, GetLastError());
         CloseHandle(section); // the views keep it
         mprotect(base, kNullGuardEnd, PROT_NONE);
-        info("guest memory at %p", base);
+        info("guest memory at %p%s", base, g_guardedAfter ? ", 4 GB after it reserved and inaccessible" : "");
     }
 #else
     void init()
     {
-        // Lazily committed; untouched pages cost nothing.
-        void* p = mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (p == MAP_FAILED)
-            fatal("could not reserve 4 GB guest address space");
+        // The window and the guard after it (memory.h) in one reservation, inaccessible; then the
+        // window itself over its first 4 GB. Lazily committed; untouched pages cost nothing, and the
+        // guard only takes address space.
+        const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+        void* p = mmap(nullptr, 0x100000000ull + kGuardAfter, PROT_NONE, flags, -1, 0);
+        g_guardedAfter = p != MAP_FAILED;
+        if (g_guardedAfter)
+        {
+            if (mmap(p, 0x100000000ull, PROT_READ | PROT_WRITE, flags | MAP_FIXED, -1, 0) == MAP_FAILED)
+                fatal("could not map 4 GB guest address space");
+        }
+        else
+        {
+            const int why = errno;
+            p = mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, flags, -1, 0);
+            if (p == MAP_FAILED)
+                fatal("could not reserve 4 GB guest address space");
+            warn("[mem] could not reserve 4 GB after guest memory as well (%s): running without that guard", std::strerror(why));
+        }
         base = (uint8_t*)p;
         mprotect(base, kNullGuardEnd, PROT_NONE);
 
@@ -196,9 +224,11 @@ namespace mem
         view(0xC0000000, 0, kPhysicalSize);
         view(0xE0000000, 0x1000, kPhysicalSize - 0x1000);
         close(fd);
-        info("guest memory at %p", base);
+        info("guest memory at %p%s", base, g_guardedAfter ? ", 4 GB after it reserved and inaccessible" : "");
     }
 #endif
+
+    bool guardedAfter() { return g_guardedAfter; }
 
     namespace watch
     {
