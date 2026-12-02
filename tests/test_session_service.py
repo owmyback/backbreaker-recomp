@@ -163,6 +163,25 @@ class Player:
         return self.test.service.by_index[self.index].rtt
 
 
+def qos_payload(users=1, groups=(), contexts=6, property_types=()):
+    """A QoS payload in the game's format (runtime/online/qos_payload.h): by default what a game
+    publishes, one user and six contexts in 63 bytes."""
+    fields = [(users, 3)] + [(0x0009000012345678 + i, 64) for i in range(users)] + [(len(groups), 3)]
+    for n in groups:
+        fields += [(n, 3)] + [(0x0009000087654321 + i, 64) for i in range(n)]
+    fields += [(0x42F, 32), (0, 1), (2, 3), (contexts, 5)]
+    for i in range(contexts):
+        fields += [(i + 1, 32), (i * 3, 32)]
+    fields += [(len(property_types), 5)]
+    for i, t in enumerate(property_types):
+        fields += [(t << 28 | 0x1000 + i, 32), (7, 32)]
+    value, bits = 0, 0
+    for v, n in fields:
+        value, bits = value << n | v, bits + n
+    pad = -bits % 8
+    return (value << pad).to_bytes((bits + pad) // 8, 'big')
+
+
 def parse_results(raw, count):
     out = []
     for _ in range(count):
@@ -468,6 +487,7 @@ class ServiceTest(unittest.TestCase):
             self.assertIs(sv.by_index.get(s.host.index), s.host, 'a session has a host who is connected')
             self.assertIs(s.host.session, s)
             self.assertLessEqual(len(s.qos), ss.MAX_QOS)
+            self.assertTrue(not s.qos or ss.qos_payload_ok(s.qos), 'the service keeps only a payload in the game\'s format')
             self.assertLessEqual(len(s.contexts), ss.MAX_CONTEXTS)
             for m in s.members.values():
                 self.assertIs(m.session, s)
@@ -722,7 +742,7 @@ class ServiceTest(unittest.TestCase):
 
     def test_qos_payload_is_the_hosts_to_set_and_anyones_to_read(self):
         host, guest, sid = self.pair()
-        payload = bytes(range(63))
+        payload = qos_payload()
         self.assertEqual(guest.request(ss.OP_QOS_SET, sid + struct.pack('>H', 63) + payload)[0], ss.E_NOT_HOST)
         self.assertEqual(host.request(ss.OP_QOS_SET, sid + struct.pack('>H', 63) + payload)[0], ss.OK)
         self.assertEqual(self.player('Looker').request(ss.OP_QOS_GET, sid),
@@ -730,6 +750,35 @@ class ServiceTest(unittest.TestCase):
         big = bytes(ss.MAX_QOS + 1)
         self.assertEqual(host.request(ss.OP_QOS_SET, sid + struct.pack('>H', len(big)) + big)[0], ss.E_BAD_REQUEST)
         self.assertEqual(host.request(ss.OP_QOS_SET, sid + struct.pack('>H', 80) + bytes(10))[0], ss.E_BAD_REQUEST)
+
+    def test_qos_payload_only_in_the_games_format(self):
+        """The service keeps only a payload the game reads safely (#214): the same check as the
+        runtime's, tests/qos_payload_test.cpp."""
+        host, guest, sid = self.pair()
+
+        def qos_set(payload):
+            self.now += 1  # more requests than one game's burst
+            return host.request(ss.OP_QOS_SET, sid + struct.pack('>H', len(payload)) + payload)[0]
+
+        game = qos_payload()
+        self.assertEqual(len(game), 63)
+        self.assertEqual(len(qos_payload(contexts=7)), 71)
+        for good in (game, qos_payload(contexts=7), qos_payload(users=0), qos_payload(users=4),
+                     qos_payload(users=2, groups=(2,)), qos_payload(users=0, groups=(1, 1, 1, 1)),
+                     qos_payload(contexts=0), qos_payload(contexts=31), qos_payload(property_types=(1, 5)),
+                     qos_payload(property_types=(1,) * 31), game[:-1] + bytes([game[-1] | 0x0F])):
+            self.assertTrue(ss.qos_payload_ok(good))
+            self.assertEqual(qos_set(good), ss.OK)
+        kept = qos_payload(contexts=7)
+        self.assertEqual(qos_set(kept), ss.OK)
+        bad = [qos_payload(users=5), qos_payload(users=4, groups=(1,)), qos_payload(users=0, groups=(1,) * 5),
+               qos_payload(users=7, groups=(7,) * 7), game + b'\0', b'\0', b'']
+        bad += [qos_payload(property_types=(1, t)) for t in (0, 2, 3, 4, 6, 7, 8, 15)]
+        bad += [game[:n] for n in range(1, len(game))]
+        for payload in bad:
+            self.assertFalse(ss.qos_payload_ok(payload), payload.hex())
+            self.assertEqual(qos_set(payload), ss.E_BAD_REQUEST, payload.hex())
+        self.assertEqual(self.service.sessions[sid].qos, kept, 'a refused payload leaves the one before it')
 
     # ---- the round trip ----
     def round_trip(self, asker, sid):
@@ -1030,7 +1079,7 @@ class ServiceTest(unittest.TestCase):
         host, guest, sid = self.pair()
         looker = self.player('Looker')
         looker.search()
-        host.request(ss.OP_QOS_SET, sid + struct.pack('>H', 4) + b'data')
+        host.request(ss.OP_QOS_SET, sid + struct.pack('>H', 63) + qos_payload())
         looker.request(ss.OP_QOS_GET, sid)
         looker.request(ss.OP_SEARCH_ID, sid)
         code = host.request(ss.OP_CODE, sid)[1]

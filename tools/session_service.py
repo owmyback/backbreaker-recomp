@@ -107,6 +107,47 @@ MAX_GUESSERS = 4096
 FLAG_HOST = 0x01
 
 
+QOS_MOST_USERS = 4        # a console signs in four at most
+QOS_VALUE_TYPES = (1, 5)  # property types whose value fits the format's 32 bits: int32, float
+
+
+def qos_payload_ok(payload):
+    """True for a QoS payload in the format the game writes and reads (runtime/online/qos_payload.h
+    has the same check and its description; #214): every field inside the payload, four users at
+    most, int32 and float properties only, and nothing after the last field but the rest of its
+    byte. Nothing else comes from a game, so the service keeps nothing else."""
+    size = len(payload) * 8
+    bits = int.from_bytes(payload, 'big')
+    at = 0
+
+    def read(n):
+        nonlocal at
+        if at + n > size:
+            raise ValueError
+        v = bits >> (size - at - n) & ((1 << n) - 1)
+        at += n
+        return v
+
+    try:
+        users = read(3)
+        read(64 * users)
+        for _ in range(read(3)):
+            n = read(3)
+            users += n
+            read(64 * n)
+        if users > QOS_MOST_USERS:
+            return False
+        read(32 + 1 + 3)
+        read(64 * read(5))
+        for _ in range(read(5)):
+            if read(32) >> 28 not in QOS_VALUE_TYPES:
+                return False
+            read(32)
+    except ValueError:
+        return False
+    return len(payload) > 0 and size - at < 8
+
+
 class Bucket:
     """A token bucket: `rate` a second, `burst` at once."""
 
@@ -645,7 +686,7 @@ class Service:
                 return E_NOT_HOST, b''
             n, = struct.unpack_from('>H', body, 8)
             payload = bytes(body[10:10 + n])
-            if n > MAX_QOS or len(payload) != n:
+            if n > MAX_QOS or len(payload) != n or not qos_payload_ok(payload):
                 return E_BAD_REQUEST, b''
             s.qos = payload
             return OK, b''

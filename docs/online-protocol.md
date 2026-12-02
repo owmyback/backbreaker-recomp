@@ -161,7 +161,7 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 | 3 | leave | id | nothing |
 | 4 | search | u32 game mode, u32 game type, u8 most results | u8 count, then that many sessions |
 | 5 | search by id | id | the session |
-| 6 | set QoS payload | id, u16 length, payload of at most 512 bytes | nothing |
+| 6 | set QoS payload | id, u16 length, payload of at most 512 bytes in the game's format (below) | nothing |
 | 7 | get QoS payload | id | u16 length, payload, then u16 fastest and u16 median round trip between the asker and the host in ms (0xFFFF: not measured yet) |
 | 8 | modify | id, u32 flags, u8 public slots, u8 private slots | nothing |
 | 9 | state | id, u8 started (1) or ended (0) | nothing |
@@ -191,7 +191,11 @@ the name (what the game's Hosted Games table shows under HOST).
   nobody can make another player wait by forging theirs.
 - **The QoS payload** is what the host's game hands `XNetQosListen`: the host's and joined players'
   XUIDs and, for a session joined by invitation, its flags and slots. The game reads it from the
-  QoS result before it joins (docs/multiplayer.md, "What the menus ask the system for").
+  QoS result before it joins (docs/multiplayer.md, "What the menus ask the system for"). The
+  service keeps a payload only in the format the game writes, and the runtime checks again what a
+  lookup brings before the game sees it (`qos_payload_ok` in the service and
+  `runtime/online/qos_payload.h`, the same check, #214): anything else is refused when it is set
+  and left out of a lookup.
 - Only the host sets the payload, modifies, starts or ends the session and asks for its code.
 - **The session ends when its host leaves**, says goodbye or goes silent for 20 seconds: the game
   has no host migration for a player match.

@@ -17,6 +17,7 @@
 #include "import_support.h"
 #include "../log.h"
 #include "../online/guest.h"
+#include "../online/qos_payload.h"
 
 #include <algorithm>
 #include <chrono>
@@ -680,6 +681,8 @@ GUEST_IMPORT(NetDll_XNetInAddrToString)
 // payload: the game keeps the session's contexts and properties in it ("found [%u] contexts in QoS
 // payload"). Here the payload is kept by the session service, and a lookup asks the service: no
 // packet goes from one player to another before the service has let the two into one session.
+// A game makes a payload only in its own format, so that is all the service keeps and all a lookup
+// passes on (online/qos_payload.h, #214).
 namespace
 {
     constexpr uint32_t kQosListenSetData = 0x04;
@@ -707,6 +710,14 @@ GUEST_IMPORT(NetDll_XNetQosListen)
         {
             warn("[net] XNetQosListen: a %u-byte payload at %08X: refused", size, data);
             ctx.r3.u64 = WSAEINVAL;
+            return;
+        }
+        if (!online::checkQosPayload(host(data), size))
+        {
+            // The game's own: not sent, since no lookup would pass it on
+            if (uint64_t n; shouldLog("XNetQosListen format", n))
+                warn("[net] XNetQosListen: the game's %u-byte payload is not in the format the runtime knows: not published", size);
+            ctx.r3.u64 = 0;
             return;
         }
         std::vector<uint8_t> body(host(session), host(session) + 8);
@@ -756,7 +767,11 @@ GUEST_IMPORT(NetDll_XNetQosLookup)
         if (data)
         {
             flags |= kQosContacted;
-            size = std::min<size_t>(size, kQosMaxData);
+            if (size && (size > kQosMaxData || !online::checkQosPayload(data, size)))
+            {
+                warn("[net] XNetQosLookup: session %u: its %zu-byte QoS payload is not in the game's format: left out", i, size);
+                size = 0;
+            }
             if (const uint32_t copy = size ? tryVirtualAlloc(size, 16) : 0)
             {
                 copyIn(copy, data, size);

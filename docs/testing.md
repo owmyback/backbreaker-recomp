@@ -166,6 +166,13 @@ length limit, and typed UTF-8:
 
     mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/text_entry_test.cpp -o build/text_entry_test && build/text_entry_test
 
+The check the runtime makes of a session's QoS payload before the game reads it
+(`runtime/online/qos_payload.h`, #214; the session service makes the same one): what a game
+publishes passes, and so does every other shape the game reads as its own writer makes it, while
+anything else, a payload cut short or one with something left over among them, is refused:
+
+    mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/qos_payload_test.cpp -o build/qos_payload_test && build/qos_payload_test
+
 The images the renderer has taken out of use and gives to the next request of the same kind
 (`runtime/gpu/spare_images.h`, #189): not in the frame they were replaced in, not the one on screen,
 and My Teams' uniform editor, which replaces one image eight times for each change of a colour,
@@ -258,7 +265,7 @@ code and the runtime are compiled with coverage for libFuzzer and the game's exe
 built:
 
     cmake -B build-fuzz -G Ninja -DBB_EXECUTABLE=tu2 -DBB_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang
-    ninja -C build-fuzz fuzz_selftest fuzz_unpack
+    ninja -C build-fuzz fuzz_selftest fuzz_unpack fuzz_qos
 
 They read the extracted Title Update 2 image (`game/extracted/tu2/default.pe`, or the folder
 `BB_FUZZ_DATA` names, or the file `BB_FUZZ_IMAGE` names) and run where the game's files are, never
@@ -283,12 +290,17 @@ part way. Each check runs in a child process:
     build-fuzz/fuzz_selftest
 
 The others are libFuzzer's. `fuzz_unpack` is the unpacking of a packed match datagram, called as
-the game's receive path calls it. Keep their corpora and what they find under `.local/fuzz/`
-(`-artifact_prefix=`), not in the repository: a finding stays private until its fix is released
-(SECURITY.md), and `.gitignore` leaves out libFuzzer's file names for it.
+the game's receive path calls it. `fuzz_qos` is a session's QoS payload, as the game reads it after
+a search by friend code and then frees it, once the runtime's check of it (above) has taken it;
+it also compares the search entry and result the game reads it into, before and after, outside
+the fields the reading fills (a write inside a block, which no inaccessible page shows).
+`BB_FUZZ_QOS_UNCHECKED=1` runs what the check refuses as well. Keep their corpora and what they
+find under `.local/fuzz/` (`-artifact_prefix=`), not in the repository: a finding stays private
+until its fix is released (SECURITY.md), and `.gitignore` leaves out libFuzzer's file names for it.
 
-    mkdir -p .local/fuzz/unpack .local/fuzz/findings
+    mkdir -p .local/fuzz/unpack .local/fuzz/qos .local/fuzz/findings
     build-fuzz/fuzz_unpack -max_len=1209 -artifact_prefix=.local/fuzz/findings/ .local/fuzz/unpack
+    build-fuzz/fuzz_qos -max_len=512 -artifact_prefix=.local/fuzz/findings/qos- .local/fuzz/qos
 
 To test against a recompile of the real game, replace `-I tests/ppc_config_stub` with `-I ppc`.
 

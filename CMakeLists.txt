@@ -289,7 +289,7 @@ endif()
 # the game's functions as they do there. fuzz_selftest has a main() of its own and proves the
 # harness catches what it says; the others are libFuzzer's.
 if (BB_FUZZ)
-    foreach (target fuzz_selftest fuzz_unpack)
+    foreach (target fuzz_selftest fuzz_unpack fuzz_qos)
         add_executable(${target} tests/fuzz/${target}.cpp tests/fuzz/harness.cpp tests/fuzz/game_heap.cpp ${IMPORT_GLUE})
         target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
         target_compile_options(${target} PRIVATE ${RUNTIME_FLAGS} ${FUZZ_COVERAGE})
