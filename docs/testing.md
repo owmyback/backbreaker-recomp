@@ -249,6 +249,47 @@ It prints one line per check
 the logs, the game's own network trace (`--game-log`) and two screenshots of each copy in the folder it
 names.
 
+**Fuzzing the game's own code** (#214). The programs in `tests/fuzz` call the Title Update 2
+build's recompiled functions directly, without a window, audio or a GPU and on one guest thread
+of the harness's own, with made-up input: what a peer, or the host of a session the game looks
+at, can send it online. They are built in
+a configuration of their own, with clang, in a build folder of their own, where the recompiled
+code and the runtime are compiled with coverage for libFuzzer and the game's executable is not
+built:
+
+    cmake -B build-fuzz -G Ninja -DBB_EXECUTABLE=tu2 -DBB_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang
+    ninja -C build-fuzz fuzz_selftest fuzz_unpack
+
+They read the extracted Title Update 2 image (`game/extracted/tu2/default.pe`, or the folder
+`BB_FUZZ_DATA` names, or the file `BB_FUZZ_IMAGE` names) and run where the game's files are, never
+in CI. The harness (`tests/fuzz/harness.cpp`) loads the image, runs the setup the game would have
+run before a session exists, and before each input puts back the image's writable data, the heap
+and the stack as they were after it, so each run starts from the same state. An input goes into a
+buffer whose end is the start of an inaccessible page, and so does each block of the heap the
+harness gives the game (`tests/fuzz/game_heap.cpp` puts it in place of the game's own allocation
+and free, and zlib's), whose freed blocks become inaccessible too: reading or writing past them,
+or using them after they are freed, stops the run there, and a write into the bytes a block was
+rounded up with is found when it is freed or the run ends. An indirect call to something that isn't
+a function is a finding as well. When the game stops itself on input it won't take (its own
+deliberate store to address 0), the harness tells it from a fault and goes on.
+
+`fuzz_selftest` proves those detectors work, with the game's own code doing the touching: it must
+fault on one byte past a buffer and one before it, past a heap block, into a freed block, on a
+block freed twice and on a write into a block's rounding, must not on the same accesses kept
+inside or on the game's own allocation and free, must unpack a packed stream, must tell the game
+stopping itself from a fault, and the same input must give the same output after a run that failed
+part way. Each check runs in a child process:
+
+    build-fuzz/fuzz_selftest
+
+The others are libFuzzer's. `fuzz_unpack` is the unpacking of a packed match datagram, called as
+the game's receive path calls it. Keep their corpora and what they find under `.local/fuzz/`
+(`-artifact_prefix=`), not in the repository: a finding stays private until its fix is released
+(SECURITY.md), and `.gitignore` leaves out libFuzzer's file names for it.
+
+    mkdir -p .local/fuzz/unpack .local/fuzz/findings
+    build-fuzz/fuzz_unpack -max_len=1209 -artifact_prefix=.local/fuzz/findings/ .local/fuzz/unpack
+
 To test against a recompile of the real game, replace `-I tests/ppc_config_stub` with `-I ppc`.
 
 `scripts/setup.sh` is linted as well, with shellcheck (same CI file; `apt-get install shellcheck`
