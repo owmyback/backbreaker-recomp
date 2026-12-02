@@ -10,7 +10,9 @@ stands in for the Xbox 360 kernel, GPU, audio and input.
 Work that can be picked up is tracked as GitHub issues and linked from each phase below; see
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to take one.
 
-Last updated: 2026-12-01 (phase 12: how online play will work is decided, #223: friend codes, quick
+Last updated: 2026-12-01 (phase 12: the research is in, #108 and #109: the host decides the
+match and the other side sends only its controller, and the online menus get to the pregame lobby
+once the profile counts as signed in to LIVE). Before that, 2026-12-01 (phase 12: how online play will work is decided, #223: friend codes, quick
 match and a "who's hosting" list on one public service the project runs, with a relay that hides
 players' addresses). Before that, 2026-12-01 (phase 12: host code doesn't follow a guest buffer out of guest memory, #113,
 the last of the six security prerequisites in the runtime). Before that, 2026-12-01 (phase 12: guest paths stay inside their mount's folder, #112).
@@ -991,10 +993,22 @@ ranked matches, a pregame lobby, invites, voice chat and leaderboards, all on Na
 `NmgComms` layer over XSession, XNet QoS and sockets. It already has a **Hosted Games** list, so
 the game browser can be the game's own menu, fed by our server. There is no system link, so LAN
 tunneling (XLink Kai) can't work. Instead, the runtime has to stand in for the Xbox LIVE side.
-One host runs the session, and the in-match message names (`kGameMessage_Sync_*`, remote
-controllers) suggest the host simulates the match and sends its state. If that holds, a Linux and
-a Windows build, or two releases of this project, can play together, because they don't need to
-agree bit for bit as a lockstep game would. Confirming it is the first research item.
+
+What the research found (2026-12-01, #108 and #109, on the Title Update 2 build):
+- **The host decides the match.** It runs the AI and sends the state of all 22 players and the
+  ball with each frame; the client sends only its controllers and plays the frames back,
+  without running the AI. No frame numbers, no input delay: it is not lockstep. So
+  a Linux and a Windows build, or two releases of this project, can play together, because they
+  don't have to agree bit for bit; both need the same game executable. Two instances playing a
+  match is still to be shown (part 3).
+- **The menus get to the pregame lobby.** With the profile reported as signed in to LIVE, Quick
+  Match searches for a session, finds none, hosts one and waits for a second player. The calls
+  it makes on the way, in order, are in `docs/multiplayer.md`.
+- **One UDP socket carries the match**, on port 1000, and the game only sends to addresses XNet
+  gave it, which is what a relay needs.
+- **Arbitration is for ranked matches only**, so player matches don't need it.
+- The game is on the compatibility list of Xenia Canary's netplay fork as working on a local
+  server, so its online play is known to run when these calls are answered.
 
 Online play is for the Title Update 2 build only (reviewed 2026-12-01). The update has another set
 of game messages than the disc (`kGameMessage_AudioEvent` in place of `_PlayMusic`, `_PlaySound`,
@@ -1002,10 +1016,10 @@ of game messages than the disc (`kGameMessage_AudioEvent` in place of `_PlayMusi
 `build-tu2`, and the disc's build doesn't offer online play.
 
 Planned parts:
-1. Research: confirm the netcode model and find the packet handlers (#108), list the online calls
-   the menus make, where the game sends and what a peer supplies (#109), verify local
-   two-controller play and document streamed play (Steam Remote Play Together, Parsec), which
-   works with no network code (#110).
+1. Research. Done: the netcode model and the packet handlers (#108), the online calls the menus
+   make, where the game sends and what a peer supplies (#109). Left: verify local two-controller
+   play and document streamed play (Steam Remote Play Together, Parsec), which works with no
+   network code (#110).
 2. Security prerequisites, before any networking lands. Offline the guest is trusted; online, a
    peer's packets reach the game's parsers. Done: an indirect call's target is checked before the
    table of host function pointers is read (#210), that table is host memory the guest can
@@ -1023,7 +1037,7 @@ Planned parts:
    original had, and, as part 5, a "who's hosting" list. A check on join of the executable, the
    update's archive, the mods folder and the protocol version.
 5. The "who's hosting" list outside the game (web, launcher or overlay), and the game's own
-   Hosted Games table if its menus reach it.
+   Hosted Games table, which its Custom Match menu leads to when a search has results.
 6. Later, if at all: voice; stats and leaderboards, labelled unverified (anyone can claim any
    XUID, and the host controls the match).
 
@@ -1031,8 +1045,9 @@ Depends on: phases 4 and 9 (menus and matches render reliably at full speed; a s
 everyone), 8 (profile and gamertag), 10 (if the browser lives in the launcher) and 11 (the overlay
 for gamer cards, the keyboard and friends).
 
-Open issues: #108-#110, #213, #214 and #223, all labelled `after the game is done`: none of them starts
-before the game is complete offline. Part 4 has #223; the other later parts get issues when the research is in.
+Open issues: #110, #213, #214 and #223, all labelled `after the game is done`: none of them starts
+before the game is complete offline. #108 and #109, the research, were done ahead of that on
+2026-12-01. Part 4 has #223; the other later parts get issues when the research is in.
 
 ---
 

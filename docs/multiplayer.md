@@ -22,6 +22,17 @@ built from Title Update 2 ([`title-update.md`](title-update.md)). What the revie
   project runs. No direct connection between players, so no hole punching and no UPnP.
 - Left out at first: ranked matches and leaderboards, voice chat, mods online.
 
+**Researched 2026-12-01** (#108 and #109, on the Title Update 2 build; the functions, tables and
+log excerpts are in the two issues). The short version:
+- **One machine decides the match.** The host runs the AI and sends every player's and the
+  ball's state each frame; the other side sends only its controller and plays back what it
+  receives. See "How a match is played over the network".
+- **The online menus work as far as one player can get.** With the profile reported as signed in
+  to LIVE, Quick Match searches, finds nothing, hosts a session and waits in the pregame lobby
+  for a second player. See "What the menus ask the system for".
+- **The game uses one UDP socket**, port 1000, for all match traffic, and only ever sends to
+  addresses XNet handed it. See "Where the game sends".
+
 ## What the game already has
 
 Checked in the decrypted executable (`strings -n 5 game/extracted/default.pe`), the import list
@@ -45,13 +56,11 @@ Checked in the decrypted executable (`strings -n 5 game/extracted/default.pe`), 
   (`ClientToHost_JoinRequest`, `HostToClient_Register`, `HostToClient_SessionStart`,
   `HostToClient_DropPlayers`, `RelayedUserDetails`, `VoiceData`, `ACKs`). Game packets cover the
   pregame lobby, coin toss, play selection, audibles, penalties, pauses, timeouts and replays.
-- **In-match traffic looks host-authoritative.** `kGameMessage_Sync_Ai`, `_Sync_Match`,
-  `_Sync_Referee` (`_Clocks`, `_GameFlags`), `_Sync_Team`, `Player_Standard`, `Ball_Standard`,
-  `Camera_Update`, `PlaySound`, and controllers tagged by where they are
-  (`CONTROLLER_LOCATION_TYPE_LOCAL`, `_LOCAL_NETWORK`, `_REMOTE_NETWORK`). That reads like the
-  host simulating the match and sending its state, with the client sending its controller.
-  **Not confirmed:** these may be an internal message bus that is also forwarded over the network.
-  Open question 1.
+- **In-match traffic is host-authoritative** (confirmed, #108). The `kGameMessage_*` names
+  (`Sync_Ai`, `Sync_Match`, `Sync_Referee`, `Sync_Team`, `Player_Standard`, `Ball_Standard`,
+  `Camera_Update`, `AudioEvent` ...) are not an internal message bus: they are the 61 messages
+  the host puts into each frame it sends, and only the client reads them. The next section has
+  the model.
 - **Title Update 2 has another message set.** The same search in `game/extracted/tu2/default.pe`:
   the disc's `kGameMessage_PlayMusic`, `_PlaySound`, `_PlaySpeech` and `_StopMusic` are gone and
   `kGameMessage_AudioEvent` is new; the other names, and all the session packet types
@@ -59,8 +68,12 @@ Checked in the decrypted executable (`strings -n 5 game/extracted/default.pe`), 
   other, whatever else the update changed in the network code (open question 5).
 - **No system link.** No "system link" text in the executable (ASCII or UTF-16) or the disc's
   loose files, and no source mentions it. (The packed archives may be compressed, so that part of
-  the search is weaker.) Without system link, LAN tunneling like XLink Kai has nothing to carry,
-  and the Xbox LIVE side has to be stood in for.
+  the search is weaker.) The session the game creates is a LIVE one in every case found
+  (`XSessionCreate` flags 0x42F for a player match, 0x43F for a ranked one: presence, stats,
+  matchmaking, peer network, and arbitration when ranked; never the system-link combination).
+  Without system link, LAN tunneling like XLink Kai has nothing to carry, and the Xbox LIVE side
+  has to be stood in for. Xenia netplay's list marks the game "Systemlink: working with issues"
+  all the same (see "Xenia netplay" below); what was tested there isn't said.
 - **Imports the online part uses.** Sockets (`NetDll_socket`, `bind`, `connect`, `listen`,
   `accept`, `send`, `recv`, `select`, `WSASendTo`, `WSARecvFrom` ...); XNet
   (`XNetGetTitleXnAddr`, `XNetXnAddrToInAddr`, `XNetInAddrToXnAddr`, `XNetXnAddrToMachineId`,
@@ -84,6 +97,199 @@ same release and the same system get the same code. What a lockstep game would s
 Linux against Windows (each package has its own compiler, and the C libraries differ: glibc, and
 UCRT with llvm-mingw) and two different releases of this project.
 
+The game turned out to be host-authoritative (#108, next section), so none of that applies: both
+sides need the same game executable and nothing more.
+
+## How a match is played over the network
+
+Read from the Title Update 2 code and checked with a traced offline match (#108). Addresses are
+that build's.
+
+- **Two flags say what this machine is**: host (the byte at `0x82B7FF00`) and client
+  (`0x82B7A88B`). The game sets them when it hosts (`sub_822F9618`, which calls
+  `NmgComms::CreateSession`) or joins (`sub_822F9690`, `NmgComms::JoinSession`), and 180 and 157
+  functions read them.
+- **The match runs in fixed steps** (`sub_82278BC8`). Offline a step is `sub_822758B8`. With
+  either flag set it is `sub_82275908`, which does different work on the two sides:
+  - **The host simulates.** It updates the players, the block groups, the ball, the AI, the
+    get-up system and the referee, and records the frame: the game messages of that frame (up to
+    256 bytes) and the state of all 22 players (up to 300 bytes each). After its steps it sends
+    the frames it hasn't sent yet to each client (`sub_822FAF08`, packet type 5; a player's state
+    is sent as the difference from the frame before).
+  - **The client plays back.** It takes one step for each frame that has arrived (none while
+    nothing has; two at a time when four or five wait; all of them beyond that). A step reads the
+    frame's game messages (`sub_82301960`), applies the players' and the ball's state, and
+    updates the players, the ball and the referee. It never updates the AI, the block groups or
+    the get-up system. Its physics step does run (`sub_82274398`, the same as the host's, with
+    one more call on the client, `sub_822FC098`), on players and a ball whose state the host
+    sets again every frame.
+- **The client sends its controllers**, once per rendered frame (`sub_822FE0A0`, packet type 7).
+  The host copies them into that machine's controller object (`sub_822FE208`) and its own
+  simulation reads them like a local pad.
+- **No frame number and no input delay** in either packet, which a lockstep game would need.
+- **Offline none of it runs.** In a traced Exhibition match the offline step ran and the network
+  step, the frame recorder, both senders and the packet allocators were never called; the UDP
+  socket exists from startup but nothing is read from it or sent on it until a session exists.
+
+What follows from that: the two machines don't have to compute the same thing, only to read each
+other's packets, and the packet layouts come from the game's executable. So a Linux and a Windows
+build, or two releases of this project, can play each other. Not yet tried with two instances
+(that is the LAN proof), and what a player's 300 bytes hold isn't decoded: the client still runs
+each player's own update and its physics from the host's state, so the two screens can differ in
+detail (how a body falls, say) without the match diverging.
+
+## The game's packets
+
+All match traffic is one UDP socket (below). A datagram is the console's VDP layout: a 16-bit
+length of the game data, the game data, then voice data to the datagram's end. The game data is a
+marker byte (0x55 plain, 0xAA compressed with the game's own packer, `sub_82670D20`) and up to
+five packets, each an 8-byte header (a sequence number, a reliable bit, a bit that says whether
+the comms layer or the game handles it, a 5-bit type, the data length up to 1173 bytes, a count of
+acknowledgements) with its data. `sub_826717F8` receives (into a 1264-byte buffer),
+`NmgCommsSession::ProcessIncomingPackets` (`sub_82676AF8`) finds the sending machine and queues
+the packets, `sub_82676880` handles the comms layer's own types, and the game takes the rest in
+`sub_822FDA28`.
+
+The comms layer's types (`kNmgCommsPacketType_*`; host and client handle different ones):
+
+| Type | Name | Who handles it | Handler |
+|---:|---|---|---|
+| 0 | ClientToHost_JoinRequest | host, from a machine it doesn't know yet | `sub_82676088` |
+| 1 | HostToClientJoinResponse | client, before it is in | `sub_82676200` |
+| 2 | HostToClient_ClientJoined | client | `sub_82667A10` (a new machine from the packet) |
+| 3 | HostToClient_ClientLeaving | client | `sub_82676630` |
+| 4 | HostToClient_HostLeaving | client | inline: drops the host |
+| 5 | ClientToHost_LeaveRequest | host | `sub_82675EC8`, then drops the machine |
+| 6 | VoiceData | - | none: voice is the datagram's tail (`sub_826764A0`) |
+| 7 | ACKs | both | in the header (`sub_8266F720`) |
+| 8 | Idle | both | none |
+| 9 | UserDetails | host | `sub_82676368` (passes them on as type 10) |
+| 10 | RelayedUserDetails | client | `sub_82676458` |
+| 11, 12, 13 | DataStream_Request, _Response, _Data | both | `sub_82676530`, `sub_826765B0`, `sub_82676720` |
+| 14 | HostToClient_Register | client | `sub_826762E8` (ranked: arbitration) |
+| 15 | ClientToHost_Registered | host | inline: counts |
+| 16 | HostToClient_DropPlayers | client | inline: a flag |
+| 17 | ClientToHost_RemovedDroppedPlayers | host | inline: counts |
+| 18 | HostToClient_SessionStart | client | `sub_82676038` |
+
+The game's types:
+
+| Type | From | What | Handler |
+|---:|---|---|---|
+| 1 | both | a list of packet messages (`kPacketMessage_*`, 47 of them: match setup, pregame lobby, coin toss, play selection, audibles, depth chart, pause, timeouts, replay) | `sub_82304BC0` |
+| 2 | both | pregame lobby: a player's state | `sub_822FE590` |
+| 5 | host | frames: game messages (`kGameMessage_*`, 61) and 22 player states | `sub_822FD6F0`, `sub_822FCB18`; the messages `sub_82301960` |
+| 6 | host | the match stage | `sub_822FE668` |
+| 7 | client | controllers | `sub_822FE208` |
+| 8, 9 | host | match statistics | `sub_822FE388`, `sub_822FE4D0` |
+
+The handler of each packet message and each game message is listed in #108.
+
+## What the menus ask the system for
+
+From runs of the Title Update 2 build with the profile reported as signed in to LIVE (a local
+experiment, not in the repository), with every system call and the game's own debug text logged
+(#109 has the excerpts). The debug text is still in the game: its print function was compiled to
+nothing, but every call still passes its format string.
+
+**What gates the menu.** Choosing Xbox LIVE on the main menu asks for two things: the profile's
+sign-in state is 2, signed in to LIVE (`XamUserGetSigninState`, read again on every sign-in
+notification), or the game says it is not connected to LIVE; and the privilege to play
+multiplayer (`XamUserCheckPrivilege` 254), or it says the profile lacks it. Beyond the menu, the
+game's own "am I online" test (`sub_8266C2C8`) wants three things: that sign-in state, a
+`XN_LIVE_CONNECTIONCHANGED` notification that said "connection established" (0x001510F0), and an
+active link from `XNetGetEthernetLinkStatus`. And `XNetGetTitleXnAddr` has to answer with the
+"online" bit (0x80): `sub_8266AA88` takes any other answer as having no address.
+
+**At startup, offline too**: `XNetStartup`, `WSAStartup`, the UDP socket (below), two notification
+listeners, the voice engine (`XHV2CreateEngine`), and a presence context
+(`XUserSetContext` 0x8001).
+
+**Xbox LIVE, Exhibition, Player Match, Quick Match:**
+1. `XUserSetContext`: game mode (0x800B) 0, game type (0x800A) 1 = standard (0 = ranked).
+2. `XSessionSearchEx` (message 0x000B001C): matchmaking query 0, up to 14 results, the two
+   contexts, no properties. For each result the game would call `XNetQosLookup` and read contexts
+   and properties out of the host's QoS payload.
+3. Nothing found, so it hosts: `XamVoiceCreate` (its local talker), `XUserCheckPrivilege` 252
+   (communications; asked again every frame while in a session), `XNetGetEthernetLinkStatus`,
+   `XNetGetTitleXnAddr`, `XNetXnAddrToMachineId`, `XUserGetXUID`.
+4. `XamSessionCreateHandle`, `XamSessionRefObjByHandle`, then `XSessionCreate` (0x000B0010):
+   flags 0x42F (host, presence, stats, matchmaking, peer network, no joining in progress), two
+   public slots, no private ones, and it expects the session's ID, key and host address and a
+   nonce back.
+5. `XNetQosListen` with a payload of 63 bytes (71 once the lobby is up) and 32000 bits per second.
+6. `XSessionJoinLocal` for its own player (not reached in the experiment: no session handle).
+7. More contexts (the match's settings, presence "in a lobby"), `XamReadTileToTexture` (its
+   gamer picture) and `XUserReadStats` (0x000B0021) for the lobby.
+8. From then on it reads the socket every frame.
+
+That is where the menus stop: the pregame lobby, "Players 1/2", waiting for a second machine. In
+the lobby, Invite Friends opens the friends screen (`XamShowFriendsUI`), Options changes stadium
+and settings and publishes the session again, and Leave Session asks first.
+
+**The other choices:**
+- **Create Match** asks for the stadium, the time and weather and the match options, among them
+  Availability: public or private. A private session gets private slots instead of public ones
+  (`sub_826730B8`), which is what a friend code needs.
+- **Custom Match** filters by game style and quarter length, runs the same search and, with
+  nothing found, offers to search again or to create a match. The game's own list of hosted
+  games (`AvailableMatches.xui`, the Hosted Games table) is the screen for a search with
+  results, so it is reachable, behind Custom Match, and a session service that answers the
+  search fills it. Not seen yet: the search here always came back empty.
+- **Ranked Match** is the same with game type 0 and flags 0x43F (arbitration added). Starting a
+  ranked session runs the arbitration steps first (`sub_82672B48`: `XSessionArbitrationRegister`
+  on the host, then on each client); starting a player match does not.
+- **Leaderboards** creates a stats enumerator (`XamUserCreateStatsEnumerator`) and enumerates.
+
+The message numbers are named after the netplay fork of Xenia Canary's `xgi_app.cc`, the flags
+after its `xsession.h` (Sources).
+
+## Where the game sends
+
+- **One socket for the match**: UDP with the console's VDP protocol (254), exclusive use of its
+  address, bound to port 1000, non-blocking (`sub_82676D10`, at startup). The game sends to a
+  machine's address and nothing else, and a machine's address has two origins only:
+  `XNetXnAddrToInAddr` of an `XNADDR` (the host's, from a search result or an invitation, when
+  joining; another client's, as the host passed it on), always to port 1000; or, on the host, the
+  address and port a join request came from. There is no name lookup and no fixed address on
+  this socket.
+- **Three more sockets are debugging tools of the middleware**, not the game: PhysX's remote
+  debugger connects by TCP to "localhost", port 5425, when a match loads (the only caller of
+  `XNetDnsLookup` and `inet_addr`; the lookup fails here and it tries 255.255.255.255); Euphoria's
+  bSpy debugger listens on TCP port 27014; FMOD's profiler would listen on TCP port 9264.
+
+So the rule under "Security" fits what the game does: the match socket reaches the session's
+peers and no one else, and the other three never become real sockets.
+
+## What a peer supplies
+
+Everything here is read by the game's own code from bytes another player (or the service) chose.
+#214 starts from this list.
+- **Every datagram**: its length field, the marker, the packed data when compressed, each
+  packet's header and acknowledgement list.
+- **Joining**: the join request carries the client's `XNADDR`, a machine ID and its users (for
+  each: flags, the XUID, a 32-byte name and more); the host's answers carry the other machines
+  and their users the same way.
+- **A team.** In the pregame lobby each side sends its team over the data stream (types 11-13):
+  packed data that the receiver unpacks and writes into its team database, with the logo
+  (`PregameLobbyScene::ReceivedTeamCallback`, `sub_821D77F8`). This is how a custom team reaches
+  the other machine.
+- **In the lobby and the match**: the 47 packet messages, the frames (61 game messages, 22 player
+  states, three frames at most in a packet), the stage, the controllers, the statistics.
+- **Voice**: the tail of every datagram goes to the voice engine (`SubmitIncomingChatData`).
+- **From the session service** rather than from the peer directly: the search results, the QoS
+  payload the game reads contexts and properties from, the session's addresses and key, gamer
+  pictures and profile settings of the other player.
+
+## Xenia netplay
+
+Backbreaker (title ID 464F07DA) is on the compatibility list of Xenia Canary's netplay fork (read
+2026-12-01): "Tested Locally: working" (confirmed on a local server, not yet on a public one) and
+"Systemlink: working with issues", with no notes and no title update named. The list adds a game
+"when two or more players can connect to each other and enter in-game together". So the game's
+own online play runs when these calls are answered, and the fork's session code shows which
+answers it needs.
+
 ## Ways to play together
 
 | Option | What it needs | Notes |
@@ -99,20 +305,30 @@ build option 3 at the end.
 
 ## Native online: what has to be built
 
-1. **Real sockets** in `xnet.cpp`, as docs/runtime.md sketches: a host socket per guest socket,
-   readiness reported through `kernel::waitForObjects`. VDP sockets (the console's
-   game-data-plus-voice UDP) become UDP with their header kept.
+1. **One real socket** in `xnet.cpp`: the game's VDP socket on port 1000 (the console's
+   game-data-plus-voice UDP) becomes the connection to the relay, with its header kept. The game
+   reads it with `WSARecvFrom` every frame, without blocking, and writes with `WSASendTo`. The
+   three debugging sockets of the middleware stay as they are, connected to nothing ("Where the
+   game sends").
 2. **XNet addressing.** On the console, an `XNADDR` and the IN_ADDR that `XNetXnAddrToInAddr`
    returns are addresses of secure associations that the system maps to real peers. The runtime
    does that mapping: each peer gets a virtual address, and the socket layer sends what the game
    addresses to it to the relay, marked for that peer (the game never has a peer's real address,
-   and neither does the player's computer).
+   and neither does the player's computer). The calls to answer: `XNetGetTitleXnAddr`,
+   `XNetXnAddrToInAddr`, `XNetInAddrToXnAddr` (asked for every datagram that arrives),
+   `XNetXnAddrToMachineId` and `XNetInAddrToString`. A host also learns a client's address from
+   where its join request came from, so that has to be the client's virtual address too.
 3. **XSession and QoS.** The messages behind `XMsgStartIORequest` (create, search, search by ID,
-   join/leave local and remote, modify, start, end, delete, get details, arbitration register)
-   become calls to the session service. A QoS lookup returns the host's published payload (the
-   game parses it: "found [%u] contexts in QoS payload") and a measured ping.
-4. **Online sign-in.** The local profile signed in to LIVE, an online XUID, the multiplayer and
-   communication privileges granted, a gamertag taken from settings.
+   join/leave local and remote, modify, start, end, delete, get details; arbitration register
+   only for ranked matches) become calls to the session service, with `XamSessionCreateHandle`
+   and `XamSessionRefObjByHandle` for the session object. A QoS lookup returns the host's
+   published payload (the game parses it: "found [%u] contexts in QoS payload") and a measured
+   ping; `XNetQosListen` is how the host publishes it. The order the game calls them in is under
+   "What the menus ask the system for".
+4. **Online sign-in.** The local profile signed in to LIVE (sign-in state 2), the "connection
+   established" notification, an active link, an online XUID, the multiplayer and communication
+   privileges (254 and 252) granted, a gamertag taken from settings. That is all the menu's gate
+   asks for.
 5. **Services that correctly answer "nothing"**: marketplace, title storage, friends. String
    verification accepts names (or runs a local word filter).
 6. **Later**: voice (XHV2 to SDL3 capture and playback), stats and leaderboards, friends and
@@ -175,8 +391,8 @@ refused with a message saying which part differs.
   (docs/modding.md), and the two sides would then not have the same play behind a number. To
   decide: no online play with mods at all, or both sides compare a hash of what their mods folders
   replace. Start with none.
-- **This project's release**, if #108 finds that both sides simulate (see "Why the topology
-  matters" above); otherwise it is only shown, for bug reports.
+- **This project's release** is only shown, for bug reports: one side simulates (#108), so two
+  releases, or Linux and Windows, don't have to compute the same thing.
 
 ## Security
 
@@ -336,13 +552,12 @@ All of it waits until the game is complete offline. The issues carry the label
 `after the game is done`.
 
 0. **Research**, on the Title Update 2 build (`build-tu2`). No network code needed.
-   - Confirm the netcode model: follow `kGameMessage_Sync_*` and `kGameMessage_Controller_Standard`
-     in the code (`tools/fninfo.py`, `GUEST_TRACE`). Does an offline match already route those
-     messages through the comms layer? Also list which function handles each packet type, for
-     #214. (#108)
-   - List every XSession message, XNet call and sign-in check the online menus make, with the
-     existing import logging, every address the game sends to and every buffer a peer supplies,
-     and check whether Backbreaker is on Xenia netplay's compatibility list. (#109)
+   - Done (#108): the netcode model is host-authoritative ("How a match is played over the
+     network"), an offline match builds and sends none of it, and every packet type and message
+     has its handler listed for #214.
+   - Done (#109): the calls the online menus make, in order, how far the menus get with sign-in
+     reported as LIVE (the pregame lobby), where the game sends, what a peer supplies, and the
+     game's place on Xenia netplay's list.
    - Verify local multiplayer with two controllers (option 1), then write up streamed play
      (option 2). (#110)
 1. **Security prerequisites**, before any networking is merged, all done: check indirect-call
@@ -361,15 +576,26 @@ All of it waits until the game is complete offline. The issues carry the label
 
 ## Open questions
 
-1. Is in-match play host-authoritative or lockstep? If both sides simulate, both need the same
-   release of this project, and Linux against Windows has to be tested or refused (#108).
-2. Which ports and socket types does the game ask for? The import logging shows that.
-3. Does starting a player match need arbitration or a stats session, or only ranked?
+1. Is in-match play host-authoritative or lockstep? Answered (#108): host-authoritative. The
+   host simulates and sends state, the client sends its controllers. Linux against Windows and
+   two releases of this project can play each other as far as the model goes; two instances
+   playing a match is still to be shown (the LAN proof).
+2. Which ports and socket types does the game ask for? Answered (#109): one UDP socket with the
+   VDP protocol (254) on port 1000 for the match, and nothing else of its own. The three TCP
+   sockets it also opens are the middleware's debugging tools ("Where the game sends").
+3. Does starting a player match need arbitration or a stats session, or only ranked? Narrowed
+   (#109): arbitration is for ranked only, in the session's flags (0x43F against 0x42F) and in
+   the steps that start it. Stats are asked for in both kinds of session (the flag is set, and
+   the lobby reads stats), and the game's code that posts stats when a match ends has a case
+   for standard games as well as ranked ones; whether a finished player match does write them
+   needs two instances. The service can accept such a write and drop it.
 4. How good can latency get? Reviews criticized the original online play, so the best case may be
    "as it was in 2010".
 5. Did a title update change the network code? Partly answered: Title Update 2 has another set of
    game messages than the disc ("What the game already has"), so online play is for the update
-   only. What else it changed in the network code isn't known.
+   only. Those messages are what the host sends in every frame (#108), so a disc build and an
+   updated one could not play a match together. What else the update changed in the network
+   code isn't known.
 6. Who runs the public session service? Answered: the project, one public instance, with a relay
    that hides players' addresses from each other. What is still open about it is in #223: where
    a code is entered and the list shown, where the relay runs, whether the server address stays
@@ -386,7 +612,13 @@ All of it waits until the game is complete offline. The issues carry the label
   competitive and co-op play online, live and split-screen
 - [Xenia Canary netplay fork](https://github.com/AdrianCassar/xenia-canary) and its
   [config wiki](https://github.com/AdrianCassar/xenia-canary/wiki/Config-Setup): Xenia Web
-  Services, UPnP off by default, network modes
+  Services, UPnP off by default, network modes. Its
+  [`xgi_app.cc`](https://github.com/AdrianCassar/xenia-canary/blob/netplay_canary_experimental/src/xenia/kernel/xam/apps/xgi_app.cc)
+  names the XSession message numbers and
+  [`xsession.h`](https://github.com/AdrianCassar/xenia-canary/blob/netplay_canary_experimental/src/xenia/kernel/xsession.h)
+  the session flags
+- [Xenia netplay compatibility list](https://xenia-netplay-2a0298c0e3f4.herokuapp.com/compatibility):
+  Backbreaker's entry, read 2026-12-01
 - [Xbox network, Emulation General Wiki](https://emulation.gametechwiki.com/index.php/Xbox_network):
   overview of Xbox LIVE replacements
 - [Xbox 360 XLink Kai setup](https://teamxlink.co.uk/wiki/Xbox_360_XLink_Kai_Setup): system-link
