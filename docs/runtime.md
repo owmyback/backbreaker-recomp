@@ -1601,37 +1601,52 @@ Register names come from `runtime/gpu/generated/register_names.cpp`, generated b
 
 ## Online play: the LAN proof (phase 12)
 
-Not in a release and not for the internet: no encryption yet (docs/multiplayer.md, "The LAN
-proof"). The Title Update 2 build only.
+Not in a release yet (docs/multiplayer.md, "The LAN proof"). The Title Update 2 build only.
 
     cmake -B build-tu2 -DBB_ONLINE=ON && ninja -C build-tu2  # online play is left out of a build without it
-    tools/session_service.py                               # the session service and relay, on 127.0.0.1:31000
-    build-tu2/backbreaker --online 127.0.0.1 --online-name Hosty
+    tools/session_service.py                               # the session service and relay, on 127.0.0.1:31000; prints its public key
+    build-tu2/backbreaker --online 127.0.0.1 --online-key THAT_KEY --online-name Hosty
 
 **The build switch.** `BB_ONLINE` is off unless a build asks for it, and the installer's build
-scripts pass `-DBB_ONLINE=OFF` by name, so no kit that goes to players has online play while its
-traffic is not encrypted. The code is compiled either way; in a build without the switch
+scripts pass `-DBB_ONLINE=OFF` by name, so no kit that goes to players has online play before it
+is finished (the sandbox, the fuzzing and the rest of docs/multiplayer.md's "Security"). The code is compiled either way; in a build without the switch
 `online::built()` is false, `online::start()` opens no socket, and the game answers `--online`,
 `--online-join` and `online=1` with one line that says why.
 
 `--online HOST[:PORT]` connects to a session service before the game starts (three seconds at
-most; without an answer the game runs as it does offline, and the log says so). `--online-name` is
+most; without an answer the game runs as it does offline, and the log says so). `--online-key` is
+the service's public key, 64 hexadecimal characters, as the service prints it when it starts:
+the game makes its handshake against that key and believes nobody who doesn't hold the secret
+half, so without it there is no online play. `--online-name` is
 the name other players see, 15 printable ASCII characters at most; without it, "Player".
 `--online-join CODE` joins the match with that friend code once the game is up (below).
 
 In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
-`online_server=HOST[:PORT]` does what `--online` does, and `online_name=` what `--online-name`
-does. `online` is 0 unless the player sets it, because 1 means every start of the game contacts
+`online_server=HOST[:PORT]` does what `--online` does, `online_server_key=` what `--online-key`
+does, and `online_name=` what `--online-name` does. `online` is 0 unless the player sets it, because 1 means every start of the game contacts
 that server, and `online_server` has no default: the project runs no service yet. An IPv6
-address goes in brackets (`[2001:db8::7]:31000`). `runtime/settings.cpp` drops a name or a server
-with any other character in it. The launcher's settings page and the Windows README don't list
-the three yet: they will when online play is in a release.
+address goes in brackets (`[2001:db8::7]:31000`). `runtime/settings.cpp` drops a name, a server
+or a key with any other character in it. The launcher's settings page and the Windows README
+don't list the four yet: they will when online play is in a release.
 The disc's build refuses `--online` with a message, and so does a system where the address space
 after the guest's window could not be kept inaccessible (#212).
 
+- `runtime/online/crypto.cpp` is the only file that calls the cryptography library (Monocypher
+  4.0.2, vendored unchanged in `runtime/online/monocypher/`, whose README says where it came
+  from and how it is checked): X25519, ChaCha20-Poly1305 and BLAKE2b, and nothing else of it.
+  `runtime/online/noise.cpp` is the handshake's initiator (`Noise_IK_25519_ChaChaPoly_BLAKE2b`,
+  as specified) and the window that takes each packet number once. Neither touches a socket or
+  guest memory; `tests/noise_test.cpp` runs both without a game.
 - `runtime/online/client.cpp` is the connection: one UDP socket connected to the service, and one
-  thread that receives, pings, sends each request again until it is answered and notices when the
-  service has gone quiet. `online.h` is all the rest of the runtime sees of it: `request()` (a
+  thread that makes the handshake, receives, pings, sends each request again until it is answered
+  and notices when the service has gone quiet (it then drops the keys and makes a new handshake).
+  Nothing that arrives is acted on before its tag and its number are checked, except the three
+  packets of the way in, which can do no more than a lost packet can (the file's first comment).
+  Match traffic is sealed a second time, for the player it goes to (`sendTo`, with that player's
+  key from the service's request 12), and a datagram reaches the game's socket only when it opens
+  with the key the two share: the game's packet handlers are given nothing a relay changed,
+  repeated or made up. The log counts what was dropped that way (`[online] N datagram(s) of
+  match traffic did not open...`, at 1, 10, 100 and so on). `online.h` is all the rest of the runtime sees of it: `request()` (a
   reply callback on that thread), `sendTo()` and `receive()` for match traffic, and the set of
   peers this game was told of or heard from. The protocol is docs/online-protocol.md.
 - `runtime/online/guest.h` makes the game's `XNADDR` from a virtual address (10.x.y.z, the same
@@ -1644,7 +1659,7 @@ after the guest's window could not be kept inaccessible (#212).
   each `XSESSION_SEARCHRESULT`. Offline, every session message fails as "not logged on", as before.
 - `runtime/kernel/xnet.cpp`: the match socket (UDP, protocol 254) reads from and writes to the
   connection. A send goes out only to a virtual address that is a known peer, anything else is
-  logged and dropped; the buffers of one send are gathered up to 1300 bytes. `XNetXnAddrToInAddr`,
+  logged and dropped; the buffers of one send are gathered up to 1276 bytes (1300 less the number and the tag the datagram travels with). `XNetXnAddrToInAddr`,
   `XNetInAddrToXnAddr`, `XNetXnAddrToMachineId`, `XNetInAddrToString`, `XNetGetTitleXnAddr`,
   `XNetQosListen` (the payload goes to the service), `XNetQosLookup` (asks the service, fills an
   `XNQOS` allocated in guest memory, sets the game's event) and `XNetQosRelease`.
@@ -1660,8 +1675,12 @@ after the guest's window could not be kept inaccessible (#212).
 - Leaving: every way the process ends says goodbye to the service first (`online::goodbye()`
   from the exit summary, a fatal signal's included), so the other player's game is told the
   session is over at once and not after the service's 20 seconds of silence.
-- The identity: `online_identity` in the user folder, 32 random bytes as hexadecimal, made on the
-  first run with `--online`. The XUID is a hash of it for now.
+- The identity: `online_identity` in the user folder, an X25519 secret key (32 random bytes as
+  hexadecimal, readable by the player only), made on the first run with online play. The
+  handshake proves to the service that this game holds it, and the XUID is a hash of the public
+  half, computed by the game and by the service: when the two differ the game stays offline.
+  Whoever copies the file is that player to the service, so it is not for sharing; deleting it
+  makes a new identity.
 - All guest pointers in these calls go through the checked helpers (#113), and every length the
   service sends is checked against the reply's own size before it is used.
 

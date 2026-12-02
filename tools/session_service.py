@@ -1,43 +1,67 @@
 #!/usr/bin/env python3
 """The session service and relay for online play, as a local instance (roadmap phase 12, #223).
 
-    tools/session_service.py [--bind ADDRESS] [--port N] [--verbose]
+    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--verbose]
 
-One UDP socket. A game says hello and gets a virtual address; it then registers, searches and joins
-sessions, and sends its match traffic here addressed to another member's virtual address. The
-service forwards a packet only between two members of one session, and never tells a game where
-another one is: no message carries a real address. docs/online-protocol.md has the format; the
-runtime's side is runtime/online/.
+One UDP socket. A game proves its address, then the two do a Noise handshake (tools/online_noise.py):
+the game knows this service's public key beforehand, and the service learns the game's. Everything
+after that is encrypted and numbered. The game gets a virtual address; it registers, searches and
+joins sessions, and sends its match traffic here addressed to another member's virtual address.
+The service forwards a packet only between two members of one session, and never tells a game
+where another one is: no message carries a real address. docs/online-protocol.md has the format;
+the runtime's side is runtime/online/.
 
-This is the instance the LAN proof and the tests run. It has no encryption yet and must not face
-the internet as it is (docs/multiplayer.md, "Security").
+Needs the `cryptography` package (pip install cryptography; python3-cryptography on most systems).
+
+This is the instance the tests run and a group's own server. It is not yet what a public service
+needs (docs/multiplayer.md, "Security").
 """
 import argparse
+import hashlib
+import os
 import secrets
 import signal
 import socket
 import struct
 import sys
 import time
+import traceback
 
-PROTOCOL = 1
+import online_noise as noise
 
-# client -> service
-HELLO, REQUEST, DATA, PING, BYE = 1, 2, 3, 4, 5
-# service -> client
-WELCOME, REPLY, DATA_IN, PONG, REFUSED = 0x81, 0x82, 0x83, 0x84, 0x85
+PROTOCOL = 2
+PROLOGUE = b'backbreaker-recomp online' + struct.pack('>H', PROTOCOL)  # both sides hash it into the handshake
+
+# game -> service, outside the encryption
+HELLO, INIT, PACKET = 1, 2, 3
+# service -> game, outside the encryption
+COOKIE, ANSWER, PACKET_OUT, REFUSED = 0x81, 0x82, 0x83, 0x85
+# inside a packet from a game
+REQUEST, DATA, PING, BYE = 2, 3, 4, 5
+# inside a packet to a game
+REPLY, DATA_IN, PONG = 1, 2, 3
+# the first byte of a handshake's answer
+A_WELCOME, A_FULL, A_NAME, A_UPDATE = 0, 2, 3, 4
 
 # requests
 OP_CREATE, OP_JOIN, OP_LEAVE, OP_SEARCH, OP_SEARCH_ID, OP_QOS_SET, OP_QOS_GET = 1, 2, 3, 4, 5, 6, 7
-OP_MODIFY, OP_STATE, OP_CODE, OP_RESOLVE = 8, 9, 10, 11
+OP_MODIFY, OP_STATE, OP_CODE, OP_RESOLVE, OP_PEER_KEY = 8, 9, 10, 11, 12
 OP_NAMES = {1: 'create', 2: 'join', 3: 'leave', 4: 'search', 5: 'search by id', 6: 'qos set', 7: 'qos get',
-            8: 'modify', 9: 'state', 10: 'code', 11: 'resolve'}
+            8: 'modify', 9: 'state', 10: 'code', 11: 'resolve', 12: 'peer key'}
 
 # reply status
 OK, E_BAD_REQUEST, E_NO_SESSION, E_FULL, E_NOT_MEMBER, E_NOT_HOST, E_LIMIT = 0, 1, 2, 3, 4, 5, 6
 
-# refusal reasons
-R_PROTOCOL, R_FULL, R_NAME = 1, 2, 3
+# the reason in REFUSED, the one refusal that is not encrypted: there is no handshake across versions
+R_PROTOCOL = 1
+
+HELLO_SIZE = 32           # a hello is padded to this, so the cookie that answers it is the smaller packet
+COOKIE_SIZE = 16
+COOKIE_EVERY = 30.0       # seconds a cookie key is the current one; the one before it still counts
+HEADER_IN = 13            # type, u32 index, u64 counter
+HEADER_OUT = 9            # type, u64 counter
+PENDING_TIMEOUT = 10.0    # a handshake answered and not yet confirmed by a first packet
+MAX_PENDING = 512
 
 MAX_DATAGRAM = 1400       # anything longer is dropped unread
 MAX_PAYLOAD = 1300        # match traffic: the game's own datagrams are 1264 bytes at most
@@ -45,6 +69,7 @@ MAX_QOS = 512             # the game publishes 63 to 71 bytes
 MAX_NAME = 15             # a gamertag
 MAX_CLIENTS = 256
 MAX_RESULTS = 14          # what the game asks for
+MAX_REPLY = 1290          # a reply's body: with its packet around it, one datagram that needs no fragmenting
 MAX_CONTEXTS = 32         # a session's contexts (the game sets 7)
 CONTEXT_GAME_TYPE, CONTEXT_GAME_MODE = 0x800A, 0x800B  # ranked or standard; 11v11 or Tackle Alley
 CLIENT_TIMEOUT = 20.0     # seconds without a packet: the client is gone, and its sessions with it
@@ -52,7 +77,7 @@ DATA_RATE = 240           # match packets a second from one client (the game sen
 DATA_BURST = 480          # this many allowed at once
 REQUEST_RATE = 20         # requests a second from one client
 REQUEST_BURST = 60
-HELLO_RATE = 5            # hellos a second from one address, so a flood can't fill the table
+HELLO_RATE = 5            # handshakes a second from one address (each costs four X25519 operations)
 CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'  # no 0/O, 1/I/L
 CODE_LENGTH = 6
 # Guessing codes: this many wrong ones from one address cost nothing, each one after that makes the
@@ -82,13 +107,35 @@ class Bucket:
         return True
 
 
+def xuid_of(static):
+    """A game's XUID is made from its public key, by the service and by the game alike, so nobody
+    can claim another installation's: the handshake proves the key."""
+    return 0x0009000000000000 | int.from_bytes(hashlib.blake2b(b'bb-online xuid' + static, digest_size=6).digest(), 'big')
+
+
+class Pending:
+    """A handshake this service answered. It becomes a client with the first packet that its key opens."""
+
+    def __init__(self, where, vaddr, static, match_key, name, game, revision, key_in, key_out, now):
+        self.where, self.vaddr, self.static, self.match_key = where, vaddr, static, match_key
+        self.name, self.game, self.revision = name, game, revision
+        self.key_in, self.key_out, self.at = key_in, key_out, now
+
+
 class Client:
-    def __init__(self, where, vaddr, xuid, name, game, now):
+    def __init__(self, index, p, where, now):
+        self.index = index        # what its packets name it by; the address they come from may change
         self.where = where        # the real (address, port): never sent to anyone
-        self.vaddr = vaddr        # what other games see
-        self.xuid = xuid
-        self.name = name
-        self.game = game          # 16 bytes: which executable (two that differ can't play each other)
+        self.vaddr = p.vaddr      # what other games see
+        self.static = p.static    # its public key, proven by the handshake
+        self.match_key = p.match_key  # its public key for the players' own encryption, for this connection
+        self.xuid = xuid_of(p.static)
+        self.name = p.name
+        self.game = p.game        # 16 bytes: which executable (two that differ can't play each other)
+        self.revision = p.revision  # of its online code (runtime/online/online.h, kRevision)
+        self.key_in, self.key_out = p.key_in, p.key_out
+        self.sent = 0             # the number of the next packet to it
+        self.window = noise.ReplayWindow()
         self.seen = now
         self.session = None       # the one session it is a member of
         self.last_seq = None      # a repeated request gets the same reply, not a second execution
@@ -130,10 +177,17 @@ class Session:
 
 
 class Service:
-    def __init__(self, sock, verbose=False, clock=time.monotonic):
+    def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0):
         self.sock, self.verbose, self.clock = sock, verbose, clock
+        self.key = key       # this service's secret key; games are given the public one beforehand
+        self.min_revision = min_revision  # a game whose online code is older is told to update (a hole known in it)
+        self.cookie_keys = [secrets.token_bytes(32), secrets.token_bytes(32)]  # current, previous
+        self.cookie_at = clock()
+        self.by_index = {}   # packet index -> Client
         self.by_where = {}   # (address, port) -> Client
+        self.by_static = {}  # public key -> Client
         self.by_vaddr = {}   # virtual address -> Client
+        self.pending = {}    # packet index -> Pending
         self.sessions = {}   # 8-byte id -> Session
         self.codes = {}      # friend code -> Session
         self.hellos = {}     # address -> Bucket
@@ -151,20 +205,31 @@ class Service:
     def new_vaddr(self):
         while True:
             v = 0x0A000000 | (secrets.randbelow(0xFFFFFE) + 1)  # 10.x.y.z, never .0.0.0
-            if v not in self.by_vaddr:
+            if v not in self.by_vaddr and all(p.vaddr != v for p in self.pending.values()):
                 return v
+
+    def new_index(self):
+        while True:
+            i = secrets.randbits(32)
+            if i and i not in self.by_index and i not in self.pending:
+                return i
 
     def drop_client(self, c, why):
         self.log(f'{c.name} ({vaddr_text(c.vaddr)}) is gone: {why}')
         if c.session:
             self.leave(c, c.session)
-        self.by_where.pop(c.where, None)
+        self.by_index.pop(c.index, None)
+        if self.by_where.get(c.where) is c:
+            del self.by_where[c.where]
+        self.by_static.pop(c.static, None)
         self.by_vaddr.pop(c.vaddr, None)
 
     def expire(self):
         now = self.clock()
-        for c in [c for c in self.by_where.values() if now - c.seen > CLIENT_TIMEOUT]:
+        for c in [c for c in self.by_index.values() if now - c.seen > CLIENT_TIMEOUT]:
             self.drop_client(c, f'nothing from it for {CLIENT_TIMEOUT:.0f} s')
+        for i in [i for i, p in self.pending.items() if now - p.at > PENDING_TIMEOUT]:
+            del self.pending[i]
         for a in [a for a, b in self.hellos.items() if now - b.at > 60]:
             del self.hellos[a]
         for a in [a for a, g in self.guessers.items() if now - g[2] > CODE_FORGET]:
@@ -204,88 +269,166 @@ class Service:
             return
         now = self.clock()
         kind = packet[0]
-        c = self.by_where.get(where)
-        if kind == HELLO:
-            self.hello(packet, where, c, now)
+        if kind == PACKET:
+            self.packet(packet, where, now)
+        elif kind == HELLO:
+            self.hello(packet, where, now)
+        elif kind == INIT:
+            self.init(packet, where, now)
+
+    def packet(self, packet, where, now):
+        # u8 type, u32 index, u64 counter, then the sealed kind and body; the header is authenticated with them
+        if len(packet) < HEADER_IN + 1 + noise.TAG_SIZE:
+            return
+        index, counter = struct.unpack_from('>IQ', packet, 1)
+        c = self.by_index.get(index)
+        p = None if c else self.pending.get(index)
+        if c is None and p is None:
+            return  # not a client: no answer, so the service can't be used to reflect traffic
+        if c and not c.window.fresh(counter):
+            return  # a packet sent again by someone who recorded it, or one too old to tell
+        try:
+            plain = noise.open_(c.key_in if c else p.key_in, counter, packet[:HEADER_IN], packet[HEADER_IN:])
+        except noise.Refused:
             return
         if c is None:
-            return  # not a client: no answer, so the service can't be used to reflect traffic
+            c = self.confirm(index, p, where, now)
+        c.window.take(counter)
+        if c.where != where:
+            # The same game from another address or port (its router gave it a new one). Only a
+            # packet its key opened gets here, so nobody can move a game's traffic to themselves.
+            if self.by_where.get(c.where) is c:
+                del self.by_where[c.where]
+            c.where = where
+            self.by_where[where] = c
         c.seen = now
+        kind, body = plain[0], plain[1:]
         if kind == DATA:
-            self.relay(c, packet, now)
+            self.relay(c, body, now)
         elif kind == REQUEST:
-            self.request(c, packet, now)
+            self.request(c, body, now)
         elif kind == PING:
-            self.send(c, bytes([PONG]))
+            self.send(c, PONG)
         elif kind == BYE:
             self.drop_client(c, 'it said goodbye')
 
-    def send(self, c, packet):
+    def confirm(self, index, p, where, now):
+        """The first packet a handshake's key opened: the game has the keys, so it is the holder of
+        its static key, and it is where the answer went."""
+        del self.pending[index]
+        known = self.by_static.get(p.static)
+        if known:
+            # The same installation again (it was started again, or lost us for a while): it
+            # knows nothing of the session the old connection was in, so that one ends here
+            self.drop_client(known, 'it connected again')
+        for i in [i for i, q in self.pending.items() if q.static == p.static]:
+            del self.pending[i]
+        c = Client(index, p, where, now)
+        self.by_index[index] = c
+        self.by_where[where] = c
+        self.by_static[c.static] = c
+        self.by_vaddr[c.vaddr] = c
+        self.log(f'{c.name} connected as {vaddr_text(c.vaddr)} (game {c.game.hex()[:12]}, revision {c.revision}, '
+                 f'{len(self.by_index)} online)')
+        return c
+
+    def send(self, c, kind, body=b''):
+        header = struct.pack('>BQ', PACKET_OUT, c.sent)
+        sealed = noise.seal(c.key_out, c.sent, header, bytes([kind]) + body)
+        c.sent += 1
         try:
-            self.sock.sendto(packet, c.where)
+            self.sock.sendto(header + sealed, c.where)
         except OSError as e:
             self.debug(f'send to {c.name} failed: {e}')
 
-    def hello(self, packet, where, c, now):
-        # u8 type, u16 protocol, 16 bytes game, u64 xuid, u8 name length, name
-        b = self.hellos.setdefault(where[0], Bucket(HELLO_RATE, HELLO_RATE * 2, now))
-        if not b.take(now):
-            return
-        if len(packet) < 28:
+    def cookie(self, where, key):
+        return hashlib.blake2b(f'{where[0]}|{where[1]}'.encode(), key=key, digest_size=COOKIE_SIZE).digest()
+
+    def hello(self, packet, where, now):
+        # u8 type, u16 protocol, zeros up to HELLO_SIZE. Answered with a cookie: a keyed hash of
+        # the sender's address that only this service can make, and that the handshake must
+        # bring back. So a handshake (which costs this service four X25519 operations and a table
+        # entry) is only ever started for an address that can be reached, and nothing is kept here
+        # for a hello: a flood of them from made-up addresses costs one hash each.
+        if len(packet) < HELLO_SIZE:
             return
         protocol, = struct.unpack_from('>H', packet, 1)
         if protocol != PROTOCOL:
             self.sock.sendto(struct.pack('>BBH', REFUSED, R_PROTOCOL, PROTOCOL), where)
             return
-        game = packet[3:19]
-        xuid, n = struct.unpack_from('>QB', packet, 19)
-        name = packet[28:28 + n]
-        if n == 0 or n > MAX_NAME or len(name) != n or not all(0x20 <= ch < 0x7F for ch in name):
-            self.sock.sendto(struct.pack('>BBH', REFUSED, R_NAME, PROTOCOL), where)
-            return
-        if c is None:
-            if len(self.by_where) >= MAX_CLIENTS:
-                self.sock.sendto(struct.pack('>BBH', REFUSED, R_FULL, PROTOCOL), where)
-                return
-            c = Client(where, self.new_vaddr(), xuid, name.decode(), game, now)
-            self.by_where[where] = c
-            self.by_vaddr[c.vaddr] = c
-            self.log(f'{c.name} connected as {vaddr_text(c.vaddr)} (game {game.hex()[:12]}, {len(self.by_where)} online)')
-        c.seen = now
-        self.send(c, struct.pack('>BHI', WELCOME, PROTOCOL, c.vaddr))
+        if now - self.cookie_at >= COOKIE_EVERY:
+            self.cookie_keys = [secrets.token_bytes(32), self.cookie_keys[0]]
+            self.cookie_at = now
+        self.sock.sendto(bytes([COOKIE]) + self.cookie(where, self.cookie_keys[0]), where)
 
-    def relay(self, c, packet, now):
-        # u8 type, u32 destination (virtual), payload
-        if len(packet) < 5 or len(packet) - 5 > MAX_PAYLOAD or not c.data.take(now):
+    def init(self, packet, where, now):
+        # u8 type, u16 protocol, the cookie, then the handshake's first message. Its payload:
+        # u16 revision, 16 bytes game, 32 bytes match key, u8 name length, name
+        at = 3 + COOKIE_SIZE
+        if len(packet) < at + 96 + 51 or struct.unpack_from('>H', packet, 1)[0] != PROTOCOL:
+            return
+        cookie = bytes(packet[3:at])
+        if not any(secrets.compare_digest(cookie, self.cookie(where, k)) for k in self.cookie_keys):
+            return
+        b = self.hellos.setdefault(where[0], Bucket(HELLO_RATE, HELLO_RATE * 2, now))
+        if not b.take(now) or len(self.pending) >= MAX_PENDING:
+            return
+        responder = noise.Responder(self.key, PROLOGUE)
+        try:
+            payload = responder.read(packet[at:])
+        except noise.Refused:
+            return
+        revision, game, match_key, n = struct.unpack_from('>H', payload)[0], payload[2:18], payload[18:50], payload[50]
+        name = payload[51:]
+        static = responder.remote_static
+        refusal = None
+        if len(name) != n or n == 0 or n > MAX_NAME or not all(0x20 <= ch < 0x7F for ch in name):
+            refusal = bytes([A_NAME])
+        elif revision < self.min_revision:
+            refusal = struct.pack('>BH', A_UPDATE, self.min_revision)
+        elif static not in self.by_static and len(self.by_index) >= MAX_CLIENTS:
+            refusal = bytes([A_FULL])
+        if refusal:
+            # Encrypted like a welcome: only the holder of this service's key can refuse a game
+            self.sock.sendto(bytes([ANSWER]) + responder.write(refusal)[0], where)
+            return
+        index, vaddr = self.new_index(), self.new_vaddr()
+        answer, key_in, key_out = responder.write(struct.pack('>BIIQ', A_WELCOME, index, vaddr, xuid_of(static)))
+        self.pending[index] = Pending(where, vaddr, static, match_key, name.decode(), game, revision, key_in, key_out, now)
+        self.sock.sendto(bytes([ANSWER]) + answer, where)
+
+    def relay(self, c, body, now):
+        # u32 destination (virtual), payload
+        if len(body) < 4 or len(body) - 4 > MAX_PAYLOAD or not c.data.take(now):
             self.stats['dropped'] += 1
             return
-        dst, = struct.unpack_from('>I', packet, 1)
+        dst, = struct.unpack_from('>I', body)
         s = c.session
         to = s.members.get(dst) if s else None
         if to is None or to is c:
             self.stats['dropped'] += 1  # not in a session, or not to a member of it
             return
         self.stats['relayed'] += 1
-        self.stats['bytes'] += len(packet) - 5
-        self.stats['largest'] = max(self.stats['largest'], len(packet) - 5)
-        self.send(to, struct.pack('>BI', DATA_IN, c.vaddr) + packet[5:])
+        self.stats['bytes'] += len(body) - 4
+        self.stats['largest'] = max(self.stats['largest'], len(body) - 4)
+        self.send(to, DATA_IN, struct.pack('>I', c.vaddr) + body[4:])
 
     def request(self, c, packet, now):
-        # u8 type, u32 sequence number, u8 operation, body
-        if len(packet) < 6 or not c.requests.take(now):
+        # u32 sequence number, u8 operation, body
+        if len(packet) < 5 or not c.requests.take(now):
             return
-        seq, op = struct.unpack_from('>IB', packet, 1)
+        seq, op = struct.unpack_from('>IB', packet)
         if seq == c.last_seq:
-            self.send(c, c.last_reply)  # our reply was lost: the same one again
+            self.send(c, REPLY, c.last_reply)  # our reply was lost: the same one again, under a new number
             return
         try:
-            status, body = self.execute(c, op, packet[6:], now)
+            status, body = self.execute(c, op, packet[5:], now)
         except (struct.error, IndexError):
             status, body = E_BAD_REQUEST, b''
         self.debug(f'{c.name}: {OP_NAMES.get(op, op)} -> {status} ({len(body)} bytes)')
         c.last_seq = seq
-        c.last_reply = struct.pack('>BIB', REPLY, seq, status) + body
-        self.send(c, c.last_reply)
+        c.last_reply = struct.pack('>IB', seq, status) + body
+        self.send(c, REPLY, c.last_reply)
 
     def result(self, s):
         """A search result: id, key, the host's virtual address and XUID, the four slot counts, flags,
@@ -353,8 +496,13 @@ class Service:
                      if s.mode == mode and s.kind == kind and s.host.game == c.game and not s.started
                      and s.open_slots()[0] > 0 and c.vaddr not in s.members]
             found.sort(key=lambda s: s.created)
-            found = found[:min(limit, MAX_RESULTS)]
-            return OK, bytes([len(found)]) + b''.join(self.result(s) for s in found)
+            results = []
+            for s in found[:min(limit, MAX_RESULTS)]:
+                r = self.result(s)
+                if 1 + sum(map(len, results)) + len(r) > MAX_REPLY:
+                    break  # the oldest sessions that fit: a game joins one of them, and the rest are found next time
+                results.append(r)
+            return OK, bytes([len(results)]) + b''.join(results)
 
         if op == OP_SEARCH_ID:
             s = self.sessions.get(bytes(body[:8]))
@@ -428,6 +576,17 @@ class Service:
                 return E_NO_SESSION, b''
             return OK, self.result(s)
 
+        if op == OP_PEER_KEY:
+            # u32 a member of the asker's session -> the public key that member's game made for
+            # this connection. The two games make their own keys from it (runtime/online/noise.h),
+            # and what is relayed between them after that is sealed with keys this service doesn't have.
+            other, = struct.unpack_from('>I', body)
+            s = c.session
+            to = s.members.get(other) if s else None
+            if to is None or to is c:
+                return E_NOT_MEMBER, b''
+            return OK, to.match_key
+
         return E_BAD_REQUEST, b''
 
 
@@ -435,19 +594,45 @@ def vaddr_text(v):
     return '.'.join(str((v >> s) & 0xFF) for s in (24, 16, 8, 0))
 
 
-def main():
+def load_key(path):
+    """This service's secret key, 32 bytes as hexadecimal, made on the first run. Whoever has the
+    file can pass for the service, so it is readable by its owner only."""
+    try:
+        with open(path) as f:
+            return noise.secret_key(bytes.fromhex(f.read().strip()))
+    except FileNotFoundError:
+        key = noise.secret_key()
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(noise.secret_bytes(key).hex() + '\n')
+        return key
+
+
+def main(service_class=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--bind', default='127.0.0.1', help='address to listen on (default: this computer only)')
     ap.add_argument('--port', type=int, default=31000)
+    ap.add_argument('--key-file', default='session_service.key',
+                    help="this service's secret key; made on the first run (default: session_service.key in the current folder)")
+    ap.add_argument('--min-revision', type=int, default=0,
+                    help="games whose online code is older than this revision (kRevision in runtime/online/online.h) are told to update")
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
+    if not 0 <= args.min_revision <= 0xFFFF:
+        ap.error('--min-revision is 0 to 65535')
+    try:
+        key = load_key(args.key_file)
+    except (OSError, ValueError) as e:
+        ap.error(f'{args.key_file} is not a key file this service can use: {e}')
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.bind, args.port))
     sock.settimeout(1.0)
-    service = Service(sock, args.verbose)
-    service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL}, no encryption: local use only)')
+    service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision)
+    service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
+    service.log(f'public key: {noise.public_bytes(key).hex()}')
     last_expiry = time.monotonic()
+    errors, last_error = 0, 0.0
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # stopped by a script: the same goodbye
     try:
         while True:
@@ -458,10 +643,20 @@ def main():
                 pass
             except ConnectionError:
                 pass  # Windows reports an earlier send's ICMP error on the next receive
+            except Exception:  # pylint: disable=broad-except
+                # A packet this code did not foresee must cost that packet, not everyone's match.
+                # Said once a second at most, so that sending it again doesn't fill the log.
+                errors += 1
+                if time.monotonic() - last_error >= 1.0:
+                    last_error = time.monotonic()
+                    service.log(f'a packet made the service fail ({errors} so far); it goes on:\n{traceback.format_exc()}')
             now = time.monotonic()
             if now - last_expiry >= 1.0:
-                service.expire()
                 last_expiry = now
+                try:
+                    service.expire()
+                except Exception:  # pylint: disable=broad-except
+                    service.log(f'expiring failed; the service goes on:\n{traceback.format_exc()}')
     except KeyboardInterrupt:
         st = service.stats
         service.log(f'stopped ({st["relayed"]} packets relayed, {st["bytes"]} bytes, the largest {st["largest"]}; {st["dropped"]} dropped)')

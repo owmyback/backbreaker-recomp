@@ -22,7 +22,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build shellcheck zlib1g-dev
+          sudo apt-get install -y clang cmake ninja-build shellcheck zlib1g-dev python3-venv
 
       - name: Lint the shell scripts
         # Before the slow steps: a script mistake should not cost a XenonRecomp build.
@@ -324,9 +324,32 @@ jobs:
           grep -qE '^  t=2 +29 fps .*speed 92%, longest 117 ms  first use:' speed.txt
           if grep -qF 'speed mean' fps_report.txt; then exit 1; fi
 
+      # The online protocol's cryptography on the game's side (#223): the vendored Monocypher against
+      # the RFCs' examples and Project Wycheproof's tests, the handshake against the published
+      # vector of two other Noise implementations, and the replay window (tests/noise_test.cpp).
+      # No game files. The binary stays for the Python tests below, which run the service's
+      # handshake against it.
+      - name: Build the online cryptography test
+        run: |
+          clang -c -O2 -Wall -Wextra runtime/online/monocypher/monocypher.c -o build/monocypher.o
+          clang++ -std=c++20 -Wall -Wextra -O2 -I runtime tests/noise_test.cpp runtime/online/noise.cpp \
+              runtime/online/crypto.cpp build/monocypher.o -o build/noise_test
+
+      - name: Test the online cryptography
+        run: ./build/noise_test
+
       # The tools' unit tests, tests/test_*.py: capture_diff.py's comparison rules against the small
-      # capture pairs in tests/data (#79), shader_effects.py against a hand-built pack (#80), and
-      # pkd.py's archive and mod commands against made-up archives (#169).
+      # capture pairs in tests/data (#79), shader_effects.py against a hand-built pack (#80),
+      # pkd.py's archive and mod commands against made-up archives (#169), and the session
+      # service (#223): its rules with made-up clients, and its side of the handshake against the
+      # published vectors, a third Noise implementation and the game's side built above.
       # No game files or built runtime needed; shader_effects.py's shipped-pack checks skip here.
+      # The service's tests skip without the cryptography package, so it is installed and their
+      # running is checked: a skipped security test must not look like a passed one.
       - name: Test the tools scripts
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          python3 -m venv build/venv
+          build/venv/bin/pip install --quiet cryptography noiseprotocol
+          build/venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+          build/venv/bin/python -m unittest -v tests.test_session_service tests.test_online_noise 2>&1 | tee online_tests.txt
+          if grep -q 'skipped' online_tests.txt; then echo "an online test was skipped"; exit 1; fi

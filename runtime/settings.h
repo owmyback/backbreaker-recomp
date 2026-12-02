@@ -66,6 +66,10 @@ namespace settings
         bool online = false;
         std::string onlineName;
         std::string onlineServer;
+        // The session service's public key, 64 hexadecimal characters, as the service prints it
+        // when it starts: the game believes nobody at online_server's address who doesn't hold
+        // its secret half. No online play without it. --online-key overrides it for one run.
+        std::string onlineServerKey;
     };
 
     constexpr size_t kMaxOnlineName = 15, kMaxOnlineServer = 100;
@@ -73,6 +77,7 @@ namespace settings
     // reaches other players nor anything but a host name and a port reaches the name lookup
     bool validOnlineName(const std::string& text);
     bool validOnlineServer(const std::string& text);
+    bool validOnlineServerKey(const std::string& text);
 
     // No file or no key: the defaults above. A value out of range gets a warning and the nearest
     // valid one (for fps, the default). Keys may have spaces around them (the file is edited by hand).

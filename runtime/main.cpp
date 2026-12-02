@@ -396,7 +396,7 @@ int main(int argc, char** argv)
     std::string overlayPreview;
     bool overlayPreviewDetail = false, overlayPreviewKeyboard = false;
     std::string audioDump;
-    std::string onlineServer, onlineName, onlineJoin; // --online, --online-name, --online-join (roadmap phase 12)
+    std::string onlineServer, onlineName, onlineJoin, onlineKey; // --online, --online-name, --online-join, --online-key (roadmap phase 12)
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -417,6 +417,8 @@ int main(int argc, char** argv)
             onlineServer = argv[++i]; // the session service, host or host:port: turns online play on
         else if (a == "--online-name" && i + 1 < argc)
             onlineName = argv[++i]; // the name other players see
+        else if (a == "--online-key" && i + 1 < argc)
+            onlineKey = argv[++i]; // the session service's public key, as it prints it
         else if (a == "--online-join" && i + 1 < argc)
             onlineJoin = argv[++i]; // a friend code: join that session once the game is up
         else if (a == "--game-log")
@@ -662,7 +664,7 @@ int main(int argc, char** argv)
     // its first questions about the profile and the link get the answer that holds.
     if (!online::built() && (!onlineServer.empty() || !onlineJoin.empty() || file.online))
     {
-        warn("[online] this build has no online play: it is not encrypted yet, so no release includes it (%s asks for it; "
+        warn("[online] this build has no online play: it is not finished, so no release includes it (%s asks for it; "
              "to test on your own network, build with -DBB_ONLINE=ON)", !onlineServer.empty() || !onlineJoin.empty() ? "a flag" : settingsName);
         onlineServer.clear();
     }
@@ -678,13 +680,15 @@ int main(int argc, char** argv)
     }
     if (onlineName.empty())
         onlineName = file.onlineName;
+    if (onlineKey.empty())
+        onlineKey = file.onlineServerKey;
     if (!onlineServer.empty())
     {
         if (!BB_EXE(false, true))
             warn("[online] online play is for the game with Title Update 2 (docs/title-update.md); this is the disc's version: staying offline");
         else if (!mem::guardedAfter())
             warn("[online] no online play: the address space after the game's memory could not be kept inaccessible on this system (see the [mem] line above)");
-        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity" }))
+        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey }))
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
             if (!onlineJoin.empty()) kernel::joinByCode(onlineJoin);

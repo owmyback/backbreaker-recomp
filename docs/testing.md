@@ -203,10 +203,29 @@ The tools' own tests (`tests/test_*.py`; `tests/test_pkd.py` for `tools/pkd.py`)
 
     python3 -m unittest discover -s tests -p 'test_*.py'
 
+The online protocol's cryptography on the game's side (`runtime/online/crypto.cpp`, `noise.cpp`,
+#223): the vendored Monocypher against the RFCs' examples and all of Project Wycheproof's tests
+for X25519 and ChaCha20-Poly1305, the handshake against the published vector of two other Noise
+implementations, forged and damaged answers, and the replay window against a model of it. The
+vectors are in `tests/data/online/` (its README says where each is from):
+
+    clang -c -O2 runtime/online/monocypher/monocypher.c -o build/monocypher.o
+    clang++ -std=c++20 -Wall -Wextra -O2 -I runtime tests/noise_test.cpp runtime/online/noise.cpp \
+        runtime/online/crypto.cpp build/monocypher.o -o build/noise_test && build/noise_test
+
+The session service's tests need Python's `cryptography` package, as the service does (`pip
+install cryptography`, in a virtual environment where the system's Python is managed by its
+packages); without it they are skipped, and CI checks that none of them was. With the
+`noiseprotocol` package too, `tests/test_online_noise.py` runs the service's handshake against a
+third implementation, and with `build/noise_test` built, against the game's side: fifty
+handshakes with random keys, a forged answer before the real one each time.
+
 Among them, `tests/test_session_service.py` runs the online session service
 (`tools/session_service.py`, docs/online-protocol.md) with made-up clients, a recorded socket and a
-clock the test moves: who gets an answer, what a search finds, who may change a session, friend
-codes and the wait that wrong ones earn an address, and the relay's rules (a packet passes only between two members of one session; nothing the
+clock the test moves: the way in (the cookie, the handshake, the first packet), what nobody gets
+without a game's keys, recorded packets, a game that changes address, who gets an answer, what a
+search finds, who may change a session, friend codes and the wait that wrong ones earn an
+address, who is given a player's key, and the relay's rules (a packet passes only between two members of one session; nothing the
 service sends holds a player's real address).
 
 With game files and the Title Update 2 build configured with `-DBB_ONLINE=ON` (online play is
@@ -214,7 +233,12 @@ left out of a build without it: docs/runtime.md), `scripts/online_test.sh` start
 headless copies of the game, each with its own user folder and a copy of `game/saves`, and takes
 them through Quick Match to a kickoff (about four minutes); with `--code` the first copy creates
 a private match and the second joins by its friend code (about five), and with `--code-public`
-the second joins a match the first hosted by Quick Match the same way. It prints one line per check
+the second joins a match the first hosted by Quick Match the same way. With `--tamper` the
+service is `tests/tampering_service.py`, whose relay sends every match packet twice, changes one
+in seven and adds packets of its own: the run passes when both games' logs count those as
+dropped before the game saw them and the match reached its kickoff all the same.
+`ONLINE_TEST_PYTHON` names a Python that has the `cryptography` package when the system's doesn't.
+It prints one line per check
 (hosted, found, joined, started, match traffic heard on both sides, both ran to the end) and leaves
 the logs, the game's own network trace (`--game-log`) and two screenshots of each copy in the folder it
 names.

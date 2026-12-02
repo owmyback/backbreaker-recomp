@@ -1,6 +1,17 @@
 // The connection to the session service (online.h): one connected UDP socket and one thread that
 // reads it. No guest state is touched here; the kernel's side is kernel/xsession.cpp and xnet.cpp.
+//
+// Nothing the socket delivers is acted on before it is authenticated, with three exceptions that
+// can do no more than a lost packet can: a cookie (16 bytes this side sends back unread), a
+// "another protocol version" refusal (believed only while not connected: the game then stays
+// offline), and a handshake answer, which the handshake itself checks.
+//
+// Match traffic is authenticated twice: the packet by the service's key, and the datagram in it
+// by the key this game shares with the player it comes from (the players' own keys, noise.h).
+// The game is handed a datagram only when both hold.
 #include "online.h"
+#include "crypto.h"
+#include "noise.h"
 #include "../log.h"
 
 #ifdef _WIN32
@@ -24,9 +35,11 @@ constexpr socket_t kNoSocket = -1;
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <mutex>
-#include <random>
 #include <set>
 #include <thread>
 
@@ -37,17 +50,35 @@ namespace
     using Clock = std::chrono::steady_clock;
     using std::chrono::milliseconds;
 
-    // Packet types: client -> service, service -> client
-    enum : uint8_t { kHello = 1, kRequest = 2, kData = 3, kPing = 4, kBye = 5 };
-    enum : uint8_t { kWelcome = 0x81, kReply = 0x82, kDataIn = 0x83, kPong = 0x84, kRefused = 0x85 };
+    // Outside the encryption: game -> service, service -> game
+    enum : uint8_t { kHello = 1, kInit = 2, kPacket = 3 };
+    enum : uint8_t { kCookie = 0x81, kAnswer = 0x82, kPacketOut = 0x83, kRefused = 0x85 };
+    // Inside a packet: from the game, to the game
+    enum : uint8_t { kRequest = 2, kData = 3, kPing = 4, kBye = 5 };
+    enum : uint8_t { kReply = 1, kDataIn = 2, kPong = 3 };
+    // The first byte of a handshake's answer; kRefusedProtocol is the unencrypted refusal's reason
+    enum : uint8_t { kWelcome = 0, kRefusedProtocol = 1, kRefusedFull = 2, kRefusedName = 3, kRefusedUpdate = 4, kRefusedIdentity = 0xFE };
+
+    constexpr size_t kHelloSize = 32, kCookieSize = 16;
+    constexpr size_t kHeaderOut = 13; // type, u32 index, u64 counter: what the game sends
+    constexpr size_t kHeaderIn = 9;   // type, u64 counter: what it receives
+    constexpr size_t kMaxPlain = 1 + 4 + kMaxPayload; // a packet's kind and body: match traffic is the largest
+    constexpr char kPrologue[] = "backbreaker-recomp online"; // then the protocol version: both sides hash it into the handshake
+    constexpr char kXuidLabel[] = "bb-online xuid";
 
     constexpr auto kHelloEvery = milliseconds(250);
     constexpr auto kHelloFor = milliseconds(3000);     // start() gives up after this
+    constexpr auto kHandshakeFor = milliseconds(2000); // no answer to a handshake: ask for a new cookie and begin again
     constexpr auto kPingEvery = milliseconds(2000);
     constexpr auto kSilence = milliseconds(10000);     // nothing from the service for this long: not connected
     constexpr auto kResendEvery = milliseconds(400);
     constexpr int kTries = 8;                          // then the request has no answer
     constexpr size_t kQueueLimit = 256;                // datagrams waiting for the game; older ones go first
+    constexpr size_t kPairWait = 16;                   // datagrams each way that wait while a player's key is asked for
+    constexpr size_t kPairsAsking = 8;                 // players whose key is being asked for at once
+    constexpr size_t kPairLimit = 4096;                // players met on one connection (a match has one other)
+    constexpr auto kPairAskEvery = milliseconds(1000); // a key is asked for no more often
+    constexpr int kPairBad = 16;                       // datagrams in a row that don't open: ask whether the key changed
 
     // Which executable this game is: two that differ can't read each other's packets, so the
     // service never shows one the other's sessions. For now a name; the compatibility check
@@ -61,7 +92,7 @@ namespace
     struct Pending
     {
         uint32_t seq;
-        std::vector<uint8_t> packet;
+        std::vector<uint8_t> packet; // the request as it goes into a packet: sequence number, operation, body
         Reply done;
         int tries = 0;
         Clock::time_point sentAt{};
@@ -79,8 +110,50 @@ namespace
     std::atomic<bool> g_saidGoodbye{false};
     std::atomic<uint32_t> g_address{0};
     uint64_t g_xuid = 0;
-    std::string g_name;
-    std::vector<uint8_t> g_hello;
+    std::string g_name, g_server;
+    uint8_t g_staticSecret[32], g_serviceKey[32];
+    // For the players' own encryption. New with every handshake (the network thread makes it and
+    // is the only one to use the secret): the keys two players share are then never the same on
+    // two connections, so no number is ever used twice with a key.
+    uint8_t g_matchSecret[32], g_matchPublic[32];
+
+    // The network thread's alone: the way in, and what opens the service's packets
+    enum class Link { Hello, Init, Up };
+    Link g_link = Link::Hello;
+    std::unique_ptr<noise::Initiator> g_handshake;
+    std::vector<uint8_t> g_init; // the handshake's first message as sent, to send again
+    Clock::time_point g_initSince{}, g_lastHeard{};
+    bool g_wasUp = false; // the first connection is start()'s to announce, the later ones this thread's
+    uint8_t g_receiveKey[32];
+    noise::ReplayWindow g_window;
+    bool g_toldRefusal = false;
+
+    std::mutex g_sendLock; // what seals this game's packets: any thread sends
+    uint8_t g_sendKey[32];
+    uint32_t g_index = 0;
+    uint64_t g_sent = 0;
+    bool g_canSend = false;
+
+    // The players' own keys: one entry for each player this game has exchanged match traffic
+    // with on this connection. An entry that has keys stays until the connection ends, so its
+    // window keeps refusing datagrams it has taken.
+    struct Pair
+    {
+        bool ready = false;  // keys hold
+        bool asking = false; // the service is being asked for the player's key
+        uint8_t theirs[32]{};
+        noise::PairKeys keys{};
+        noise::ReplayWindow window;
+        std::deque<std::vector<uint8_t>> out, in; // waiting for the key: the game's datagrams, the player's sealed ones
+        Clock::time_point askedAt{};
+        int bad = 0;
+        bool toldBad = false;
+    };
+    std::mutex g_pairLock; // taken before g_sendLock and g_lock, never after them
+    std::map<uint32_t, Pair> g_pairs;
+    uint64_t g_pairSent = 0;       // one count for all players and connections: no number twice with any key
+    uint64_t g_pairRefused = 0, g_pairToldAt = 1; // datagrams that did not open, and when the log next says so
+    uint32_t g_pairGeneration = 0; // which connection the entries belong to
 
     std::mutex g_lock; // everything below
     std::condition_variable g_changed;
@@ -89,6 +162,7 @@ namespace
     std::set<uint32_t> g_peers;
     uint32_t g_nextSeq = 1;
     uint8_t g_refused = 0;
+    uint16_t g_minRevision = 0;
     uint64_t g_dropped = 0;
     std::function<void(bool)> g_onChange;
 
@@ -110,6 +184,29 @@ namespace
         (void)::send(g_socket, (const char*)p, int(n), 0);
     }
 
+    // One encrypted packet: the header (type, index, number) is authenticated with what it carries.
+    // The caller holds g_sendLock.
+    bool sealAndSend(uint8_t kind, const uint8_t* body, size_t size)
+    {
+        if (!g_canSend || size > kMaxPlain - 1) return false;
+        uint8_t plain[kMaxPlain], packet[kHeaderOut + kMaxPlain + crypto::kTagSize];
+        plain[0] = kind;
+        if (size) std::memcpy(plain + 1, body, size);
+        const uint64_t counter = g_sent++;
+        packet[0] = kPacket;
+        for (int i = 0; i < 4; i++) packet[1 + i] = uint8_t(g_index >> (24 - i * 8));
+        for (int i = 0; i < 8; i++) packet[5 + i] = uint8_t(counter >> (56 - i * 8));
+        crypto::seal(packet + kHeaderOut, g_sendKey, counter, packet, kHeaderOut, plain, 1 + size);
+        sendPacket(packet, kHeaderOut + 1 + size + crypto::kTagSize);
+        return true;
+    }
+
+    bool sendSealed(uint8_t kind, const uint8_t* body = nullptr, size_t size = 0)
+    {
+        std::lock_guard guard(g_sendLock);
+        return sealAndSend(kind, body, size);
+    }
+
     // Wait for a packet, at most `ms`. 0 = nothing came.
     int receivePacket(uint8_t* buf, size_t capacity, int ms)
     {
@@ -124,11 +221,12 @@ namespace
         return n > 0 ? int(n) : 0;
     }
 
-    // This installation's identity: 32 random bytes, made once and kept in the player's folder.
-    // The XUID other players see comes from it, so it stays the same from run to run.
-    uint64_t loadIdentity(const std::string& path)
+    // This installation's identity: an X25519 secret key, 32 random bytes as hexadecimal, made once
+    // and kept in the player's folder, readable by the player only. The service learns the public
+    // key in the handshake, which proves this game holds the secret one; the XUID other players
+    // see is a hash of the public key, so nobody can claim another installation's.
+    bool loadIdentity(const std::string& path, uint8_t secret[32])
     {
-        uint8_t id[32] = {};
         bool have = false;
         if (std::ifstream in(path, std::ios::binary); in)
         {
@@ -140,25 +238,47 @@ namespace
                 for (size_t i = 0; i < 32 && have; i++)
                 {
                     unsigned v = 0;
-                    if (std::sscanf(hex.c_str() + i * 2, "%2x", &v) != 1) have = false;
-                    id[i] = uint8_t(v);
+                    if (!isxdigit((unsigned char)hex[i * 2]) || !isxdigit((unsigned char)hex[i * 2 + 1]) ||
+                        std::sscanf(hex.c_str() + i * 2, "%2x", &v) != 1)
+                        have = false;
+                    secret[i] = uint8_t(v);
                 }
             }
         }
         if (!have)
         {
-            std::random_device rd;
-            for (auto& b : id) b = uint8_t(rd());
+            if (!crypto::randomBytes(secret, 32)) return false;
             char hex[65];
-            for (size_t i = 0; i < 32; i++) std::snprintf(hex + i * 2, 3, "%02x", id[i]);
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out << hex << '\n';
-            if (!out)
-                warn("[online] could not write %s: this game gets a new identity at every start", path.c_str());
+            for (size_t i = 0; i < 32; i++) std::snprintf(hex + i * 2, 3, "%02x", secret[i]);
+            {
+                // Made empty and closed to others before the key goes in
+                std::ofstream(path, std::ios::binary | std::ios::trunc);
+                std::error_code ec;
+                std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << hex << '\n';
+                if (!out)
+                    warn("[online] could not write %s: this game gets a new identity at every start", path.c_str());
+            }
+            crypto::wipe(hex, sizeof hex);
         }
-        uint64_t h = 0xCBF29CE484222325ull; // FNV-1a, until the identity is a key pair and this its hash
-        for (uint8_t b : id) h = (h ^ b) * 0x100000001B3ull;
-        return 0x0009000000000000ull | (h & 0x0000FFFFFFFFFFFFull); // an online XUID's form
+        else
+        {
+            std::error_code ec; // a file from before it was a key
+            std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
+        }
+        return true;
+    }
+
+    uint64_t xuidOf(const uint8_t publicKey[32])
+    {
+        uint8_t labelled[sizeof kXuidLabel - 1 + 32], h[6];
+        std::memcpy(labelled, kXuidLabel, sizeof kXuidLabel - 1);
+        std::memcpy(labelled + sizeof kXuidLabel - 1, publicKey, 32);
+        crypto::hashShort(h, sizeof h, labelled, sizeof labelled);
+        uint64_t low = 0;
+        for (uint8_t b : h) low = low << 8 | b;
+        return 0x0009000000000000ull | low; // an online XUID's form
     }
 
     void setConnected(bool on)
@@ -174,50 +294,162 @@ namespace
         if (callback) callback(on);
     }
 
-    void handle(const uint8_t* p, size_t n)
+    // ---- the players' own keys ----
+
+    // The connection ended or a new one began: keys made with the old match key are done with
+    void forgetPairs()
     {
-        switch (p[0])
+        std::lock_guard guard(g_pairLock);
+        for (auto& [peer, pair] : g_pairs) crypto::wipe(&pair.keys, sizeof pair.keys);
+        g_pairs.clear();
+        g_pairGeneration++; // g_pairSent goes on: it costs nothing never to begin a count again
+    }
+
+    // The game's datagram to a player, sealed with the key the two share. The caller holds g_pairLock.
+    bool sendToPair(uint32_t peer, Pair& pair, const uint8_t* data, size_t size)
+    {
+        uint8_t body[4 + kMaxPayload];
+        body[0] = uint8_t(peer >> 24); body[1] = uint8_t(peer >> 16); body[2] = uint8_t(peer >> 8); body[3] = uint8_t(peer);
+        noise::sealDatagram(body + 4, pair.keys.send, g_pairSent++, data, size);
+        return sendSealed(kData, body, 4 + size + noise::kDatagramOverhead);
+    }
+
+    // A player's datagram: handed to the game when it opens. The caller holds g_pairLock.
+    void takeFromPair(uint32_t peer, Pair& pair, const uint8_t* sealed, size_t size)
+    {
+        uint8_t plain[kMaxPayload];
+        if (size > kMaxPayload || !noise::openDatagram(plain, pair.keys.receive, pair.window, sealed, size))
         {
-        case kWelcome: // u16 protocol, u32 address
-            if (n >= 7)
+            // Changed on the way, sent a second time, or sealed with another key
+            if (++g_pairRefused == g_pairToldAt)
             {
-                g_address = get32(p + 3);
-                std::lock_guard guard(g_lock);
-                g_changed.notify_all();
+                g_pairToldAt *= 10;
+                warn("[online] %llu datagram(s) of match traffic did not open with the players' key (changed on the way, sent twice, or "
+                     "not from that player): dropped before the game saw them", (unsigned long long)g_pairRefused);
             }
-            break;
-        case kRefused: // u8 reason, u16 the service's protocol
-            if (n >= 2)
+            if (++pair.bad >= kPairBad && !pair.toldBad)
             {
-                std::lock_guard guard(g_lock);
-                g_refused = p[1];
-                g_changed.notify_all();
+                pair.toldBad = true;
+                warn("[online] nothing from %u.%u.%u.%u opens with the key this game shares with that player: asking the service for the key again",
+                     peer >> 24, (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF);
             }
-            break;
+            return;
+        }
+        pair.bad = 0;
+        std::lock_guard guard(g_lock);
+        if (g_incoming.size() >= kQueueLimit)
+        {
+            g_incoming.pop_front(); // the game isn't reading: keep the newest
+            if (g_dropped++ == 0) warn("[online] the game isn't reading its socket: the oldest waiting datagrams are dropped");
+        }
+        g_incoming.push_back({ peer, std::vector<uint8_t>(plain, plain + size - noise::kDatagramOverhead) });
+        g_peers.insert(peer); // only that player could have sealed it
+    }
+
+    // The service's answer: the public half of the match key the player gave it in its handshake
+    void pairAnswer(uint32_t peer, uint32_t generation, uint8_t status, const uint8_t* body, size_t size)
+    {
+        std::lock_guard guard(g_pairLock);
+        const auto it = g_pairs.find(peer);
+        if (generation != g_pairGeneration || it == g_pairs.end()) return; // an answer for an earlier connection
+        Pair& pair = it->second;
+        pair.asking = false;
+        if (status == kOk && size == 32 && !(pair.ready && crypto::equal(pair.theirs, body, 32)))
+        {
+            noise::PairKeys keys;
+            if (noise::pairKeys(keys, g_matchSecret, body))
+            {
+                // A first key, or another one: another game now has this address
+                pair.keys = keys;
+                std::memcpy(pair.theirs, body, 32);
+                pair.window = noise::ReplayWindow();
+                pair.ready = true;
+                pair.toldBad = false;
+                info("[online] match traffic with %u.%u.%u.%u is sealed between the two games (that player's key is %02x%02x%02x%02x...)",
+                     peer >> 24, (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF, body[0], body[1], body[2], body[3]);
+            }
+            else
+                warn("[online] the session service gave a key for %u.%u.%u.%u that is no key: no match traffic with that player",
+                     peer >> 24, (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF);
+            crypto::wipe(&keys, sizeof keys);
+        }
+        pair.bad = 0;
+        if (pair.ready)
+        {
+            for (const auto& d : pair.out) sendToPair(peer, pair, d.data(), d.size());
+            for (const auto& d : pair.in) takeFromPair(peer, pair, d.data(), d.size());
+        }
+        // Without a key (the player is no member of this game's session, or the service did
+        // not answer) the entry stays as the note of when it was asked: not again within a second
+        pair.out.clear();
+        pair.in.clear();
+    }
+
+    // Finds the player's entry, or makes one; null when there is no room. Says whether the service
+    // has to be asked for the key now. The caller holds g_pairLock and asks after letting go of it.
+    Pair* pairFor(uint32_t peer, Clock::time_point now, bool& ask)
+    {
+        auto it = g_pairs.find(peer);
+        if (it == g_pairs.end())
+        {
+            size_t asking = 0;
+            for (const auto& [other, pair] : g_pairs) asking += pair.asking;
+            if (asking >= kPairsAsking) return nullptr;
+            if (g_pairs.size() >= kPairLimit) // room from the entries that hold no key
+                std::erase_if(g_pairs, [](const auto& entry) { return !entry.second.ready && !entry.second.asking; });
+            if (g_pairs.size() >= kPairLimit) return nullptr;
+            it = g_pairs.emplace(peer, Pair{}).first;
+        }
+        Pair& pair = it->second;
+        if (!pair.asking && (!pair.ready || pair.bad >= kPairBad) && now - pair.askedAt >= kPairAskEvery)
+        {
+            pair.asking = true;
+            pair.askedAt = now;
+            ask = true;
+        }
+        return &pair;
+    }
+
+    void askForPair(uint32_t peer, uint32_t generation)
+    {
+        std::vector<uint8_t> body;
+        put32(body, peer);
+        request(kPeerKey, std::move(body), [peer, generation](uint8_t status, const uint8_t* p, size_t n) { pairAnswer(peer, generation, status, p, n); });
+    }
+
+    // What a packet carried, after its tag and its number were checked
+    void deliver(uint8_t kind, const uint8_t* p, size_t n)
+    {
+        switch (kind)
+        {
         case kReply: // u32 sequence, u8 status, body
-            if (n >= 6)
+            if (n >= 5)
             {
                 Pending done;
                 {
                     std::lock_guard guard(g_lock);
-                    if (g_requests.empty() || g_requests.front().seq != get32(p + 1)) break; // an old one's
+                    if (g_requests.empty() || g_requests.front().seq != get32(p)) break; // an old one's
                     done = std::move(g_requests.front());
                     g_requests.pop_front();
                 }
-                if (done.done) done.done(p[5], p + 6, n - 6);
+                if (done.done) done.done(p[4], p + 5, n - 5);
             }
             break;
-        case kDataIn: // u32 from, payload
-            if (n >= 5 && n - 5 <= kMaxPayload)
+        case kDataIn: // u32 from, then the datagram as that player sealed it
+            if (n >= 4 + noise::kDatagramOverhead && n - 4 <= kMaxPayload)
             {
-                std::lock_guard guard(g_lock);
-                if (g_incoming.size() >= kQueueLimit)
+                const uint32_t peer = get32(p);
+                bool ask = false;
+                uint32_t generation = 0;
                 {
-                    g_incoming.pop_front(); // the game isn't reading: keep the newest
-                    if (g_dropped++ == 0) warn("[online] the game isn't reading its socket: the oldest waiting datagrams are dropped");
+                    std::lock_guard guard(g_pairLock);
+                    generation = g_pairGeneration;
+                    Pair* pair = pairFor(peer, Clock::now(), ask);
+                    if (!pair) break;
+                    if (pair->ready) takeFromPair(peer, *pair, p + 4, n - 4);
+                    else if (pair->asking && pair->in.size() < kPairWait) pair->in.emplace_back(p + 4, p + n);
                 }
-                g_incoming.push_back({ get32(p + 1), std::vector<uint8_t>(p + 5, p + n) });
-                g_peers.insert(get32(p + 1)); // the service only passes on a member's packets
+                if (ask) askForPair(peer, generation);
             }
             break;
         default:
@@ -225,30 +457,180 @@ namespace
         }
     }
 
+    void beginAgain(Link link)
+    {
+        g_link = link;
+        g_handshake.reset();
+        g_init.clear();
+    }
+
+    void refuse(uint8_t reason, uint16_t minRevision = 0)
+    {
+        std::lock_guard guard(g_lock);
+        g_refused = reason;
+        g_minRevision = minRevision;
+        g_changed.notify_all();
+    }
+
+    void handle(const uint8_t* p, size_t n, Clock::time_point now)
+    {
+        switch (p[0])
+        {
+        case kCookie: // 16 bytes to send back: the service now knows this address is reachable
+            if (g_link == Link::Hello && n == 1 + kCookieSize)
+            {
+                // u16 revision, 16 bytes game, 32 bytes match key, u8 name length, name
+                std::vector<uint8_t> payload, prologue(kPrologue, kPrologue + sizeof kPrologue - 1), message;
+                if (!crypto::randomBytes(g_matchSecret, 32))
+                {
+                    refuse(kRefusedIdentity);
+                    break;
+                }
+                crypto::x25519Public(g_matchPublic, g_matchSecret);
+                put16(prologue, kProtocol);
+                put16(payload, kRevision);
+                putBytes(payload, kGame, sizeof kGame);
+                putBytes(payload, g_matchPublic, 32);
+                put8(payload, uint8_t(g_name.size()));
+                putBytes(payload, g_name.data(), g_name.size());
+                g_handshake = std::make_unique<noise::Initiator>(g_staticSecret, g_serviceKey, prologue.data(), prologue.size());
+                if (!g_handshake->write(payload.data(), payload.size(), message))
+                {
+                    beginAgain(Link::Hello);
+                    refuse(kRefusedIdentity); // no random bytes, or a service key that is no key
+                    break;
+                }
+                g_init = { kInit };
+                put16(g_init, kProtocol);
+                putBytes(g_init, p + 1, kCookieSize);
+                putBytes(g_init, message.data(), message.size());
+                g_link = Link::Init;
+                g_initSince = now;
+                sendPacket(g_init.data(), g_init.size());
+            }
+            break;
+        case kAnswer: // the handshake's second message
+            if (g_link == Link::Init && g_handshake)
+            {
+                std::vector<uint8_t> payload;
+                noise::Keys keys;
+                if (!g_handshake->read(p + 1, n - 1, payload, keys)) break; // not from the holder of the service's key
+                if (payload.size() == 17 && payload[0] == kWelcome) // u32 index, u32 address, u64 XUID
+                {
+                    if (get64(payload.data() + 9) != g_xuid)
+                    {
+                        // The service made another XUID from our key than we did: one of the two
+                        // computes BLAKE2b wrongly, and nothing built on that can be trusted
+                        beginAgain(Link::Hello);
+                        refuse(kRefusedIdentity);
+                        break;
+                    }
+                    {
+                        std::lock_guard guard(g_sendLock);
+                        std::memcpy(g_sendKey, keys.send, 32);
+                        g_index = get32(payload.data() + 1);
+                        g_sent = 0;
+                        g_canSend = true;
+                    }
+                    std::memcpy(g_receiveKey, keys.receive, 32);
+                    forgetPairs();
+                    g_window = noise::ReplayWindow();
+                    g_address = get32(payload.data() + 5);
+                    beginAgain(Link::Up);
+                    g_toldRefusal = false;
+                    g_lastHeard = now;
+                    sendSealed(kPing); // the first packet under the new keys: it tells the service the handshake was ours
+                    std::lock_guard guard(g_lock);
+                    g_refused = 0;
+                    g_changed.notify_all();
+                }
+                else if (!payload.empty() && payload[0] != kWelcome)
+                {
+                    beginAgain(Link::Hello);
+                    refuse(payload[0], payload.size() >= 3 ? get16(payload.data() + 1) : 0);
+                }
+                crypto::wipe(&keys, sizeof keys);
+            }
+            break;
+        case kRefused: // u8 reason, u16 the service's protocol. Not authenticated: there is no handshake across versions
+            if (g_link != Link::Up && n >= 2 && p[1] == kRefusedProtocol) refuse(kRefusedProtocol);
+            break;
+        case kPacketOut: // u64 counter, then the sealed kind and body
+            if (g_link == Link::Up && n >= kHeaderIn + 1 + crypto::kTagSize && n <= kHeaderIn + kMaxPlain + crypto::kTagSize)
+            {
+                const uint64_t counter = get64(p + 1);
+                if (!g_window.fresh(counter)) break; // a recorded packet sent again, or one too old to tell
+                uint8_t plain[kMaxPlain];
+                if (!crypto::open(plain, g_receiveKey, counter, p, kHeaderIn, p + kHeaderIn, n - kHeaderIn)) break;
+                g_window.take(counter);
+                g_lastHeard = now;
+                deliver(plain[0], plain + 1, n - kHeaderIn - crypto::kTagSize - 1);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
     void run()
     {
         uint8_t buf[2048];
-        auto lastHeard = Clock::now(), lastPing = Clock::now();
+        uint8_t hello[kHelloSize] = { kHello, uint8_t(kProtocol >> 8), uint8_t(kProtocol) }; // padded: no answer is larger than what asked for it
+        auto lastPing = Clock::now(), lastKnock = Clock::time_point{};
+        g_lastHeard = Clock::now();
         while (!g_stop.load(std::memory_order_relaxed))
         {
             const int n = receivePacket(buf, sizeof buf, 20);
             const auto now = Clock::now();
-            if (n > 0)
-            {
-                lastHeard = now;
-                if (g_address.load()) setConnected(true);
-                handle(buf, size_t(n));
-            }
-            else if (now - lastHeard > kSilence)
-                setConnected(false);
+            if (n > 0) handle(buf, size_t(n), now);
 
-            if (now - lastPing >= kPingEvery)
+            if (g_link == Link::Up)
             {
-                lastPing = now;
-                // While not connected the hello is the ping: the service may have forgotten us
-                // (it restarted), and a hello from an address it knows changes nothing
-                if (g_connected.load()) { const uint8_t ping = kPing; sendPacket(&ping, 1); }
-                else sendPacket(g_hello.data(), g_hello.size());
+                if (now - g_lastHeard > kSilence)
+                {
+                    // Nothing that the service's key sealed for ten seconds: it is gone, or it
+                    // forgot us (it was started again). The keys are done with; begin again.
+                    {
+                        std::lock_guard guard(g_sendLock);
+                        g_canSend = false;
+                        crypto::wipe(g_sendKey, sizeof g_sendKey);
+                    }
+                    beginAgain(Link::Hello);
+                    forgetPairs();
+                    setConnected(false);
+                }
+                else
+                {
+                    if (g_wasUp) setConnected(true);
+                    g_wasUp = true;
+                    if (now - lastPing >= kPingEvery)
+                    {
+                        lastPing = now;
+                        sendSealed(kPing);
+                    }
+                }
+            }
+            if (g_link != Link::Up)
+            {
+                bool refused;
+                {
+                    std::lock_guard guard(g_lock);
+                    refused = g_refused != 0;
+                }
+                // A refusal after the first connection (the service now wants a newer game, or is
+                // full): say it once, and ask again only now and then
+                if (refused && g_wasUp && !g_toldRefusal)
+                {
+                    g_toldRefusal = true;
+                    warn("[online] the session service does not take this game back (reason %u): not connected", unsigned(g_refused));
+                }
+                if (now - lastKnock >= (refused ? kSilence : kHelloEvery))
+                {
+                    lastKnock = now;
+                    if (g_link == Link::Init && now - g_initSince > kHandshakeFor) beginAgain(Link::Hello);
+                    if (g_link == Link::Hello) sendPacket(hello, sizeof hello);
+                    else sendPacket(g_init.data(), g_init.size());
+                }
             }
 
             // The request on the wire: send it, send it again, or give up on it
@@ -271,7 +653,7 @@ namespace
                         {
                             r.tries++;
                             r.sentAt = now;
-                            sendPacket(r.packet.data(), r.packet.size());
+                            sendSealed(kRequest, r.packet.data(), r.packet.size());
                         }
                     }
                 }
@@ -334,44 +716,69 @@ bool start(const Config& config)
     for (char c : config.name)
         if (c >= 0x20 && c < 0x7F && g_name.size() < kMaxName) g_name += c;
     if (g_name.empty()) g_name = "Player";
-    g_xuid = loadIdentity(config.identityFile);
+    g_server = config.server;
 
-    // u8 type, u16 protocol, 16 bytes game, u64 xuid, u8 name length, name
-    g_hello = { kHello };
-    put16(g_hello, kProtocol);
-    putBytes(g_hello, kGame, sizeof kGame);
-    put64(g_hello, g_xuid);
-    put8(g_hello, uint8_t(g_name.size()));
-    putBytes(g_hello, g_name.data(), g_name.size());
+    // The service's public key: without it there is nobody to check the answer against, and a
+    // game that connected anyway would talk to whoever answers at that address
+    bool haveKey = config.serviceKey.size() == 64;
+    for (size_t i = 0; i < 32 && haveKey; i++)
+    {
+        unsigned v = 0;
+        if (!isxdigit((unsigned char)config.serviceKey[i * 2]) || !isxdigit((unsigned char)config.serviceKey[i * 2 + 1]) ||
+            std::sscanf(config.serviceKey.c_str() + i * 2, "%2x", &v) != 1)
+            haveKey = false;
+        g_serviceKey[i] = uint8_t(v);
+    }
+    if (!haveKey)
+    {
+        warn("[online] no online play: the session service's public key is missing or not 64 hexadecimal characters "
+             "(--online-key, or online_server_key in the settings; the service prints it when it starts)");
+        closeSocket();
+        return false;
+    }
+    uint8_t staticPublic[32];
+    if (!loadIdentity(config.identityFile, g_staticSecret))
+    {
+        warn("[online] no online play: the system gave no random bytes for a key");
+        closeSocket();
+        return false;
+    }
+    crypto::x25519Public(staticPublic, g_staticSecret);
+    g_xuid = xuidOf(staticPublic);
 
     g_stop = false;
     g_thread = std::thread(run);
 
     const auto deadline = Clock::now() + kHelloFor;
     std::unique_lock lock(g_lock);
-    while (!g_address.load() && !g_refused && Clock::now() < deadline)
-    {
-        sendPacket(g_hello.data(), g_hello.size());
-        g_changed.wait_for(lock, kHelloEvery);
-    }
+    g_changed.wait_until(lock, deadline, [] { return g_address.load() != 0 || g_refused != 0; });
     const uint8_t refused = g_refused;
+    const uint16_t minRevision = g_minRevision;
     lock.unlock();
-    if (const uint32_t a = g_address.load())
+    if (const uint32_t a = g_address.load(); a && !refused)
     {
         g_connected = true;
         std::atexit([] { goodbye(); }); // exit(); the paths that end in _exit call it themselves (main.cpp)
-        info("[online] connected to the session service at %s as \"%s\" (XUID %016llX, address %u.%u.%u.%u)",
-             config.server.c_str(), g_name.c_str(), (unsigned long long)g_xuid, a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF);
+        info("[online] connected to the session service at %s as \"%s\" (XUID %016llX, address %u.%u.%u.%u); encrypted, the service's key is %.8s...",
+             config.server.c_str(), g_name.c_str(), (unsigned long long)g_xuid, a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF,
+             config.serviceKey.c_str());
         return true;
     }
-    if (refused == 1)
+    if (refused == kRefusedProtocol)
         warn("[online] the session service at %s speaks another version of the protocol than this build (%u): no online play. "
              "Update the game.", config.server.c_str(), kProtocol);
+    else if (refused == kRefusedUpdate)
+        warn("[online] the session service at %s takes only a newer game than this one (its online code is revision %u, the service wants %u): "
+             "no online play. Update the game.", config.server.c_str(), kRevision, minRevision);
+    else if (refused == kRefusedIdentity)
+        warn("[online] no online play: the handshake with the session service at %s could not be made (the service's key, or this game's identity)",
+             config.server.c_str());
     else if (refused)
         warn("[online] the session service at %s refused this game (%s): no online play", config.server.c_str(),
-             refused == 2 ? "it is full" : refused == 3 ? "it does not take the name" : "no reason given");
+             refused == kRefusedFull ? "it is full" : refused == kRefusedName ? "it does not take the name" : "no reason given");
     else
-        warn("[online] the session service at %s did not answer: no online play", config.server.c_str());
+        warn("[online] the session service at %s did not answer, or is not the holder of the key %.8s...: no online play", config.server.c_str(),
+             config.serviceKey.c_str());
     stop();
     return false;
 }
@@ -387,10 +794,12 @@ bool built()
 
 void goodbye()
 {
-    // One send and two atomics: this also runs from the handler of a fatal signal
+    // Arithmetic, one send and a lock that is only tried: this also runs from the handler of a
+    // fatal signal, which may have interrupted a thread in the middle of sending. Then there is
+    // no goodbye, and the service notices the silence instead.
     if (g_socket == kNoSocket || !g_connected.load() || g_saidGoodbye.exchange(true)) return;
-    const uint8_t bye = kBye;
-    sendPacket(&bye, 1);
+    std::unique_lock lock(g_sendLock, std::try_to_lock);
+    if (lock) sealAndSend(kBye, nullptr, 0);
 }
 
 void stop()
@@ -400,6 +809,14 @@ void stop()
     g_stop = true;
     if (g_thread.joinable()) g_thread.join();
     g_connected = false;
+    {
+        std::lock_guard guard(g_sendLock);
+        g_canSend = false;
+        crypto::wipe(g_sendKey, sizeof g_sendKey);
+    }
+    crypto::wipe(g_receiveKey, sizeof g_receiveKey);
+    crypto::wipe(g_matchSecret, sizeof g_matchSecret);
+    forgetPairs();
     closeSocket();
 }
 
@@ -424,7 +841,6 @@ void request(Op op, std::vector<uint8_t> body, Reply done)
     std::lock_guard guard(g_lock);
     Pending r;
     r.seq = g_nextSeq++;
-    r.packet = { kRequest };
     put32(r.packet, r.seq);
     put8(r.packet, op);
     r.packet.insert(r.packet.end(), body.begin(), body.end());
@@ -452,13 +868,26 @@ uint8_t call(Op op, std::vector<uint8_t> body, std::vector<uint8_t>* reply)
 
 bool sendTo(uint32_t peer, const uint8_t* data, size_t size)
 {
-    if (!connected() || size > kMaxPayload) return false;
-    uint8_t packet[5 + kMaxPayload];
-    packet[0] = kData;
-    packet[1] = uint8_t(peer >> 24); packet[2] = uint8_t(peer >> 16); packet[3] = uint8_t(peer >> 8); packet[4] = uint8_t(peer);
-    std::memcpy(packet + 5, data, size);
-    sendPacket(packet, 5 + size);
-    return true;
+    if (!connected() || size > kMaxDatagram) return false;
+    bool ask = false, sent = false;
+    uint32_t generation = 0;
+    {
+        std::lock_guard guard(g_pairLock);
+        generation = g_pairGeneration;
+        Pair* pair = pairFor(peer, Clock::now(), ask);
+        if (!pair) return false;
+        if (pair->ready) sent = sendToPair(peer, *pair, data, size);
+        else if (pair->asking)
+        {
+            // Until the service has said which key that player has; the game's first datagrams
+            // to a player are sent again by the game anyway when they get no answer
+            if (pair->out.size() >= kPairWait) pair->out.pop_front();
+            pair->out.emplace_back(data, data + size);
+            sent = true;
+        }
+    }
+    if (ask) askForPair(peer, generation);
+    return sent;
 }
 
 bool receive(uint32_t& peer, uint8_t* out, size_t capacity, size_t& size)

@@ -1,8 +1,9 @@
 # Online multiplayer: feasibility and security - 2026-11-15
 
 Research for roadmap phase 12, the last phase. Of what it describes, the LAN proof exists (below,
-"The LAN proof"): two copies on one computer play a match through a local session service, with
-no encryption yet. Nothing here is released, and nothing reaches the internet.
+"The LAN proof"): two copies on one computer play a match through a local session service,
+encrypted since 2026-12-02 (a game to the service, and the two players through the relay).
+Nothing here is released, and nothing reaches the internet.
 
 **Reviewed 2026-12-01.** Since this was written the game got a Windows build (#182) and can be
 built from Title Update 2 ([`title-update.md`](title-update.md)). What the review changed:
@@ -473,20 +474,37 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
 - **Not for the disc's build**, and not where the 4 GB after the guest's window could not be kept
   inaccessible (#212): both say why in the log and stay offline.
 - **Not in a release.** A build has online play only when it is configured with `-DBB_ONLINE=ON`,
-  and the installer's builds pass OFF by name: until the traffic is encrypted, a released game
-  answers `--online` and `online=1` with a line that says so and opens no socket.
+  and the installer's builds pass OFF by name: until the encryption is whole and the rest of
+  "Security" is in place, a released game answers `--online` and `online=1` with a line that says
+  so and opens no socket.
+- **Encrypted between a game and the service** (protocol version 2, 2026-12-02;
+  docs/online-protocol.md). The game is given the service's public key and believes nobody else;
+  each installation has a key of its own in `online_identity`, the handshake proves it holds it,
+  and the XUID is a hash of the public half, so nobody can claim another installation's. Every
+  packet after the handshake is sealed and numbered: one that was changed, made up or sent again
+  is dropped unread. A game has to prove its address before the service does any work for it. A
+  service can be told to take no game whose online code is older than a given revision
+  (addition 4 of threat 9). Run: both ways by `scripts/online_test.sh`, the Windows build's
+  handshake under Proton, and a wrong key, a missing key and a service that wants a newer game,
+  which each leave the game offline with a line that says why.
+- **Sealed between the players** (the same day). The match traffic the service relays is sealed
+  by one game for the other with keys made from a key pair each game makes per connection; the
+  service passes the public halves between members of a session and holds no secret. A relay
+  can't read, change, make or repeat a match packet; what a game's packet handlers are given is
+  only what the other player's game sealed. The limit: the public keys come through the
+  service, so this guards against a relay and the network, not against the service itself
+  (docs/online-protocol.md, "The players' own keys"). Run against a relay that repeats every
+  match packet, changes one in seven and adds its own (`scripts/online_test.sh --tamper`): both
+  games drop all of it and the match goes on.
 
 What it does not have yet, all of it step 3:
-- **No encryption and no authentication.** The service and whoever is on the same network can
-  read and change everything. It listens on 127.0.0.1 unless told otherwise, and the game only
-  connects where `--online` points.
 - **Friend codes have no screen**: the host's code is a log line and the friend's a launch flag.
   A code is six characters of 31 (887 million); after five wrong ones an address waits between
   tries, 2 seconds doubling to ten minutes (docs/online-protocol.md).
 - **The compatibility check** is a fixed tag (`BB-TU2`), not a hash of the executable, the update
   and its archive.
-- **The identity** is 32 random bytes in `online_identity` in the user folder, and the XUID a
-  hash of them: nothing stops two installations claiming the same one.
+- **A public service's hardening**: it has the handshake, the cookie that makes a game prove its
+  address first, and its limits, and still runs as one Python process that a flood can slow.
 
 What the game does by itself when things go wrong, as run:
 - **The other player's game disappears in a match** (it was ended, no goodbye): the host's game
@@ -507,29 +525,23 @@ under "Security" for what that condition adds):
   before the game starts, so the sandbox (#213) can forbid every new socket. The service's key is
   pinned in the build. The "who's hosting" list gets its own read-only HTTPS endpoint, on the
   service's side only.
-- **Encryption: which kind is open again** (the maintainer, the same day: "We may want to do TLS
-  though. I want this as secure as possible."). Three ways, to be chosen before any of it is
-  built:
-  1. *A Noise handshake on Monocypher* (one C file compiled into the runtime): the service proves
-     its pinned key, the game its installation's key. What an attacker on the network can make
-     the game parse before it has proved anything is two fixed-size messages. The handshake code
-     would be the project's own, checked against the published test vectors and an independent
-     implementation on the service's side, and fuzzed.
-  2. *DTLS on the same UDP socket*, from a TLS library: no handshake code of our own and still
-     one socket, but a large library and its certificate parser inside the game process, fewer
-     libraries to choose from, and none in Python's standard library for the service.
-  3. *TLS over TCP for the requests* (the system's on Windows, a vendored library on Linux), which
-     also hands the game the keys for its UDP packets to the relay: the most examined parts at
-     every step, at the price of a second socket for the sandbox to allow and the same large
-     library in the game.
-  In all three the players agree a key per session between themselves (one X25519 exchange
-  through the service), so that a relay cannot put packets of its own in front of a game.
+- **Encryption: a Noise handshake** (decided the same day, after TLS was weighed: "go with
+  Noise"). TLS would have replaced only the handshake with the service, at the price of a large
+  library with a certificate parser inside the game and a second socket for the sandbox; the
+  sealing of each UDP packet and the players' own keys would have been this project's code either
+  way. The handshake is `Noise_IK_25519_ChaChaPoly_BLAKE2b` unchanged (WireGuard's pattern), on
+  Monocypher in the game. The maintainer's concern that Monocypher's last outside audit is from
+  2020 (libsodium's is from 2017) is answered by not relying on it: the vendored copy is held to
+  the RFCs' vectors and Project Wycheproof's in every CI run, only three primitives of it are
+  used, behind one file (`runtime/online/crypto.cpp`) that another library could replace, and
+  the service computes the same handshake with OpenSSL, so each connection checks one against
+  the other. **Built** (docs/online-protocol.md, version 2): between a game and the service, and
+  between the two players through the relay, with keys the relay doesn't have.
 - **The service stays in Python** while the protocol changes, with one package for the ciphers;
   a rewrite (Go) is decided with the hosting. Never C++: it faces the internet.
 - **Settings**: `online` (off unless the player turns it on, since on means every start contacts
   the service), `online_name`, `online_server` and the server's key, so a group can run its own.
-  The flags stay for tests. The first three exist (docs/runtime.md); the key comes with the
-  encryption.
+  The flags stay for tests. All four exist (docs/runtime.md): the key is `online_server_key`.
 - **Friend codes**: the host's lobby button "Invite Friends" shows the code and copies it; the
   friend types it in the overlay with the on-screen keyboard, so a controller is enough. Every
   hosted match gets a code, public ones too. A launcher field or a join link comes with the list.

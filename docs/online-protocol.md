@@ -1,15 +1,22 @@
-# The session service's protocol, version 1 (the LAN proof)
+# The session service's protocol, version 2
 
 What a game says to the session service and what it hears back (roadmap phase 12, #223;
 docs/multiplayer.md has the design and the reasons). The runtime's side is `runtime/online/`, the
-service is `tools/session_service.py`, and `tests/test_session_service.py` tests the service's rules
-without a game.
+service is `tools/session_service.py` with `tools/online_noise.py`, and `tests/` checks both
+(docs/testing.md).
 
-**Version 1 has no encryption and no authentication.** It is the "plain sockets" step of the order
-of work: for two copies on one computer or one home network, with the service run by one of the
-players. Nothing in it should face the internet. Encryption between a game and the service and end
-to end between the players (docs/multiplayer.md, "Security", threat 2) comes with internet play and
-will change the framing below, with a new version number.
+Version 1, the LAN proof, had no encryption. In version 2 a game and the service make a handshake
+and everything after it is sealed. What it gives:
+
+- **The game knows it talks to the service.** It is given the service's public key beforehand (a
+  setting), and believes nobody who doesn't hold the secret half.
+- **The service knows which installation it talks to.** Each has a key of its own; the handshake
+  proves the game holds it, and the XUID other players see is a hash of the public half, so nobody
+  can claim another installation's.
+- **Nobody between them can read, change, make up or send again** a request, a reply or a relayed
+  packet.
+- **The match traffic is sealed between the two players as well**, with keys the service doesn't
+  have ("The players' own keys", below): what it relays it can neither read nor make.
 
 ## One socket
 
@@ -17,46 +24,109 @@ A game opens one UDP socket and connects it to the service: every packet it send
 the operating system drops whatever arrives from anywhere else. The requests that stand in for
 the Xbox LIVE side of the game's session calls and the match's own traffic both travel on it. A
 game is never told where another game is. A peer is a **virtual address**, 10.x.y.z, that the
-service makes up when a game says hello; the game's `XNADDR`s, the addresses it sends to and the
+service makes up for each connection; the game's `XNADDR`s, the addresses it sends to and the
 ones its packets appear to come from are all made from that one number (`runtime/online/guest.h`).
 
 All numbers are big-endian. A datagram is at most 1400 bytes; the first byte is its type.
 
-## From a game
+## The cryptography
 
-| type | name | after the type byte |
+- **The handshake** is `Noise_IK_25519_ChaChaPoly_BLAKE2b`, exactly as the Noise Protocol
+  Framework's specification (revision 34) defines it: the pattern WireGuard is built on, with
+  published machine-checked proofs. Two messages. The game is the initiator. The prologue both
+  sides hash in is the text `backbreaker-recomp online` and the protocol version (u16).
+- **Three primitives**, nothing else: X25519, ChaCha20-Poly1305 (RFC 8439) and BLAKE2b. The game
+  computes them with Monocypher 4.0.2 (one vendored C file, `runtime/online/monocypher/`), the
+  service with OpenSSL (Python's `cryptography` package) and Python's own BLAKE2b. The two share
+  no code, so a handshake that succeeds is each one checking the other.
+- **A public key that gives an all-zero shared secret** (a point of low order) is refused by
+  both sides wherever one could be sent.
+- **After the handshake** each direction has its own key. A packet carries its number in the
+  clear, and the number is the cipher's nonce: no number is ever used twice with a key, and the
+  receiver takes each number once (a window of 256, so packets may arrive out of order). A
+  packet's header is authenticated together with what it carries.
+- **No key is ever reused across connections.** A connection that is lost is not resumed: the
+  game makes a new handshake and is a new client, with a new virtual address.
+
+What checks this: the RFCs' own examples, all of Project Wycheproof's tests for X25519 and
+ChaCha20-Poly1305 (834 edge cases), the handshake's published test vector from two other Noise
+implementations (cacophony and snow), a third implementation run against the service's
+(`noiseprotocol`, where installed), fifty handshakes between the game's code and the service's
+with random keys, and the two-copy test, where two games really connect.
+
+## The way in
+
+| | from | type | after the type byte |
+|---|---|---|---|
+| 1 | game | 1 hello | u16 protocol version, then zeros up to 32 bytes |
+| 2 | service | 0x81 cookie | 16 bytes |
+| 3 | game | 2 handshake | u16 protocol version, the cookie, the handshake's first message |
+| 4 | service | 0x82 answer | the handshake's second message |
+| 5 | game | 3 packet | its first packet (a ping) |
+
+- **The cookie** is a keyed hash of the address and port the hello came from, which only the
+  service can make; its key changes every 30 seconds and the one before still counts. A
+  handshake is only looked at when it brings the cookie of the address it comes from. So the
+  service does no key arithmetic and keeps nothing for an address that can't be reached, a flood
+  of hellos from made-up addresses costs it one hash each, and no answer of the service's is
+  larger than the packet that asked for it (it can't be aimed at someone else to any gain).
+- **The first message's payload** (encrypted to the service's key): u16 the revision of the
+  game's online code, 16 bytes game tag, 32 bytes the game's public key for the players' own
+  encryption (new with every handshake), u8 name length, the name (1 to 15 printable ASCII
+  characters).
+- **The answer's payload**: a first byte 0 (welcome), then u32 the index the game's packets must
+  carry, u32 the game's virtual address, u64 its XUID as the service computed it (the game
+  compares it with its own); or a first byte that says why not: 2 the service is full, 3 the name,
+  4 the game's online code is older than the service takes, then u16 the revision it wants.
+  Refusals are encrypted like a welcome: only the service can refuse a game.
+- **A game is a client from its first packet**, not from the answer. Someone who recorded a
+  handshake can send it again and get an answer, but can't read it; only the game that made the
+  handshake can seal a packet with the new key. Until then the service keeps the handshake for
+  ten seconds and nothing else happens: in particular an old connection of the same installation
+  is only replaced when the new one is proven.
+- **The game tag** says which executable this is (`BB-TU2`, padded with zeros): two games with
+  different tags don't find or join each other. It becomes a hash of the executable and its update
+  (docs/multiplayer.md, "Compatibility check").
+- **The revision** is a number in the game's source (`kRevision`, `runtime/online/online.h`) that
+  is raised by the change that fixes a hole. A service started with `--min-revision N` tells
+  older games to update, so a player who hasn't is out of reach of whoever read the fix.
+- **Another protocol version**: a hello with one gets type 0x85, u8 reason 1, u16 the service's
+  version. This one refusal is not encrypted (there is no handshake across versions); the game
+  believes it only while it is not connected, and all it does is leave the game offline.
+
+A game sends its hello, or the handshake it is waiting on, every 250 ms for 3 seconds at the
+start; without an answer from the holder of the key it runs as it does offline. A handshake
+without an answer for 2 seconds begins again with a new cookie.
+
+## Packets
+
+From a game: type 3, u32 index, u64 number, then sealed: u8 kind and the body. From the service:
+type 0x83, u64 number, then sealed: u8 kind and the body. The header is the associated data.
+
+| from | kind | body |
 |---|---|---|
-| 1 | hello | u16 protocol version, 16 bytes game tag, u64 XUID, u8 name length, name (1 to 15 printable ASCII characters) |
-| 2 | request | u32 sequence number, u8 operation, body |
-| 3 | data | u32 destination (a virtual address), payload of at most 1300 bytes |
-| 4 | ping | nothing |
-| 5 | goodbye | nothing |
+| game | 2 request | u32 sequence number, u8 operation, body |
+| game | 3 data | u32 destination (a virtual address), payload of at most 1300 bytes: a datagram as the players seal it |
+| game | 4 ping | nothing |
+| game | 5 goodbye | nothing |
+| service | 1 reply | u32 sequence number, u8 status, body of at most 1290 bytes |
+| service | 2 data | u32 source (a virtual address), payload |
+| service | 3 pong | nothing |
 
-The game tag says which executable this is (`BB-TU2`, padded with zeros): two games with different
-tags don't find or join each other. It becomes a hash of the executable and its update
-(docs/multiplayer.md, "Compatibility check").
+Whoever is not a client gets no answer to anything, and neither does a packet whose tag is wrong,
+whose number was taken before or whose index names nobody.
 
-A game says hello every 250 ms until it is welcomed, for 3 seconds at most; without an answer it
-runs as it does offline. It then pings every 2 seconds. After 10 seconds without hearing anything
-it reports the connection as lost to the game and says hello again until it is welcomed.
+The index, not the address, says whose packet it is: when a game's router gives it another port
+the next packet moves the client there, because only the game could have sealed it.
+
+A game pings every 2 seconds. After 10 seconds without a packet that the service's key sealed it
+reports the connection as lost to the game, drops the keys and begins a new handshake. The game
+says goodbye when it exits.
 
 Requests go out one at a time, in the order the game made them. One that isn't answered is sent
-again every 400 ms with the same sequence number, eight times, and then counts as failed. The
-service answers a repeated sequence number with the reply it gave before and doesn't run the
-request a second time.
-
-## From the service
-
-| type | name | after the type byte |
-|---|---|---|
-| 0x81 | welcome | u16 protocol version, u32 the game's virtual address |
-| 0x82 | reply | u32 sequence number, u8 status, body |
-| 0x83 | data | u32 source (a virtual address), payload |
-| 0x84 | pong | nothing |
-| 0x85 | refused | u8 reason (1 another protocol version, 2 the service is full, 3 the name), u16 the service's protocol version |
-
-Whoever hasn't said hello gets no answer to anything, so the service can't be made to send packets
-to a forged source address beyond one short answer to a hello.
+again every 400 ms with the same sequence number (in a new packet with a new number), eight times,
+and then counts as failed. The service answers a repeated sequence number with the reply it gave
+before and doesn't run the request a second time.
 
 A reply's status: 0 done, 1 bad request, 2 no such session, 3 the session is full, 4 not a member
 of it, 5 not its host, 6 a limit of the service's.
@@ -79,6 +149,7 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 | 9 | state | id, u8 started (1) or ended (0) | nothing |
 | 10 | friend code | id | the session's code, 6 characters |
 | 11 | resolve a code | 6 characters, either case | the session |
+| 12 | a player's key | u32 virtual address of another member of the asker's session | 32 bytes: that member's public key for the players' own encryption |
 
 A session in a reply: id (8), key (16), u32 the host's virtual address, u64 the host's XUID, u8 open
 public slots, u8 open private slots, u8 filled public slots, u8 filled private slots, u32 flags, u8
@@ -89,7 +160,7 @@ number of contexts, then u32 id and u32 value for each.
   on those two, and every result carries them all, because the joining game takes its own game
   mode and type from the result it joins.
 - **Search** returns sessions of the same game tag that are not started, have an open public slot
-  and that the asker isn't in, oldest first, 14 at most. A session with only private slots is never
+  and that the asker isn't in, oldest first, 14 at most and no more than fit one reply. A session with only private slots is never
   found: it is joined by its code.
 - **Friend codes** are six characters of 31 (no 0, O, 1, I or L), made by the service when the host
   asks; any session can have one, public ones too. Five wrong codes from one address cost nothing.
@@ -97,8 +168,8 @@ number of contexts, then u32 id and u32 value for each.
   seconds, then 4, doubling to ten minutes; until then every "resolve" from it is answered with
   status 6, right or wrong, so a wait can't be used to go on guessing. A right code doesn't reset
   the count; an hour without a wrong one does. The count is by address, so people behind one
-  address share it, and until a game has to prove its address (the encrypted handshake of the
-  next version) someone who forges a player's address can make that player wait.
+  address share it. Only a client's requests count, and a client has proved its address, so
+  nobody can make another player wait by forging theirs.
 - **The QoS payload** is what the host's game hands `XNetQosListen`: the host's and joined players'
   XUIDs and, for a session joined by invitation, its flags and slots. The game reads it from the
   QoS result before it joins (docs/multiplayer.md, "What the menus ask the system for").
@@ -113,20 +184,59 @@ the virtual address of another member of the same session. It then arrives with 
 virtual address in place of the destination. Everything else is dropped without an answer: a
 destination outside the session, a sender outside it, a real address used as a destination.
 
+## The players' own keys
+
+What the relay carries is sealed by the game that sends it for the game it is addressed to.
+
+- **The keys.** Every game makes an X25519 key pair for each connection to the service and gives
+  the public half in its handshake. Before two members of a session exchange match traffic, each
+  asks the service for the other's (request 12; answered only between members of one session).
+  Both then compute the same secret (their own secret half with the other's public half) and
+  from it, with the Noise HKDF over the label `backbreaker-recomp online players` and the two
+  public keys (the lower first), two keys: the holder of the lower public key sends with the
+  first and receives with the second. A key that gives an all-zero secret, or a game's own key,
+  is refused.
+- **A datagram** is u64 number, the game's datagram sealed (ChaCha20-Poly1305, the number as the
+  nonce and as the associated data), and the 16-byte tag: 24 bytes more than the game's own
+  datagram, so 1276 bytes of the game's at most (its largest is 1264). A game counts its numbers
+  across all players and never begins again; the receiver takes each number once, as for the
+  service's packets, and hands the game a datagram only when it opens.
+- **While the key is asked for** (one request and its reply) up to 16 datagrams each way wait;
+  the game's first packets to a player are ones it repeats anyway. A player whose key the service
+  doesn't give (no member of the session) gets nothing, and is asked about at most once a second.
+- **A new connection has new keys**: a game that lost the service and came back has another
+  address and another key, and the players it meets ask again.
+- **What this does and does not give.** A relay, or anyone who gets into one, sees sealed
+  datagrams and who sends them to whom, and can drop them; it can't read a play call, change a
+  packet, put one of its own in front of a game or send an old one again. The public keys come
+  through the service, though: a service that lies about them (hands each player a key of its
+  own) could sit between two players unnoticed. Players trust the service they chose not to do
+  that; this layer is what makes relays that are not the service (more of them, run by others)
+  possible without trusting those.
+
 The service's limits: 240 data packets a second from one game with 480 at once (the game sends 30
-to 60), 20 requests a second with 60 at once, 5 hellos a second from one address, 256 games, and
-names and payloads capped as in the tables.
+to 60), 20 requests a second with 60 at once, 5 handshakes a second from one address with 10 at
+once, 512 handshakes waiting for their first packet, 256 games, and names and payloads capped as
+in the tables.
 
 ## What the service knows
 
-Each game's real address and port (it has to answer them), its XUID, its name and the session it is
-in. It keeps them in memory while the game is connected and writes names, virtual addresses and
-session ids to its log; it never writes a real address anywhere.
+Each game's real address and port (it has to answer them), its public key and the XUID made from
+it, its name, the session it is in, and how much match traffic goes between whom, but not what
+is in it. It keeps them in memory while the game is connected and writes names, virtual
+addresses and session ids to its log; it never writes a real address or a key anywhere. Its own
+secret key is in a file only its owner can read (`--key-file`).
 
 ## Running it
 
-    tools/session_service.py [--bind ADDRESS] [--port N] [--verbose]
+    pip install cryptography          # or the system's python3-cryptography
+    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--verbose]
 
-It listens on 127.0.0.1, port 31000, unless told otherwise. A game built with `-DBB_ONLINE=ON`
-(no release is) and started with `--online HOST[:PORT]` (and `--online-name NAME`,
-`--online-join CODE`) uses it. docs/testing.md has the two-copy test.
+It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
+(`session_service.key` in the current folder) and prints the public half:
+
+    [service] public key: 5f1c...
+
+A game built with `-DBB_ONLINE=ON` (no release is) uses it when started with `--online HOST[:PORT]
+--online-key THAT_KEY` (and `--online-name NAME`, `--online-join CODE`), or with `online=1`,
+`online_server` and `online_server_key` in its settings. docs/testing.md has the two-copy test.

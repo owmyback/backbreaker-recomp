@@ -215,6 +215,15 @@ int main()
         ok(settings::save(a, path), "save with the online keys");
         settings::Settings b = load(path);
         ok(b.online && b.onlineName == a.onlineName && b.onlineServer == a.onlineServer, "round trip: the online keys kept");
+        const std::string key(64, 'a');
+        ok(load(write("key.ini", ("online_server_key = " + key + " \r\n").c_str())).onlineServerKey == key, "a server key of 64 hexadecimal characters");
+        ok(load(write("keyshort.ini", "online_server_key=abcd\n")).onlineServerKey.empty(), "a short server key -> none");
+        ok(load(write("keyword.ini", ("online_server_key=" + std::string(64, 'g') + "\n").c_str())).onlineServerKey.empty(), "a server key that is not hexadecimal -> none");
+        b.onlineServerKey = key;
+        ok(settings::save(b, path) && load(path).onlineServerKey == key, "round trip: the server key kept");
+        b.onlineServerKey = "k\nonline=1";
+        b.online = false;
+        ok(settings::save(b, path) && !load(path).online && load(path).onlineServerKey.empty(), "a key with a line break is not written");
         // Values that never came from load (a caller's mistake): not written, so no line of theirs is read back
         settings::Settings evil;
         evil.onlineName = "x\nonline=1";

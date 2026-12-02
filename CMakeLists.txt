@@ -118,6 +118,11 @@ if (WIN32)
 else()
     list(REMOVE_ITEM RUNTIME_SOURCES ${WINDOWS_ONLY_SOURCES})
 endif()
+# Monocypher (runtime/online/monocypher/README.md): one C file, unchanged, that only
+# runtime/online/crypto.cpp calls. Compiled on its own, without the runtime's forced C++ header
+# and flags, and its object goes into the runtime library, so the kit's link line needs nothing new.
+add_library(bb_monocypher OBJECT ${CMAKE_SOURCE_DIR}/runtime/online/monocypher/monocypher.c)
+list(APPEND RUNTIME_SOURCES $<TARGET_OBJECTS:bb_monocypher>)
 add_library(backbreaker_runtime STATIC ${RUNTIME_SOURCES})
 target_include_directories(backbreaker_runtime PRIVATE ${RUNTIME_SDK})
 target_compile_definitions(backbreaker_runtime PRIVATE ${EXECUTABLE_DEFINITIONS})
@@ -162,10 +167,10 @@ find_package(Vulkan REQUIRED)
 # KIT_LINK is the same list for the runtime kit's game-link.args (one argument per entry, @KIT@
 # for the kit's folder): keep the two in step - packaging/installer/link_game.sh is the check.
 # Online play (roadmap phase 12, docs/multiplayer.md) is left out of a build unless this is on:
-# its traffic is not encrypted yet, so no release has it, and the installer's build scripts pass
+# it is not finished (docs/multiplayer.md, "Security"), so no release has it, and the installer's build scripts pass
 # OFF by name. ON is for testing on your own network (scripts/online_test.sh). Off, the code is
 # still compiled and the game says why --online and online=1 do nothing.
-option(BB_ONLINE "Online play through a session service: not encrypted yet, for testing on your own network only" OFF)
+option(BB_ONLINE "Online play through a session service: not finished, for testing on your own network only" OFF)
 if (BB_ONLINE)
     set_property(SOURCE runtime/online/client.cpp APPEND PROPERTY COMPILE_DEFINITIONS BB_ONLINE=1)
 endif()

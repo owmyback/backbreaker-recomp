@@ -11,7 +11,8 @@ Work that can be picked up is tracked as GitHub issues and linked from each phas
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to take one.
 
 Last updated: 2026-12-02 (phase 12: the LAN proof, two copies play a match through a local session
-service, by Quick Match or by a friend code; no encryption yet and not in a release). Before that, 2026-12-01 (phase 12: the research is in, #108 and #109: the host decides the
+service, by Quick Match or by a friend code; then its encryption, a Noise handshake with the
+service and the players' own keys through the relay; not in a release). Before that, 2026-12-01 (phase 12: the research is in, #108 and #109: the host decides the
 match and the other side sends only its controller, and the online menus get to the pregame lobby
 once the profile counts as signed in to LIVE). Before that, 2026-12-01 (phase 12: how online play will work is decided, #223: friend codes, quick
 match and a "who's hosting" list on one public service the project runs, with a relay that hides
@@ -1032,8 +1033,12 @@ Planned parts:
 3. LAN proof. Done 2026-12-02: two copies on one computer, started with `--online`, find each
    other through a local session service (`tools/session_service.py`), by Quick Match or by a
    friend code, and play from the pregame lobby to the kickoff and downs, every packet through
-   the service's relay under made-up addresses. No encryption yet, so it is not for the internet
-   and not in a release (`docs/multiplayer.md`, "The LAN proof"; `scripts/online_test.sh`).
+   the service's relay under made-up addresses. Encrypted the same day: a game and the service
+   make a Noise handshake (the game holds the service's public key, each installation has its
+   own), and match traffic is sealed between the two players with keys the relay doesn't have
+   (`docs/online-protocol.md`). Not in a release (`-DBB_ONLINE=ON` builds only) until the rest
+   of the security work is done (`docs/multiplayer.md`, "The LAN proof" and "Security";
+   `scripts/online_test.sh`).
 4. Internet play (#223; decided 2026-12-01): one public session service run by the project, and a
    relay all match traffic goes through, so that players never see each other's IP address and
    nothing has to be opened on a router. Encryption end to end between the players. Three ways

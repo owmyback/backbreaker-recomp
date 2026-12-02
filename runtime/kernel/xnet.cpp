@@ -462,7 +462,7 @@ GUEST_IMPORT(NetDll_WSARecvFrom)
         // game reads without blocking, every frame (sub_826717F8), with no overlapped.
         const uint32_t buffers = ctx.r5.u32, count = std::min<uint32_t>(ctx.r6.u32, 16), numRecv = ctx.r7.u32,
                        flags = ctx.r8.u32, from = ctx.r9.u32, fromLen = ctx.r10.u32;
-        uint8_t data[online::kMaxPayload];
+        uint8_t data[online::kMaxDatagram];
         size_t size = 0;
         uint32_t peer = 0;
         if (!span(buffers, count * 8ull) || (numRecv && !span(numRecv, 4)) || (from && !span(from, 16)))
@@ -547,7 +547,7 @@ GUEST_IMPORT(NetDll_WSASendTo)
         // can ask for any) goes nowhere.
         const uint32_t to = ctx.r9.u32;
         count = std::min<uint32_t>(count, 16);
-        uint8_t data[online::kMaxPayload];
+        uint8_t data[online::kMaxDatagram];
         size_t size = 0;
         if (!span(buffers, count * 8ull) || !span(to, 16) || (numSent && !span(numSent, 4)))
         {

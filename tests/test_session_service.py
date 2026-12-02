@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """tools/session_service.py with made-up clients (no game, no network): a socket that records what
 the service sends and a clock the test moves. What the relay must never do is tested here: tell
-one player where another is, or pass a packet to or from someone outside the session."""
+one player where another is, or pass a packet to or from someone outside the session. And what
+the encryption must do: nobody without a game's keys is answered, takes its place, or has a
+recorded packet of its accepted a second time.
+
+Needs the `cryptography` package, as the service does."""
 import os
 import socket
 import struct
@@ -9,7 +13,13 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
-import session_service as ss  # noqa: E402
+try:
+    import online_noise as noise  # noqa: E402
+    import session_service as ss  # noqa: E402
+except ImportError:  # no `cryptography`: the tests are skipped, and CI installs it so that they are not
+    noise = ss = None
+if ss is None:
+    raise unittest.SkipTest('the cryptography package is not installed')
 
 GAME = b'BB-TU2'.ljust(16, b'\0')
 OTHER_GAME = b'BB-OTHER'.ljust(16, b'\0')
@@ -34,36 +44,89 @@ class Wire:
 class Player:
     """A client as the runtime is one (runtime/online/client.cpp), reduced to its packets."""
 
-    def __init__(self, test, where, name, xuid, game=GAME):
-        self.test, self.where, self.name, self.xuid, self.game = test, where, name, xuid, game
+    def __init__(self, test, where, name, game=GAME, revision=7):
+        self.test, self.where, self.name, self.game, self.revision = test, where, name, game, revision
+        self.key, self.match = noise.secret_key(), noise.secret_key()
+        self.xuid = ss.xuid_of(noise.public_bytes(self.key))
         self.seq = 0
-        self.vaddr = None
+        self.vaddr = self.index = None
+        self.sent = 0
+        self.window = noise.ReplayWindow()
 
     def send(self, packet):
         self.test.service.handle(packet, self.where)
 
-    def received(self):
+    def raw(self):
+        """What the service sent to this address, as it was on the wire."""
         return self.test.wire.take(self.where)
 
-    def hello(self, protocol=ss.PROTOCOL, name=None):
+    def cookie(self, protocol=ss.PROTOCOL):
+        self.send(struct.pack('>BH', ss.HELLO, protocol).ljust(ss.HELLO_SIZE, b'\0'))
+        return self.raw()
+
+    def init_packet(self, cookie, name=None, protocol=ss.PROTOCOL, service_key=None):
+        """A handshake's first message and the state that reads its answer."""
         name = (self.name if name is None else name).encode()
-        self.send(struct.pack('>BH16sQB', ss.HELLO, protocol, self.game, self.xuid, len(name)) + name)
-        got = self.received()
-        if got and got[0][0] == ss.WELCOME:
-            _, protocol, self.vaddr = struct.unpack('>BHI', got[0])
-        return got
+        payload = struct.pack('>H', self.revision) + self.game + noise.public_bytes(self.match) + bytes([len(name)]) + name
+        init = noise.Initiator(self.key, service_key or noise.public_bytes(self.test.service.key), ss.PROLOGUE)
+        return struct.pack('>BH', ss.INIT, protocol) + cookie + init.write(payload), init
+
+    def hello(self, name=None, confirm=True):
+        """The whole way in. Returns the answer's payload, or what came where an answer should have."""
+        got = self.cookie()
+        if len(got) != 1 or got[0][0] != ss.COOKIE:
+            return got
+        packet, init = self.init_packet(got[0][1:], name)
+        self.send(packet)
+        got = self.raw()
+        if len(got) != 1 or got[0][0] != ss.ANSWER:
+            return got
+        payload, self.key_out, self.key_in = init.read(got[0][1:])
+        self.test.plain.append(payload)
+        if payload[0] == ss.A_WELCOME:
+            _, self.index, self.vaddr, xuid = struct.unpack('>BIIQ', payload)
+            self.test.assertEqual(xuid, self.xuid)
+            self.sent, self.window = 0, noise.ReplayWindow()
+            if confirm:
+                self.packet(ss.PING)
+                self.test.assertEqual(self.received(), [(ss.PONG, b'')])
+        return payload
+
+    def seal(self, kind, body=b'', counter=None, index=None):
+        if counter is None:
+            counter = self.sent
+            self.sent += 1
+        header = struct.pack('>BIQ', ss.PACKET, self.index if index is None else index, counter)
+        return header + noise.seal(self.key_out, counter, header, bytes([kind]) + body)
+
+    def packet(self, kind, body=b''):
+        self.send(self.seal(kind, body))
+
+    def received(self):
+        """The (kind, body) of each packet the service sent here: each must open with this game's
+        key and carry a number not seen before."""
+        out = []
+        for raw in self.raw():
+            self.test.assertEqual(raw[0], ss.PACKET_OUT)
+            counter, = struct.unpack_from('>Q', raw, 1)
+            self.test.assertTrue(self.window.fresh(counter), 'the service never uses a number twice')
+            plain = noise.open_(self.key_in, counter, raw[:ss.HEADER_OUT], raw[ss.HEADER_OUT:])
+            self.window.take(counter)
+            self.test.plain.append(plain)
+            out.append((plain[0], plain[1:]))
+        return out
 
     def request(self, op, body=b'', seq=None):
         """(status, body) of the reply."""
         if seq is None:
             self.seq += 1
             seq = self.seq
-        self.send(struct.pack('>BIB', ss.REQUEST, seq, op) + body)
-        replies = [p for p in self.received() if p[0] == ss.REPLY]
+        self.packet(ss.REQUEST, struct.pack('>IB', seq, op) + body)
+        replies = [b for kind, b in self.received() if kind == ss.REPLY]
         self.test.assertEqual(len(replies), 1, 'one reply to a request')
-        _, got_seq, status = struct.unpack_from('>BIB', replies[0])
+        got_seq, status = struct.unpack_from('>IB', replies[0])
         self.test.assertEqual(got_seq, seq)
-        return status, replies[0][6:]
+        return status, replies[0][5:]
 
     def create(self, public=2, private=0, contexts=PLAYER_MATCH, flags=0x42F):
         body = struct.pack('>IBBB', flags, public, private, len(contexts))
@@ -79,7 +142,7 @@ class Player:
         return parse_results(reply[1:], reply[0])
 
     def data(self, to, payload):
-        self.send(struct.pack('>BI', ss.DATA, to) + payload)
+        self.packet(ss.DATA, struct.pack('>I', to) + payload)
 
 
 def parse_results(raw, count):
@@ -99,13 +162,14 @@ class ServiceTest(unittest.TestCase):
     def setUp(self):
         self.now = 1000.0
         self.wire = Wire()
-        self.service = ss.Service(self.wire, clock=lambda: self.now)
+        self.service = ss.Service(self.wire, noise.secret_key(), clock=lambda: self.now)
         self.service.log = lambda text: None
         self.count = 0
+        self.plain = []  # everything the service sent to anyone, decrypted
 
-    def player(self, name, game=GAME, hello=True):
+    def player(self, name, game=GAME, hello=True, revision=7):
         self.count += 1
-        p = Player(self, (f'203.0.113.{self.count}', 40000 + self.count), name, 0x0009000000000000 | self.count, game)
+        p = Player(self, (f'203.0.113.{self.count}', 40000 + self.count), name, game, revision)
         if hello:
             p.hello()
             self.assertIsNotNone(p.vaddr)
@@ -118,48 +182,183 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(guest.request(ss.OP_JOIN, sid)[0], ss.OK)
         return host, guest, sid
 
-    # ---- hello ----
-    def test_hello_gives_a_virtual_address(self):
+    # ---- the way in ----
+    def test_a_handshake_gives_a_virtual_address(self):
         a, b = self.player('A'), self.player('B')
         for p in (a, b):
             self.assertEqual(p.vaddr >> 24, 10)
             self.assertNotEqual(p.vaddr & 0xFFFFFF, 0)
         self.assertNotEqual(a.vaddr, b.vaddr)
-        again = a.hello()  # the welcome was lost: the same address, not a second client
-        self.assertEqual(struct.unpack('>BHI', again[0])[2], a.vaddr)
-        self.assertEqual(len(self.service.by_where), 2)
+        self.assertNotEqual(a.index, b.index)
+        self.assertEqual(len(self.service.by_index), 2)
+        self.assertEqual(self.service.by_static[noise.public_bytes(a.key)].xuid, a.xuid)
 
     def test_another_protocol_is_refused_and_told_ours(self):
         p = self.player('Old', hello=False)
-        got = p.hello(protocol=ss.PROTOCOL + 1)
-        self.assertEqual(got, [struct.pack('>BBH', ss.REFUSED, ss.R_PROTOCOL, ss.PROTOCOL)])
-        self.assertEqual(len(self.service.by_where), 0)
+        self.assertEqual(p.cookie(protocol=ss.PROTOCOL + 1), [struct.pack('>BBH', ss.REFUSED, ss.R_PROTOCOL, ss.PROTOCOL)])
+        self.assertEqual(p.cookie(protocol=1), [struct.pack('>BBH', ss.REFUSED, ss.R_PROTOCOL, ss.PROTOCOL)])
+        self.assertEqual((len(self.service.by_index), len(self.service.pending)), (0, 0))
+
+    def test_no_answer_is_larger_than_what_asked_for_it(self):
+        """Before a game has proved its address, the service is not something to aim at a third
+        party: a hello shorter than the cookie's packet is not answered at all."""
+        p = self.player('P', hello=False)
+        p.send(struct.pack('>BH', ss.HELLO, ss.PROTOCOL))
+        p.send(struct.pack('>BH', ss.HELLO, ss.PROTOCOL).ljust(ss.HELLO_SIZE - 1, b'\0'))
+        self.assertEqual(p.raw(), [])
+        cookie = p.cookie()
+        self.assertLessEqual(len(cookie[0]), ss.HELLO_SIZE)
+        packet, _ = p.init_packet(cookie[0][1:])
+        p.send(packet)
+        self.assertLess(len(p.raw()[0]), len(packet))
+
+    def test_a_handshake_needs_the_cookie_of_its_own_address(self):
+        p, other = self.player('P', hello=False), self.player('Other', hello=False)
+        cookie = p.cookie()[0][1:]
+        for wrong in (bytes(16), other.cookie()[0][1:], cookie[:-1] + bytes([cookie[-1] ^ 1])):
+            p.send(p.init_packet(wrong)[0])
+        self.assertEqual((p.raw(), len(self.service.pending)), ([], 0))
+        # The cookie of an address is good for a while, then not: a recorded handshake can't be sent again later
+        self.now += ss.COOKIE_EVERY + 1
+        other.cookie()  # the keys move on when someone asks
+        p.send(p.init_packet(cookie)[0])
+        self.assertEqual(len(p.raw()), 1, 'the key before the current one still counts')
+        self.now += ss.COOKIE_EVERY + 1
+        other.cookie()
+        p.send(p.init_packet(cookie)[0])
+        self.assertEqual(p.raw(), [])
+
+    def test_a_handshake_for_another_key_or_a_damaged_one_gets_no_answer(self):
+        p = self.player('P', hello=False)
+        cookie = p.cookie()[0][1:]
+        p.send(p.init_packet(cookie, service_key=noise.public_bytes(noise.secret_key()))[0])
+        packet, _ = p.init_packet(cookie)
+        for i in (19, 60, 100, len(packet) - 1):
+            damaged = bytearray(packet)
+            damaged[i] ^= 1
+            p.send(bytes(damaged))
+        p.send(packet[:150])
+        self.assertEqual((p.raw(), len(self.service.pending)), ([], 0))
+
+    def test_a_game_is_not_a_client_until_its_first_packet(self):
+        """An answered handshake proves nothing about who asked: a recorded first message can be
+        sent again by anyone at that address. Only a packet under the new keys does."""
+        p = self.player('P', hello=False)
+        self.assertEqual(p.hello(confirm=False)[0], ss.A_WELCOME)
+        self.assertEqual((len(self.service.by_index), len(self.service.pending)), (0, 1))
+        self.now += ss.PENDING_TIMEOUT + 1
+        self.service.expire()
+        self.assertEqual(len(self.service.pending), 0)
+        p.packet(ss.PING)
+        self.assertEqual((p.raw(), len(self.service.by_index)), ([], 0), 'the handshake was forgotten: its packets open nothing')
+        p.hello()
+        self.assertEqual(len(self.service.by_index), 1)
 
     def test_names_are_short_printable_ascii(self):
         for name in ('', 'x' * 16, 'bad\nname', 'café'):
             p = self.player('x', hello=False)
-            got = p.hello(name=name)
-            self.assertTrue(not got or got[0][0] == ss.REFUSED, name)
-        self.assertEqual(len(self.service.by_where), 0)
+            self.assertEqual(p.hello(name=name), bytes([ss.A_NAME]), name)
+        self.assertEqual((len(self.service.by_index), len(self.service.pending)), (0, 0))
+
+    def test_an_old_release_is_told_to_update(self):
+        self.service.min_revision = 300
+        for revision in (0, 7, 299):
+            self.assertEqual(self.player('Old', hello=False, revision=revision).hello(), struct.pack('>BH', ss.A_UPDATE, 300), revision)
+        for revision in (300, 301, 0xFFFF):
+            self.assertEqual(self.player('New', hello=False, revision=revision).hello()[0], ss.A_WELCOME, revision)
 
     def test_a_stranger_gets_no_answer(self):
+        known = self.player('Known')
         stranger = self.player('Nobody', hello=False)
-        for packet in (struct.pack('>BIB', ss.REQUEST, 1, ss.OP_SEARCH) + bytes(9), bytes([ss.PING]),
-                       struct.pack('>BI', ss.DATA, 0x0A000001) + b'x', b'', bytes(2000), bytes([0x77])):
+        stranger.index, stranger.key_out = known.index, bytes(32)  # it knows a client's index, not its key
+        for packet in (stranger.seal(ss.PING), stranger.seal(ss.REQUEST, struct.pack('>IB', 1, ss.OP_SEARCH) + bytes(9)),
+                       stranger.seal(ss.DATA, struct.pack('>I', known.vaddr) + b'x'), stranger.seal(ss.BYE),
+                       stranger.seal(ss.PING, index=1), bytes([ss.PACKET]) + bytes(12), bytes([ss.PACKET]),
+                       # the first version's packets
+                       struct.pack('>BIB', 2, 1, ss.OP_SEARCH) + bytes(9), bytes([4]), struct.pack('>BI', 3, 0x0A000001) + b'x',
+                       b'', bytes(2000), bytes([0x77]), bytes([ss.INIT]), bytes([ss.HELLO])):
             stranger.send(packet)
         self.assertEqual(self.wire.sent, [])
+        self.assertIn(known.index, self.service.by_index, 'and the client it named is still there')
 
-    def test_a_hello_flood_from_one_address_does_not_fill_the_table(self):
-        for port in range(1000):
-            self.service.handle(struct.pack('>BH16sQB', ss.HELLO, ss.PROTOCOL, GAME, port, 1) + b'x', ('198.51.100.9', port))
-        self.assertLessEqual(len(self.service.by_where), ss.HELLO_RATE * 2)
+    def test_a_recorded_packet_is_not_taken_twice(self):
+        host, guest, sid = self.pair()
+        recorded = guest.seal(ss.DATA, struct.pack('>I', host.vaddr) + b'snap')
+        guest.send(recorded)
+        self.assertEqual(len(host.received()), 1)
+        for _ in range(3):
+            guest.send(recorded)
+            self.service.handle(recorded, ('198.51.100.66', 6666))  # nor from somewhere else
+        self.assertEqual(host.raw(), [])
+        self.assertEqual(self.service.by_index[guest.index].where, guest.where, 'a recorded packet moves nobody')
+        # Out of order is fine, once each
+        late = [guest.seal(ss.DATA, struct.pack('>I', host.vaddr) + bytes([i])) for i in range(5)]
+        for i in (4, 2, 0, 3, 1, 2, 4):
+            guest.send(late[i])
+        self.assertEqual([body[4:] for _, body in host.received()], [bytes([i]) for i in (4, 2, 0, 3, 1)])
+
+    def test_a_packet_is_tied_to_its_header(self):
+        """The index and the number are outside the encryption but under its tag."""
+        a, b = self.player('A'), self.player('B')
+        packet = bytearray(a.seal(ss.PING))
+        for i in (0, 4, 12):
+            changed = bytearray(packet)
+            changed[i] ^= 1
+            a.send(bytes(changed))
+        self.assertEqual(self.wire.sent, [])
+        a.send(bytes(packet))
+        self.assertEqual(a.received(), [(ss.PONG, b'')])
+
+    def test_a_game_that_moves_is_followed(self):
+        """A router gave the game another port: its next packet says where it is now, because only
+        the game could have made it."""
+        host, guest, sid = self.pair()
+        old = guest.where
+        guest.where = ('203.0.113.200', 5555)
+        guest.packet(ss.PING)
+        self.assertEqual(guest.received(), [(ss.PONG, b'')])
+        host.data(guest.vaddr, b'still there?')
+        self.assertEqual(guest.received(), [(ss.DATA_IN, struct.pack('>I', host.vaddr) + b'still there?')])
+        self.assertEqual(self.wire.take(old), [])
+        self.assertNotIn(old, self.service.by_where)
+
+    def test_the_same_installation_again_replaces_the_old_connection(self):
+        host, guest, sid = self.pair()
+        old_vaddr, old_index = host.vaddr, host.index
+        again = Player(self, ('203.0.113.99', 4000), 'Hosty')
+        again.key, again.xuid = host.key, host.xuid
+        again.hello()
+        self.assertNotIn(old_index, self.service.by_index)
+        self.assertNotIn(old_vaddr, self.service.by_vaddr)
+        self.assertNotIn(sid, self.service.sessions, 'the old connection hosted it')
+        self.assertEqual(len(self.service.by_index), 2)
+        # A handshake someone recorded and sends again does not do that: it is never confirmed
+        cookie = host.cookie()[0][1:]
+        packet, _ = host.init_packet(cookie)
+        host.send(packet)
+        host.send(packet)
+        self.assertEqual(len(host.raw()), 2)
+        self.assertIn(again.index, self.service.by_index)
+
+    def test_a_handshake_flood_from_one_address_is_limited(self):
+        made = 0
+        for port in range(300):
+            p = Player(self, ('198.51.100.9', port), 'x')
+            got = p.hello(confirm=False)
+            made += isinstance(got, bytes)
+        self.assertLessEqual(made, ss.HELLO_RATE * 2)
+        self.assertLessEqual(len(self.service.pending), ss.HELLO_RATE * 2)
+
+    def test_hellos_cost_the_service_no_memory(self):
+        for i in range(5000):
+            self.service.handle(struct.pack('>BH', ss.HELLO, ss.PROTOCOL).ljust(ss.HELLO_SIZE, b'\0'), (f'198.{i % 250}.{i // 250}.7', 1000 + i))
+        self.assertEqual((len(self.service.pending), len(self.service.hellos), len(self.service.by_index)), (0, 0, 0))
 
     def test_the_table_has_a_limit(self):
-        for i in range(ss.MAX_CLIENTS + 5):
-            self.service.handle(struct.pack('>BH16sQB', ss.HELLO, ss.PROTOCOL, GAME, i, 1) + b'x',
-                                (f'198.51.{i // 250}.{i % 250 + 1}', 4000))
-        self.assertEqual(len(self.service.by_where), ss.MAX_CLIENTS)
-        self.assertEqual(self.wire.sent[-1][1][:2], bytes([ss.REFUSED, ss.R_FULL]))
+        for i in range(ss.MAX_CLIENTS):
+            Player(self, (f'198.51.{i // 250}.{i % 250 + 1}', 4000), 'x').hello()
+        self.assertEqual(len(self.service.by_index), ss.MAX_CLIENTS)
+        self.assertEqual(Player(self, ('192.0.2.1', 4000), 'late').hello(), bytes([ss.A_FULL]))
 
     # ---- sessions ----
     def test_quick_match_finds_the_session_and_its_contexts(self):
@@ -173,6 +372,16 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual((r['open'], r['filled']), ((1, 0), (1, 0)))
         self.assertEqual(r['contexts'], PLAYER_MATCH)
         self.assertEqual(host.search(), [], 'a host does not find its own session')
+
+    def test_a_search_reply_fits_one_datagram(self):
+        contexts = PLAYER_MATCH + [(i, i) for i in range(ss.MAX_CONTEXTS - len(PLAYER_MATCH))]
+        for i in range(ss.MAX_RESULTS + 2):
+            self.player(f'H{i}').create(contexts=contexts)
+        looker = self.player('Looker')
+        found = looker.search()
+        self.assertTrue(0 < len(found) < ss.MAX_RESULTS)
+        self.assertLessEqual(max(map(len, self.plain)), 1 + 5 + ss.MAX_REPLY)
+        self.assertEqual([r['id'] for r in looker.search()], [r['id'] for r in found], 'the oldest that fit, each time')
 
     def test_search_matches_mode_type_and_game(self):
         host = self.player('Hosty')
@@ -237,25 +446,29 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(guest.request(ss.OP_JOIN, sid)[0], ss.OK)
         self.assertEqual(host.request(ss.OP_LEAVE, sid)[0], ss.OK)
         self.assertNotIn(sid, self.service.sessions)
-        self.assertIsNone(self.service.by_where[guest.where].session)
+        self.assertIsNone(self.service.by_index[guest.index].session)
         self.assertEqual(guest.request(ss.OP_LEAVE, sid)[0], ss.OK, 'leaving what is gone is not an error')
 
     def test_a_silent_client_expires_and_its_session_with_it(self):
         host, guest, sid = self.pair()
         self.now += ss.CLIENT_TIMEOUT - 1
-        guest.send(bytes([ss.PING]))
-        self.assertEqual(guest.received(), [bytes([ss.PONG])])
+        guest.packet(ss.PING)
+        self.assertEqual(guest.received(), [(ss.PONG, b'')])
         self.now += 2
         self.service.expire()
+        self.assertNotIn(host.index, self.service.by_index)
         self.assertNotIn(host.where, self.service.by_where)
         self.assertNotIn(sid, self.service.sessions)
-        self.assertIn(guest.where, self.service.by_where)
+        self.assertIn(guest.index, self.service.by_index)
 
     def test_goodbye(self):
         host, guest, sid = self.pair()
-        host.send(bytes([ss.BYE]))
+        host.packet(ss.BYE)
         self.assertNotIn(sid, self.service.sessions)
         self.assertNotIn(host.vaddr, self.service.by_vaddr)
+        self.assertNotIn(noise.public_bytes(host.key), self.service.by_static)
+        host.packet(ss.PING)
+        self.assertEqual(host.raw(), [], 'its keys are gone with it')
 
     def test_a_repeated_request_is_answered_again_not_run_again(self):
         host = self.player('Hosty')
@@ -318,7 +531,7 @@ class ServiceTest(unittest.TestCase):
         # Now it waits, and is told neither hit nor miss meanwhile; so is another game at its address
         self.assertEqual(guesser.request(ss.OP_RESOLVE, code)[0], ss.E_LIMIT)
         self.assertEqual(guesser.request(ss.OP_RESOLVE, b'ZZZZZZ')[0], ss.E_LIMIT)
-        second = Player(self, (guesser.where[0], 50000), 'Second', 0x0009000000000999)
+        second = Player(self, (guesser.where[0], 50000), 'Second')
         second.hello()
         self.assertEqual(second.request(ss.OP_RESOLVE, code)[0], ss.E_LIMIT)
         self.assertEqual(self.player('Friend').request(ss.OP_RESOLVE, code)[0], ss.OK, 'another address is not held up')
@@ -351,9 +564,10 @@ class ServiceTest(unittest.TestCase):
     def test_members_reach_each_other_by_virtual_address(self):
         host, guest, sid = self.pair()
         guest.data(host.vaddr, b'join me')
-        self.assertEqual(host.received(), [struct.pack('>BI', ss.DATA_IN, guest.vaddr) + b'join me'])
+        self.assertEqual(host.received(), [(ss.DATA_IN, struct.pack('>I', guest.vaddr) + b'join me')])
         host.data(guest.vaddr, bytes(ss.MAX_PAYLOAD))
-        self.assertEqual(guest.received(), [struct.pack('>BI', ss.DATA_IN, host.vaddr) + bytes(ss.MAX_PAYLOAD)])
+        self.assertEqual(guest.received(), [(ss.DATA_IN, struct.pack('>I', host.vaddr) + bytes(ss.MAX_PAYLOAD))])
+        self.assertLessEqual(len(guest.seal(ss.DATA, bytes(4 + ss.MAX_PAYLOAD))), ss.MAX_DATAGRAM, 'the largest packet fits a datagram')
 
     def test_nothing_passes_between_a_session_and_outside_it(self):
         host, guest, sid = self.pair()
@@ -379,9 +593,62 @@ class ServiceTest(unittest.TestCase):
     def test_oversized_and_empty_data_is_dropped(self):
         host, guest, sid = self.pair()
         host.data(guest.vaddr, bytes(ss.MAX_PAYLOAD + 1))
-        host.send(bytes([ss.DATA, 0x0A]))
+        host.packet(ss.DATA, b'\x0a')
         host.send(bytes(ss.MAX_DATAGRAM + 1))
         self.assertEqual(self.wire.sent, [])
+
+    # ---- the players' own keys ----
+    def test_members_of_a_session_get_each_others_match_key(self):
+        host, guest, sid = self.pair()
+        self.assertEqual(host.request(ss.OP_PEER_KEY, struct.pack('>I', guest.vaddr)), (ss.OK, noise.public_bytes(guest.match)))
+        self.assertEqual(guest.request(ss.OP_PEER_KEY, struct.pack('>I', host.vaddr)), (ss.OK, noise.public_bytes(host.match)))
+
+    def test_nobody_else_gets_a_match_key(self):
+        host, guest, sid = self.pair()
+        other, alone = self.player('Other'), self.player('Alone')
+        other.create()
+        for asker in (other, alone):
+            for of in (host, guest):
+                self.assertEqual(asker.request(ss.OP_PEER_KEY, struct.pack('>I', of.vaddr)), (ss.E_NOT_MEMBER, b''))
+        self.assertEqual(host.request(ss.OP_PEER_KEY, struct.pack('>I', other.vaddr))[0], ss.E_NOT_MEMBER)
+        self.assertEqual(host.request(ss.OP_PEER_KEY, struct.pack('>I', host.vaddr))[0], ss.E_NOT_MEMBER, 'its own')
+        self.assertEqual(host.request(ss.OP_PEER_KEY, b'\x0a')[0], ss.E_BAD_REQUEST)
+        self.assertEqual(guest.request(ss.OP_LEAVE, sid)[0], ss.OK)
+        self.assertEqual(host.request(ss.OP_PEER_KEY, struct.pack('>I', guest.vaddr))[0], ss.E_NOT_MEMBER, 'after it left')
+
+    def test_a_new_connection_has_a_new_match_key_to_give(self):
+        """The key is the connection's: a game that connects again is asked about again."""
+        host, guest, sid = self.pair()
+        again = Player(self, ('192.0.2.1', 5555), 'Guesty')
+        again.key, again.xuid = guest.key, guest.xuid
+        again.hello()
+        self.assertEqual(again.request(ss.OP_JOIN, sid)[0], ss.OK)
+        status, key = host.request(ss.OP_PEER_KEY, struct.pack('>I', again.vaddr))
+        self.assertEqual((status, key), (ss.OK, noise.public_bytes(again.match)))
+        self.assertNotEqual(key, noise.public_bytes(guest.match))
+
+    def test_the_players_seal_what_the_relay_carries(self):
+        """Two players with each other's key through the service: what one seals the other opens,
+        and nothing the service handled in between contains the datagram."""
+        kept = self.plain
+        host, guest, sid = self.pair()
+        self.plain = []
+        key = host.request(ss.OP_PEER_KEY, struct.pack('>I', guest.vaddr))[1]
+        to_guest, from_guest = noise.pair_keys(host.match, key)
+        key = guest.request(ss.OP_PEER_KEY, struct.pack('>I', host.vaddr))[1]
+        to_host, from_host = noise.pair_keys(guest.match, key)
+        datagram = b'hut hut: a play call nobody else should read ' * 4
+        host.data(guest.vaddr, noise.seal_datagram(to_guest, 7, datagram))
+        (kind, body), = guest.received()
+        self.assertEqual((kind, body[:4]), (ss.DATA_IN, struct.pack('>I', host.vaddr)))
+        self.assertEqual(noise.open_datagram(from_host, noise.ReplayWindow(), body[4:]), datagram)
+        self.assertLessEqual(len(body) - 4, ss.MAX_PAYLOAD)
+        for plain in self.plain:
+            self.assertNotIn(datagram[:16], plain, 'the service held it only sealed')
+        self.plain = kept
+        # The largest datagram the game sends still fits with the number and the tag around it
+        host.data(guest.vaddr, noise.seal_datagram(to_guest, 8, bytes(ss.MAX_PAYLOAD - noise.DATAGRAM_OVERHEAD)))
+        self.assertEqual(len(guest.received()), 1)
 
     def test_the_relay_has_a_rate_limit(self):
         host, guest, sid = self.pair()
@@ -394,10 +661,9 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(guest.received()), ss.DATA_RATE)
 
     def test_no_packet_carries_a_real_address(self):
-        """Everything the service sends in a whole exchange, searched for every player's address."""
-        kept = []
-        send = self.wire.sendto
-        self.wire.sendto = lambda packet, where: (kept.append(bytes(packet)), send(packet, where))
+        """Everything the service sends in a whole exchange, decrypted, searched for every player's
+        address."""
+        kept = self.plain
         host, guest, sid = self.pair()
         looker = self.player('Looker')
         looker.search()
@@ -408,12 +674,50 @@ class ServiceTest(unittest.TestCase):
         looker.request(ss.OP_RESOLVE, code)
         guest.data(host.vaddr, b'hello')
         host.data(guest.vaddr, b'hello yourself')
+        host.received(), guest.received()
         self.assertGreater(len(kept), 10)
+        self.assertEqual(self.wire.sent, [], 'and nothing was left unread')
         for p in (host, guest, looker):
             address = socket.inet_aton(p.where[0])
             for packet in kept:
                 self.assertNotIn(address, packet)
                 self.assertNotIn(address[::-1], packet)
+
+
+@unittest.skipIf(ss is None, 'needs the cryptography package')
+class LoopTest(unittest.TestCase):
+    """The service as a process: its loop, which the tests above go around."""
+
+    def test_a_packet_that_makes_the_code_fail_costs_only_itself(self):
+        """A bug a packet can reach must not end everyone's match: the loop says so and goes on."""
+        import signal
+        import subprocess
+        import tempfile
+        tools = os.path.dirname(os.path.abspath(ss.__file__))
+        with tempfile.TemporaryDirectory() as folder:
+            code = (f'import sys; sys.path.insert(0, {tools!r})\n'
+                    'import session_service as ss\n'
+                    'class Failing(ss.Service):\n'
+                    '    def handle(self, packet, where):\n'
+                    '        if packet == b"boom": raise RuntimeError("as a bug would")\n'
+                    '        return super().handle(packet, where)\n'
+                    f'sys.argv = ["service", "--port", "0", "--key-file", {os.path.join(folder, "key")!r}]\n'
+                    'ss.main(Failing)\n')
+            p = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                port = int(p.stdout.readline().split(':')[-1].split()[0])
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.settimeout(5)
+                    for _ in range(5):
+                        s.sendto(b'boom', ('127.0.0.1', port))
+                    s.sendto(bytes([ss.HELLO]) + struct.pack('>H', ss.PROTOCOL) + bytes(29), ('127.0.0.1', port))
+                    self.assertEqual(s.recv(100)[0], ss.COOKIE, 'it still answers')
+            finally:
+                p.send_signal(signal.SIGTERM)
+                out = p.communicate(timeout=10)[0]
+        self.assertIn('a packet made the service fail', out)
+        self.assertEqual(out.count('it goes on'), 1, 'said once, not once a packet')
+        self.assertIn('stopped (', out)
 
 
 if __name__ == '__main__':
