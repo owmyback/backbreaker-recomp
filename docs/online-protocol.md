@@ -84,9 +84,14 @@ with random keys, and the two-copy test, where two games really connect.
   handshake can seal a packet with the new key. Until then the service keeps the handshake for
   ten seconds and nothing else happens: in particular an old connection of the same installation
   is only replaced when the new one is proven.
-- **The game tag** says which executable this is (`BB-TU2`, padded with zeros): two games with
-  different tags don't find or join each other. It becomes a hash of the executable and its update
-  (docs/multiplayer.md, "Compatibility check").
+- **The game tag** says which game this is: 8 bytes of a BLAKE2b hash of the executable as the
+  game loads it, then 8 bytes of one of the update's archive (`PatchPackedOutputX360.pkh` and
+  `.pkd`), each file hashed by itself first (`runtime/online/game_tag.cpp`). Two games with
+  different tags don't find or join each other, and a friend code that belongs to the other kind
+  is answered with status 7 and the host's tag, so the game can say which half differs. It keeps
+  honest games that can't understand each other apart; it proves nothing about a game that was
+  changed on purpose (docs/multiplayer.md, "Compatibility check"). A game with files in its mods
+  folder doesn't go online at all.
 - **The revision** is a number in the game's source (`kRevision`, `runtime/online/online.h`) that
   is raised by the change that fixes a hole. A service started with `--min-revision N` tells
   older games to update, so a player who hasn't is out of reach of whoever read the fix.
@@ -129,7 +134,8 @@ and then counts as failed. The service answers a repeated sequence number with t
 before and doesn't run the request a second time.
 
 A reply's status: 0 done, 1 bad request, 2 no such session, 3 the session is full, 4 not a member
-of it, 5 not its host, 6 a limit of the service's.
+of it, 5 not its host, 6 a limit of the service's, 7 the session is another game's (to "resolve a
+code" only; the body is that game's tag).
 
 ## Requests
 
@@ -148,7 +154,7 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 | 8 | modify | id, u32 flags, u8 public slots, u8 private slots | nothing |
 | 9 | state | id, u8 started (1) or ended (0) | nothing |
 | 10 | friend code | id | the session's code, 6 characters |
-| 11 | resolve a code | 6 characters, either case | the session |
+| 11 | resolve a code | 6 characters, either case | the session; with status 7, the 16-byte tag of the host's game |
 | 12 | a player's key | u32 virtual address of another member of the asker's session | 32 bytes: that member's public key for the players' own encryption |
 
 A session in a reply: id (8), key (16), u32 the host's virtual address, u64 the host's XUID, u8 open

@@ -211,7 +211,7 @@ vectors are in `tests/data/online/` (its README says where each is from):
 
     clang -c -O2 runtime/online/monocypher/monocypher.c -o build/monocypher.o
     clang++ -std=c++20 -Wall -Wextra -O2 -I runtime tests/noise_test.cpp runtime/online/noise.cpp \
-        runtime/online/crypto.cpp build/monocypher.o -o build/noise_test && build/noise_test
+        runtime/online/crypto.cpp runtime/online/game_tag.cpp build/monocypher.o -o build/noise_test && build/noise_test
 
 The session service's tests need Python's `cryptography` package, as the service does (`pip
 install cryptography`, in a virtual environment where the system's Python is managed by its

@@ -14,6 +14,7 @@
 //   - a damaged or forged answer is refused and leaves the handshake able to take the real one;
 //     an answer from another key's holder is refused; a low-order service key is refused
 //   - the replay window against a plain model of it, over random and adversarial orders
+//   - the game's tag (game_tag.cpp) against the same hashes from Python's hashlib
 //   - the players' own keys: both sides get the same two, crossed; a datagram opens once, on the
 //     other side only, and not when a bit of it or its number is changed; low-order and own keys
 //     are refused
@@ -21,17 +22,19 @@
 // Build and run (docs/testing.md / .github/workflows/ci.yml), from the repository's folder:
 //   clang -c -O2 runtime/online/monocypher/monocypher.c -o build/monocypher.o
 //   clang++ -std=c++20 -Wall -Wextra -O2 -I runtime tests/noise_test.cpp runtime/online/noise.cpp \
-//       runtime/online/crypto.cpp build/monocypher.o -o build/noise_test && build/noise_test
+//       runtime/online/crypto.cpp runtime/online/game_tag.cpp build/monocypher.o -o build/noise_test && build/noise_test
 //
 // `noise_test --initiate STATIC SERVICE_KEY PROLOGUE PAYLOAD` (hexadecimal) is the handshake as a
 // filter for tests/test_online_noise.py: it prints the first message, reads the answer from its
 // input, and prints the answer's payload, the two keys and the handshake hash, or "refused".
 // `noise_test --pair SECRET THEIR_PUBLIC NUMBER DATAGRAM` prints the two keys and the sealed datagram.
 #include "online/crypto.h"
+#include "online/game_tag.h"
 #include "online/noise.h"
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <random>
@@ -320,6 +323,34 @@ static void replayWindow()
     }
 }
 
+// The game's tag against the same hashes made with Python's hashlib (the constants), from files
+// written here: the executable's half and the archive's half change apart, a byte moved from one
+// archive file to the next changes the tag, and a missing file gives none.
+static void gameTags(const std::string& folder)
+{
+    const auto write = [&](const char* name, const Bytes& data) {
+        const std::string path = folder + "/" + name;
+        FILE* f = fopen(path.c_str(), "wb");
+        if (f) { fwrite(data.data(), 1, data.size(), f); fclose(f); }
+        return path;
+    };
+    Bytes big;
+    for (int i = 0; i < 768; i++) big.push_back(uint8_t(i));
+    const std::string text = "an executable\n";
+    const std::string exe = write("tag_exe", Bytes(text.begin(), text.end())), a1 = write("tag_a1", { 'i', 'n', 'd', 'e', 'x' }), a2 = write("tag_a2", big);
+    uint8_t tag[16], other[16];
+    ok(online::gameTag(tag, exe, { a1, a2 }) && hex(tag, 16) == "50ec13b662f890d97e1a3c0c0f05b584", "game tag: as Python's hashlib makes it");
+    ok(online::gameTagDifference(tag, tag) == nullptr, "game tag: the same game");
+    Bytes moved = { 'i', 'n', 'd', 'e', 'x', 0 }, rest(big.begin() + 1, big.end());
+    ok(online::gameTag(other, exe, { write("tag_b1", moved), write("tag_b2", rest) }) && hex(other + 8, 8) == "1dbd52db47c98ac2" && !memcmp(tag, other, 8),
+       "game tag: a byte moved between the archive's files changes the archive's half only");
+    ok(std::string(online::gameTagDifference(tag, other)) == "the update's archive", "game tag: says the archive differs");
+    ok(online::gameTag(other, a1, { a1, a2 }) && memcmp(tag, other, 8) != 0 && !memcmp(tag + 8, other + 8, 8) &&
+       std::string(online::gameTagDifference(tag, other)) == "the game's executable", "game tag: another executable changes the executable's half only");
+    ok(!online::gameTag(other, folder + "/tag_missing", { a1, a2 }) && !online::gameTag(other, exe, { a1, folder + "/tag_missing" }), "game tag: none without its files");
+    for (const char* name : { "tag_exe", "tag_a1", "tag_a2", "tag_b1", "tag_b2" }) remove((folder + "/" + name).c_str());
+}
+
 static void players()
 {
     uint8_t a[32], b[32], c[32], aPub[32], bPub[32], cPub[32];
@@ -414,6 +445,13 @@ int main(int argc, char** argv)
     handshakeVectors(dir);
     replayWindow();
     players();
+    {
+        const auto folder = std::filesystem::temp_directory_path() / ("bb_noise_test_" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directories(folder);
+        gameTags(folder.string());
+        std::error_code ec;
+        std::filesystem::remove_all(folder, ec);
+    }
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

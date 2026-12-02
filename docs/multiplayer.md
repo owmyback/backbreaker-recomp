@@ -419,9 +419,9 @@ refused with a message saying which part differs.
   disc's build doesn't offer online play.
 - **The update's archive** (`PatchPackedOutputX360`), which holds the plays both sides select from.
 - **The mods folder.** A mod can replace plays, playbooks and other files a match is played from
-  (docs/modding.md), and the two sides would then not have the same play behind a number. To
-  decide: no online play with mods at all, or both sides compare a hash of what their mods folders
-  replace. Start with none.
+  (docs/modding.md), and the two sides would then not have the same play behind a number.
+  Decided 2026-12-02: no online play with mods to start with. A game with files in its mods
+  folder stays offline; comparing a hash of what the two sides' mods replace can come later.
 - **This project's release** is only shown, for bug reports: one side simulates (#108), so two
   releases, or Linux and Windows, don't have to compute the same thing.
 
@@ -487,6 +487,11 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   (addition 4 of threat 9). Run: both ways by `scripts/online_test.sh`, the Windows build's
   handshake under Proton, and a wrong key, a missing key and a service that wants a newer game,
   which each leave the game offline with a line that says why.
+- **The compatibility check** (the same day; "Compatibility check" above). A game's tag at the
+  service is a hash of its executable and of the update's archive, in two halves; sessions of
+  another tag are not found, a friend code for one says which half differs, and a game with
+  files in its mods folder stays offline with a line that says why. This project's release is
+  not part of it: the service's revision gate is what keeps old online code out.
 - **Sealed between the players** (the same day). The match traffic the service relays is sealed
   by one game for the other with keys made from a key pair each game makes per connection; the
   service passes the public halves between members of a session and holds no secret. A relay
@@ -501,8 +506,6 @@ What it does not have yet, all of it step 3:
 - **Friend codes have no screen**: the host's code is a log line and the friend's a launch flag.
   A code is six characters of 31 (887 million); after five wrong ones an address waits between
   tries, 2 seconds doubling to ten minutes (docs/online-protocol.md).
-- **The compatibility check** is a fixed tag (`BB-TU2`), not a hash of the executable, the update
-  and its archive.
 - **A public service's hardening**: it has the handshake, the cookie that makes a game prove its
   address first, and its limits, and still runs as one Python process that a flood can slow.
 
@@ -801,7 +804,8 @@ All of it waits until the game is complete offline. The issues carry the label
    a setting, and how it is hosted and watched.
 7. Which sandbox on Windows, and what happens where none can be set up: no online play, or a
    warning (#213)?
-8. Mods online: none at all, or the same on both sides ("Compatibility check")?
+8. Mods online: none at all, or the same on both sides ("Compatibility check")? Answered
+   2026-12-02: none to start with.
 
 ## Sources
 

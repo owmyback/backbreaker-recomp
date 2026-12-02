@@ -333,7 +333,7 @@ jobs:
         run: |
           clang -c -O2 -Wall -Wextra runtime/online/monocypher/monocypher.c -o build/monocypher.o
           clang++ -std=c++20 -Wall -Wextra -O2 -I runtime tests/noise_test.cpp runtime/online/noise.cpp \
-              runtime/online/crypto.cpp build/monocypher.o -o build/noise_test
+              runtime/online/crypto.cpp runtime/online/game_tag.cpp build/monocypher.o -o build/noise_test
 
       - name: Test the online cryptography
         run: ./build/noise_test

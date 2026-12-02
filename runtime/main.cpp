@@ -3,6 +3,7 @@
 #include <ppc_context.h>
 
 #include "kernel/kernel.h"
+#include "online/game_tag.h"
 #include "online/online.h"
 #include "kernel/objects.h"
 #include "gpu/gpu.h"
@@ -260,6 +261,16 @@ namespace
 
     void startTimeout(int seconds) { alarm(unsigned(seconds)); }
 #endif
+
+    // Whether a folder holds any file at all, however deep
+    bool hasFiles(const std::string& folder)
+    {
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec))
+            if (!it->is_directory(ec)) return true;
+        return false;
+    }
 
     void loadImage(const std::string& path)
     {
@@ -688,7 +699,16 @@ int main(int argc, char** argv)
             warn("[online] online play is for the game with Title Update 2 (docs/title-update.md); this is the disc's version: staying offline");
         else if (!mem::guardedAfter())
             warn("[online] no online play: the address space after the game's memory could not be kept inaccessible on this system (see the [mem] line above)");
-        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey }))
+        else if (hasFiles(paths::mods()))
+            // A mod can replace plays, playbooks and other files a match is played from: the two
+            // sides would not have the same play behind a number (docs/multiplayer.md)
+            warn("[online] no online play with mods: %s holds files. Move them away to play online", paths::mods().c_str());
+        else if (std::array<uint8_t, 16> game{};
+                 !online::gameTag(game.data(), image, { paths::data() + "/extracted/tu2/PatchPackedOutputX360.pkh",
+                                                        paths::data() + "/extracted/tu2/PatchPackedOutputX360.pkd" }))
+            warn("[online] no online play: the game's executable or the update's archive (%s/extracted/tu2/PatchPackedOutputX360.pkh, .pkd) "
+                 "could not be read to say which game this is", paths::data().c_str());
+        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game }))
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
             if (!onlineJoin.empty()) kernel::joinByCode(onlineJoin);

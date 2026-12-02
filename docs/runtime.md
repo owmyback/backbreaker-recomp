@@ -1637,6 +1637,9 @@ after the guest's window could not be kept inaccessible (#212).
   `runtime/online/noise.cpp` is the handshake's initiator (`Noise_IK_25519_ChaChaPoly_BLAKE2b`,
   as specified) and the window that takes each packet number once. Neither touches a socket or
   guest memory; `tests/noise_test.cpp` runs both without a game.
+- `runtime/online/game_tag.cpp` makes the 16 bytes that say which game this is, from the
+  executable and the update's archive (`main.cpp` computes it when online play starts, and
+  keeps a game with files in its mods folder offline).
 - `runtime/online/client.cpp` is the connection: one UDP socket connected to the service, and one
   thread that makes the handshake, receives, pings, sends each request again until it is answered
   and notices when the service has gone quiet (it then drops the keys and makes a new handshake).

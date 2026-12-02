@@ -507,7 +507,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual((r['id'], r['open'], r['filled']), (sid, (0, 1), (0, 1)))
         self.assertEqual(friend.request(ss.OP_JOIN, sid)[0], ss.OK)
         self.assertEqual(friend.request(ss.OP_RESOLVE, b'ZZZZZZ')[0], ss.E_NO_SESSION)
-        self.assertEqual(self.player('Other', game=OTHER_GAME).request(ss.OP_RESOLVE, code)[0], ss.E_NO_SESSION)
+        # Another game with the right code is told so, and which game the host's is; that is no wrong code
+        other = self.player('Other', game=OTHER_GAME)
+        for _ in range(ss.CODE_FREE_TRIES + 3):
+            self.assertEqual(other.request(ss.OP_RESOLVE, code), (ss.E_OTHER_GAME, GAME))
         host.request(ss.OP_LEAVE, sid)
         self.assertEqual(friend.request(ss.OP_RESOLVE, code)[0], ss.E_NO_SESSION, 'the code goes with the session')
 

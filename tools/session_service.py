@@ -50,7 +50,7 @@ OP_NAMES = {1: 'create', 2: 'join', 3: 'leave', 4: 'search', 5: 'search by id', 
             8: 'modify', 9: 'state', 10: 'code', 11: 'resolve', 12: 'peer key'}
 
 # reply status
-OK, E_BAD_REQUEST, E_NO_SESSION, E_FULL, E_NOT_MEMBER, E_NOT_HOST, E_LIMIT = 0, 1, 2, 3, 4, 5, 6
+OK, E_BAD_REQUEST, E_NO_SESSION, E_FULL, E_NOT_MEMBER, E_NOT_HOST, E_LIMIT, E_OTHER_GAME = 0, 1, 2, 3, 4, 5, 6, 7
 
 # the reason in REFUSED, the one refusal that is not encrypted: there is no handshake across versions
 R_PROTOCOL = 1
@@ -328,7 +328,7 @@ class Service:
         self.by_where[where] = c
         self.by_static[c.static] = c
         self.by_vaddr[c.vaddr] = c
-        self.log(f'{c.name} connected as {vaddr_text(c.vaddr)} (game {c.game.hex()[:12]}, revision {c.revision}, '
+        self.log(f'{c.name} connected as {vaddr_text(c.vaddr)} (game {c.game.hex()}, revision {c.revision}, '
                  f'{len(self.by_index)} online)')
         return c
 
@@ -571,9 +571,13 @@ class Service:
                 return E_LIMIT, b''  # hit or miss, it isn't told: waiting must not be a way to keep guessing
             code = bytes(body[:CODE_LENGTH]).decode('ascii', 'replace').upper()
             s = self.codes.get(code)
-            if s is None or s.host.game != c.game:
+            if s is None:
                 self.wrong_code(c.where[0], now)
                 return E_NO_SESSION, b''
+            if s.host.game != c.game:
+                # The code is right and the two games are not the same one: the asker is told
+                # the host's tag, so that its game can say which part differs
+                return E_OTHER_GAME, s.host.game
             return OK, self.result(s)
 
         if op == OP_PEER_KEY:

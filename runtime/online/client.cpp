@@ -80,14 +80,6 @@ namespace
     constexpr auto kPairAskEvery = milliseconds(1000); // a key is asked for no more often
     constexpr int kPairBad = 16;                       // datagrams in a row that don't open: ask whether the key changed
 
-    // Which executable this game is: two that differ can't read each other's packets, so the
-    // service never shows one the other's sessions. For now a name; the compatibility check
-    // (docs/multiplayer.md) replaces it with the hash of the executable and the update.
-#if BB_TU2
-    constexpr char kGame[16] = "BB-TU2";
-#else
-    constexpr char kGame[16] = "BB-DISC";
-#endif
 
     struct Pending
     {
@@ -111,6 +103,9 @@ namespace
     std::atomic<uint32_t> g_address{0};
     uint64_t g_xuid = 0;
     std::string g_name, g_server;
+    // Which game this is (game_tag.h): two that differ can't read each other's packets, so the
+    // service never shows one the other's sessions
+    std::array<uint8_t, 16> g_game{};
     uint8_t g_staticSecret[32], g_serviceKey[32];
     // For the players' own encryption. New with every handshake (the network thread makes it and
     // is the only one to use the secret): the keys two players share are then never the same on
@@ -489,7 +484,7 @@ namespace
                 crypto::x25519Public(g_matchPublic, g_matchSecret);
                 put16(prologue, kProtocol);
                 put16(payload, kRevision);
-                putBytes(payload, kGame, sizeof kGame);
+                putBytes(payload, g_game.data(), g_game.size());
                 putBytes(payload, g_matchPublic, 32);
                 put8(payload, uint8_t(g_name.size()));
                 putBytes(payload, g_name.data(), g_name.size());
@@ -716,6 +711,7 @@ bool start(const Config& config)
     for (char c : config.name)
         if (c >= 0x20 && c < 0x7F && g_name.size() < kMaxName) g_name += c;
     if (g_name.empty()) g_name = "Player";
+    g_game = config.game;
     g_server = config.server;
 
     // The service's public key: without it there is nobody to check the answer against, and a
@@ -824,6 +820,7 @@ bool connected() { return g_connected.load(std::memory_order_relaxed); }
 uint32_t address() { return g_address.load(std::memory_order_relaxed); }
 uint64_t xuid() { return g_xuid; }
 const std::string& name() { return g_name; }
+const uint8_t* game() { return g_game.data(); }
 
 void onConnectionChange(std::function<void(bool)> callback)
 {

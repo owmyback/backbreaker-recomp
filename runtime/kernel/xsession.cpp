@@ -16,6 +16,7 @@
 #include "objects.h"
 #include "import_support.h"
 #include "../log.h"
+#include "../online/game_tag.h"
 #include "../online/guest.h"
 
 #include <algorithm>
@@ -536,7 +537,14 @@ namespace kernel
                                             : online::call(online::kResolve, std::vector<uint8_t>(code.begin(), code.end()), &reply);
         if (status != online::kOk || !resultLength(reply.data(), reply.size()))
         {
-            warn("[session] friend code %s: %s", code.c_str(), status == online::kNoSession ? "no session has it (or its game is another version)"
+            if (status == online::kOtherGame && reply.size() == online::kGameTagSize)
+            {
+                const char* what = online::gameTagDifference(online::game(), reply.data());
+                warn("[session] friend code %s: that match is hosted by a game that is not the same as this one: %s differ(s). Both players need "
+                     "the same version of the game and of Title Update 2", code.c_str(), what ? what : "nothing this game can name");
+                return false;
+            }
+            warn("[session] friend code %s: %s", code.c_str(), status == online::kNoSession ? "no session has it"
                  : status == online::kLimit ? "too many wrong codes from this address: the service makes it wait before the next try"
                  : status == online::kNoAnswer ? "the service did not answer" : "refused");
             return false;

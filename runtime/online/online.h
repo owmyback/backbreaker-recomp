@@ -12,6 +12,7 @@
 // is all the game or this code ever holds.
 //
 // The format is docs/online-protocol.md; tools/session_service.py is the service.
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -42,6 +43,7 @@ namespace online
     enum Status : uint8_t
     {
         kOk = 0, kBadRequest = 1, kNoSession = 2, kFull = 3, kNotMember = 4, kNotHost = 5, kLimit = 6,
+        kOtherGame = 7, // a friend code's session is another game's: the body is that game's tag
         kNoAnswer = 0xFF,
     };
 
@@ -51,6 +53,7 @@ namespace online
         std::string name;   // the gamertag other players see
         std::string identityFile; // where this installation's identity (its secret key) is kept
         std::string serviceKey;   // the service's public key, 64 hexadecimal characters: nothing is believed without it
+        std::array<uint8_t, 16> game{}; // which game this is (game_tag.h): the service keeps different ones apart
     };
 
     // Whether this build has online play at all (CMake's BB_ONLINE). False in every release until
@@ -70,6 +73,7 @@ namespace online
     uint32_t address(); // this game's virtual address, as the guest holds one (10.x.y.z = 0x0Axxyyzz)
     uint64_t xuid();    // this installation's online XUID
     const std::string& name();
+    const uint8_t* game(); // this game's tag, 16 bytes
     // Called (on the network thread) when connected() changes after start()
     void onConnectionChange(std::function<void(bool)> callback);
 
