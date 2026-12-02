@@ -224,7 +224,7 @@ Among them, `tests/test_session_service.py` runs the online session service
 (`tools/session_service.py`, docs/online-protocol.md) with made-up clients, a recorded socket and a
 clock the test moves: the way in (the cookie, the handshake, the first packet), what nobody gets
 without a game's keys, recorded packets, a game that changes address, who gets an answer, what a
-search finds, who may change a session, friend codes and the wait that wrong ones earn an
+search finds, what the "who's hosting" list holds and leaves out, who may change a session, friend codes and the wait that wrong ones earn an
 address, who is given a player's key, and the relay's rules (a packet passes only between two members of one session; nothing the
 service sends holds a player's real address).
 
@@ -235,7 +235,9 @@ them through Quick Match to a kickoff (about four minutes); with `--code` the fi
 a private match and the second joins by its friend code (about five), and with `--code-public`
 the second joins a match the first hosted by Quick Match the same way, and with `--code-late` it
 is given the code ten seconds after its Start press, at the main menu, as a player is who types
-it with the game running. With `--tamper` the
+it with the game running. With `--list` the first copy hosts by Quick Match, the test waits
+until the service's "who's hosting" file names it, and the second goes through Custom Match and
+joins it from the game's Hosted Games table (about six minutes). With `--tamper` the
 service is `tests/tampering_service.py`, whose relay sends every match packet twice, changes one
 in seven and adds packets of its own: the run passes when both games' logs count those as
 dropped before the game saw them and the match reached its kickoff all the same.

@@ -6,10 +6,12 @@ the encryption must do: nobody without a game's keys is answered, takes its plac
 recorded packet of its accepted a second time.
 
 Needs the `cryptography` package, as the service does."""
+import json
 import os
 import socket
 import struct
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
@@ -151,9 +153,10 @@ def parse_results(raw, count):
         sid, key = raw[:8], raw[8:24]
         host, xuid, op, oq, fp, fq, flags, n = struct.unpack_from('>IQBBBBIB', raw, 24)
         contexts = [struct.unpack_from('>II', raw, 45 + i * 8) for i in range(n)]
-        out.append({'id': sid, 'key': key, 'host': host, 'xuid': xuid, 'open': (op, oq), 'filled': (fp, fq),
-                    'flags': flags, 'contexts': contexts})
         raw = raw[45 + n * 8:]
+        name, raw = raw[1:1 + raw[0]].decode(), raw[1 + raw[0]:]
+        out.append({'id': sid, 'key': key, 'host': host, 'xuid': xuid, 'open': (op, oq), 'filled': (fp, fq),
+                    'flags': flags, 'contexts': contexts, 'name': name})
     assert raw == b'', 'nothing after the last result'
     return out
 
@@ -392,6 +395,97 @@ class ServiceTest(unittest.TestCase):
         other = self.player('Other', game=OTHER_GAME)
         self.assertEqual(other.search(), [], 'another executable')
         self.assertEqual(len(guest.search()), 1)
+
+    def test_a_result_names_its_host(self):
+        self.player('Hosty').create()
+        self.player('A name of 15 ch').create()
+        found = self.player('Guesty').search()
+        self.assertEqual([r['name'] for r in found], ['Hosty', 'A name of 15 ch'])
+
+    # ---- the "who's hosting" list ----
+    def test_the_list_has_open_public_matches_and_nothing_that_finds_a_player(self):
+        host = self.player('Hosty')
+        sid = host.create()
+        code = host.request(ss.OP_CODE, sid)[1].decode()
+        self.now += 125
+        ranked, private = self.player('Ranky'), self.player('Shy')
+        ranked.create(contexts=[(ss.CONTEXT_GAME_MODE, 0), (ss.CONTEXT_GAME_TYPE, 0)])
+        secret = private.create(public=0, private=2)
+        secret_code = private.request(ss.OP_CODE, secret)[1].decode()
+        listed = self.service.listing(1765000000.9)
+        self.assertEqual(listed, {
+            'updated': 1765000000, 'protocol': ss.PROTOCOL, 'matchmaking': True, 'online': 3, 'playing': 0,
+            'matches': [
+                {'host': 'Hosty', 'ranked': False, 'players': 1, 'slots': 2, 'minutes': 2, 'code': code},
+                {'host': 'Ranky', 'ranked': True, 'players': 1, 'slots': 2, 'minutes': 0, 'code': ''},
+            ]})
+        text = json.dumps(listed)
+        self.assertNotIn(secret_code, text)
+        for p in (host, ranked, private):
+            for found in (p.where[0], f'{p.xuid:016x}', f'{p.xuid}', f'{p.vaddr}', '10.', noise.public_bytes(p.key).hex(),
+                          noise.public_bytes(p.match).hex(), p.game.hex()):
+                self.assertNotIn(found, text.lower())
+        for s in self.service.sessions.values():
+            self.assertNotIn(s.sid.hex(), text.lower())
+            self.assertNotIn(s.key.hex(), text.lower())
+
+    def test_a_full_or_started_match_leaves_the_list(self):
+        host, guest, sid = self.pair()
+        wide = self.player('Wide')
+        wide_sid = wide.create(public=4)
+        self.assertEqual([m['host'] for m in self.service.listing(0)['matches']], ['Wide'], 'the full one is not listed')
+        self.assertEqual(guest.request(ss.OP_LEAVE, sid)[0], ss.OK)
+        self.assertEqual([m['host'] for m in self.service.listing(0)['matches']], ['Hosty', 'Wide'])
+        wide.request(ss.OP_STATE, wide_sid + b'\1')
+        listed = self.service.listing(0)
+        self.assertEqual(([m['host'] for m in listed['matches']], listed['playing']), (['Hosty'], 1))
+        self.now += ss.CLIENT_TIMEOUT + 1
+        self.service.expire()
+        self.assertEqual(self.service.listing(0)['matches'], [], 'a host that went silent is not listed')
+
+    def test_the_list_is_no_longer_than_its_limit(self):
+        for i in range(ss.MAX_LISTED + 3):
+            self.player(f'Host{i}').create()
+        listed = self.service.listing(0)
+        self.assertEqual(len(listed['matches']), ss.MAX_LISTED)
+        self.assertEqual(listed['matches'][0]['host'], 'Host0', 'the oldest first')
+
+    def test_the_list_file_is_written_whole_and_not_more_often_than_it_should_be(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'hosting.json')
+            self.service.list_file = path
+            self.service.publish(wall=50)
+            with open(path, encoding='ascii') as f:
+                self.assertEqual(json.load(f)['matches'], [])
+            self.player('Hosty').create()
+            self.now += ss.LIST_EVERY - 1
+            self.service.publish(wall=51)
+            with open(path, encoding='ascii') as f:
+                self.assertEqual(json.load(f)['updated'], 50, 'not yet')
+            self.now += 1
+            self.service.publish(wall=52)
+            with open(path, encoding='ascii') as f:
+                listed = json.load(f)
+            self.assertEqual((listed['updated'], [m['host'] for m in listed['matches']]), (52, ['Hosty']))
+            self.assertEqual(os.listdir(folder), ['hosting.json'], 'no part of a list is left lying about')
+
+    def test_without_matchmaking_nobody_is_found_or_listed_and_codes_still_work(self):
+        self.service.matchmaking = False
+        host = self.player('Hosty')
+        sid = host.create()
+        code = host.request(ss.OP_CODE, sid)[1]
+        friend = self.player('Friend')
+        self.assertEqual(friend.search(), [])
+        listed = self.service.listing(0)
+        self.assertEqual((listed['matchmaking'], listed['matches']), (False, []))
+        status, reply = friend.request(ss.OP_RESOLVE, code)
+        self.assertEqual((status, parse_results(reply, 1)[0]['id']), (ss.OK, sid))
+        self.assertEqual(friend.request(ss.OP_JOIN, sid)[0], ss.OK)
+        self.assertEqual(friend.request(ss.OP_LEAVE, sid)[0], ss.OK)
+        third = self.player('Third')
+        self.assertEqual(third.search(), [], 'an open match, and still not found')
+        self.service.matchmaking = True
+        self.assertEqual(len(third.search()), 1)
 
     def test_join_then_full_then_gone_from_search(self):
         host, guest, sid = self.pair()

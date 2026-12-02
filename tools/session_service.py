@@ -18,6 +18,7 @@ needs (docs/multiplayer.md, "Security").
 """
 import argparse
 import hashlib
+import json
 import os
 import secrets
 import signal
@@ -69,6 +70,8 @@ MAX_QOS = 512             # the game publishes 63 to 71 bytes
 MAX_NAME = 15             # a gamertag
 MAX_CLIENTS = 256
 MAX_RESULTS = 14          # what the game asks for
+MAX_LISTED = 100          # matches in the "who's hosting" list
+LIST_EVERY = 5.0          # seconds between writes of the list
 MAX_REPLY = 1290          # a reply's body: with its packet around it, one datagram that needs no fragmenting
 MAX_CONTEXTS = 32         # a session's contexts (the game sets 7)
 CONTEXT_GAME_TYPE, CONTEXT_GAME_MODE = 0x800A, 0x800B  # ranked or standard; 11v11 or Tackle Alley
@@ -177,8 +180,13 @@ class Session:
 
 
 class Service:
-    def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0):
+    def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None):
         self.sock, self.verbose, self.clock = sock, verbose, clock
+        # Off: no search finds anything and the list is empty, so nobody meets a stranger. Friend
+        # codes go on working. The switch for the day a hole in the game's own network code is
+        # known and not yet fixed (docs/multiplayer.md, "Security").
+        self.matchmaking = matchmaking
+        self.list_file, self.listed_at = list_file, None
         self.key = key       # this service's secret key; games are given the public one beforehand
         self.min_revision = min_revision  # a game whose online code is older is told to update (a hole known in it)
         self.cookie_keys = [secrets.token_bytes(32), secrets.token_bytes(32)]  # current, previous
@@ -223,6 +231,36 @@ class Service:
             del self.by_where[c.where]
         self.by_static.pop(c.static, None)
         self.by_vaddr.pop(c.vaddr, None)
+
+    def listing(self, wall):
+        """The "who's hosting" list, for people who are not in the game: the public matches that
+        can be joined, oldest first. A host's name, how long it has been hosting and its friend
+        code; never an address, an XUID, a session's id or key, and nothing of a private match
+        or of one that has started beyond their number."""
+        now = self.clock()
+        matches, playing = [], 0
+        for s in sorted(self.sessions.values(), key=lambda s: s.created):
+            op, oq, fp, fq = s.open_slots()
+            if s.started:
+                playing += 1
+            elif self.matchmaking and op > 0 and len(matches) < MAX_LISTED:
+                matches.append({'host': s.host.name, 'ranked': s.kind == 0, 'players': fp + fq, 'slots': s.public + s.private,
+                                'minutes': int((now - s.created) // 60), 'code': s.code or ''})
+        return {'updated': int(wall), 'protocol': PROTOCOL, 'matchmaking': self.matchmaking, 'online': len(self.by_index),
+                'playing': playing, 'matches': matches}
+
+    def publish(self, wall=None):
+        """Writes the list to --list-file, whole or not at all (a web server serves the file: the
+        service itself listens to nothing but its UDP socket)."""
+        now = self.clock()
+        if not self.list_file or (self.listed_at is not None and now - self.listed_at < LIST_EVERY):
+            return
+        self.listed_at = now
+        text = json.dumps(self.listing(time.time() if wall is None else wall), separators=(',', ':'))
+        part = self.list_file + '.part'
+        with open(part, 'w', encoding='ascii') as f:
+            f.write(text)
+        os.replace(part, self.list_file)
 
     def expire(self):
         now = self.clock()
@@ -432,10 +470,12 @@ class Service:
 
     def result(self, s):
         """A search result: id, key, the host's virtual address and XUID, the four slot counts, flags,
-        then the session's contexts (a count, and for each its id and value)."""
+        then the session's contexts (a count, and for each its id and value), then the host's name
+        (its length, and the name)."""
         op, oq, fp, fq = s.open_slots()
+        name = s.host.name.encode()
         return (s.sid + s.key + struct.pack('>IQBBBBIB', s.host.vaddr, s.host.xuid, op, oq, fp, fq, s.flags, len(s.contexts))
-                + b''.join(struct.pack('>II', i, v) for i, v in s.contexts))
+                + b''.join(struct.pack('>II', i, v) for i, v in s.contexts) + bytes([len(name)]) + name)
 
     def member_session(self, c, sid):
         s = self.sessions.get(bytes(sid))
@@ -493,7 +533,7 @@ class Service:
         if op == OP_SEARCH:
             mode, kind, limit = struct.unpack_from('>IIB', body)
             found = [s for s in self.sessions.values()
-                     if s.mode == mode and s.kind == kind and s.host.game == c.game and not s.started
+                     if self.matchmaking and s.mode == mode and s.kind == kind and s.host.game == c.game and not s.started
                      and s.open_slots()[0] > 0 and c.vaddr not in s.members]
             found.sort(key=lambda s: s.created)
             results = []
@@ -620,6 +660,11 @@ def main(service_class=None):
                     help="this service's secret key; made on the first run (default: session_service.key in the current folder)")
     ap.add_argument('--min-revision', type=int, default=0,
                     help="games whose online code is older than this revision (kRevision in runtime/online/online.h) are told to update")
+    ap.add_argument('--list-file', metavar='FILE',
+                    help='write the "who\'s hosting" list there as JSON every few seconds, for a web server to serve '
+                         '(tools/hosting_page); the public matches only, no addresses')
+    ap.add_argument('--no-matchmaking', action='store_true',
+                    help='no search finds a match and the list is empty: players meet by friend code only')
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
     if not 0 <= args.min_revision <= 0xFFFF:
@@ -632,7 +677,10 @@ def main(service_class=None):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.bind, args.port))
     sock.settimeout(1.0)
-    service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision)
+    service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision,
+                                         matchmaking=not args.no_matchmaking, list_file=args.list_file)
+    if args.no_matchmaking:
+        service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
     service.log(f'public key: {noise.public_bytes(key).hex()}')
     last_expiry = time.monotonic()
@@ -659,6 +707,7 @@ def main(service_class=None):
                 last_expiry = now
                 try:
                     service.expire()
+                    service.publish()
                 except Exception:  # pylint: disable=broad-except
                     service.log(f'expiring failed; the service goes on:\n{traceback.format_exc()}')
     except KeyboardInterrupt:

@@ -1045,8 +1045,9 @@ Planned parts:
    to find a match: a friend code (through the game's own invite flow), quick match as the
    original had, and, as part 5, a "who's hosting" list. A check on join of the executable, the
    update's archive, the mods folder and the protocol version.
-5. The "who's hosting" list outside the game (web, launcher or overlay), and the game's own
-   Hosted Games table, which its Custom Match menu leads to when a search has results.
+5. The "who's hosting" list: the game's own Hosted Games table, which its Custom Match menu
+   leads to when a search has results, and a web page outside the game. Built 2026-12-02
+   (docs/multiplayer.md); the page goes up with the public service.
 6. Later, if at all: voice; stats and leaderboards, labelled unverified (anyone can claim any
    XUID, and the host controls the match).
 

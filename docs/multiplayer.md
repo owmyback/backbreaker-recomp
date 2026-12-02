@@ -264,7 +264,11 @@ and settings and publishes the session again, and Leave Session asks first.
   nothing found, offers to search again or to create a match. The game's own list of hosted
   games (`AvailableMatches.xui`, the Hosted Games table) is the screen for a search with
   results, so it is reachable, behind Custom Match, and a session service that answers the
-  search fills it. Not seen yet: the search here always came back empty.
+  search fills it. Seen 2026-12-02 with a second copy hosting: AVAILABLE MATCHES, a table with
+  HOST, RANK, QTR LENGTH and QOS, the lobby's game type, stadium and condition beside it, and
+  Join on A. The host's name is the result's `X_PROPERTY_GAMER_HOSTNAME` (0x40008109, a wide
+  string; `sub_826783E8` looks for it), the rest is from the host's QoS payload. View Gamer
+  Card (Y) is `XamShowGamerCardUIForXUID`.
 - **Ranked Match** is the same with game type 0 and flags 0x43F (arbitration added). Starting a
   ranked session runs the arbitration steps first (`sub_82672B48`: `XSessionArbitrationRegister`
   on the host, then on each client); starting a player match does not.
@@ -403,10 +407,11 @@ Three ways (decided 2026-12-01):
    online, which is why it comes first.
 2. **Quick match**, the original's menu option: the game asks who is hosting and joins, or hosts
    and waits. The service answers the question.
-3. **A "who's hosting" list** outside the game (a web page, the launcher, or the overlay: to
-   decide), showing open public sessions without any address. Joining from it starts the game
-   into that session by the same invite path. If the game's own Hosted Games table is reachable
-   in its menus (#109), the service fills it as well.
+3. **A "who's hosting" list**, in two places. In the game it is the game's own Hosted Games
+   table, behind Custom Match (#109): the service's search fills it, and Join is the game's.
+   Outside the game it is a web page that shows the open public sessions without any address,
+   each with its friend code: a player sees that someone is hosting before starting the game,
+   and joins from the game's table or with the code.
 
 ### Compatibility check
 
@@ -510,8 +515,23 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   match packet, changes one in seven and adds its own (`scripts/online_test.sh --tamper`): both
   games drop all of it and the match goes on.
 
+- **The "who's hosting" list** (the same day). In the game: Custom Match, Search, and the game's
+  own Hosted Games table lists the open public matches of the same game with their hosts' names
+  (the service now sends a host's name with each session, and the runtime hands it to the game
+  as the property its table reads); A joins. View Gamer Card there says that there are none.
+  Outside the game: the service writes the list to a file every five seconds (`--list-file`),
+  and `tools/hosting_page` is a page that shows it: host's name, players, how long, friend
+  code. The file has no address, XUID, session id or key in it, nothing of a private match, and
+  of a match being played only that there is one. Run: `scripts/online_test.sh --list` (the
+  first copy is listed in the file, the second finds it in the table and joins, and they play),
+  and the page in a browser with a made-up list. Not done: the page is not hosted anywhere (the
+  public service isn't either), and a name on it is whatever its player typed.
+- **Matchmaking can be switched off** at the service (`--no-matchmaking`): no search finds a
+  match and the list is empty, so nobody meets a stranger, and friend codes go on working. For
+  the day a hole in the game's own network code is known and not yet fixed.
+
 What it does not have yet, all of it step 3:
-- **The "who's hosting" list** and a measured ping.
+- **A measured ping**: the QOS bars in the table are the same for every match.
 - **A public service's hardening**: it has the handshake, the cookie that makes a game prove its
   address first, and its limits, and still runs as one Python process that a flood can slow.
 
@@ -778,7 +798,8 @@ All of it waits until the game is complete offline. The issues carry the label
 3. **Internet play** (#223): the project's session service and relay, encryption end to end,
    friend codes, quick match, the compatibility check. The sandbox (#213) and the fuzzing (#214)
    come before a public instance.
-4. **The "who's hosting" list**, and the game's own Hosted Games table if its menus reach it.
+4. **The "who's hosting" list**: the game's own Hosted Games table, and a web page (built; the
+   page is hosted with the public service).
 5. **Later, if at all**: voice, stats and leaderboards (unverified), friends.
 
 ## Open questions

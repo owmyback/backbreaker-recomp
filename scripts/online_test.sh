@@ -3,7 +3,7 @@
 # LAN proof): the Xbox LIVE menu, the pregame lobby, team select, the coin toss and the kickoff.
 # Needs the Title Update 2 build and a saved profile; nothing leaves this computer.
 #
-#   scripts/online_test.sh [--code|--code-public|--code-late|--tamper] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
+#   scripts/online_test.sh [--code|--code-public|--code-late|--list|--tamper] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
 #
 # Without a mode, by Quick Match: the first copy finds no session and hosts; the second starts 20
 # seconds later, finds it and joins. With --code, by friend code: the first copy creates a private
@@ -11,7 +11,10 @@
 # the game takes as an accepted invitation. With --code-public the same, into a public match: the
 # first copy hosts by Quick Match. With --code-late the same again, but the second copy is given
 # the code ten seconds after its Start press, at the main menu: as a player is who types it with
-# the game already running. With --tamper, Quick Match through a relay that repeats every
+# the game already running. With --list, by the "who's hosting" list: the first copy hosts by
+# Quick Match, the test waits until the service's list file (--list-file) names it, and the
+# second copy goes to Custom Match, searches, and joins the match in the game's Hosted Games
+# table. With --tamper, Quick Match through a relay that repeats every
 # match packet, changes some and adds its own (tests/tampering_service.py): passes when both
 # games dropped those and the match went on all the same.
 #
@@ -28,6 +31,7 @@ case "${1:-}" in
     --code) mode=private; shift ;;
     --code-public) mode=public; shift ;;
     --code-late) mode=late; shift ;;
+    --list) mode=list; shift ;;
     --tamper) mode=tamper; shift ;;
 esac
 BUILD=${1:-build-tu2}
@@ -48,7 +52,7 @@ PYTHON=${ONLINE_TEST_PYTHON:-python3}
     { echo "$PYTHON has no 'cryptography' package, which the session service needs (pip install cryptography, or set ONLINE_TEST_PYTHON)" >&2; exit 2; }
 service_script=tools/session_service.py
 [ "$mode" = tamper ] && service_script=tests/tampering_service.py
-"$PYTHON" "$service_script" --port 0 --key-file "$OUT/service.key" --verbose >"$OUT/service.log" 2>&1 &
+"$PYTHON" "$service_script" --port 0 --key-file "$OUT/service.key" --list-file "$OUT/hosting.json" --verbose >"$OUT/service.log" 2>&1 &
 service=$!
 trap 'kill $service 2>/dev/null' EXIT
 port=
@@ -91,28 +95,50 @@ else
     else
         host="$menu,a@50" # Quick Match finds nothing and hosts
     fi
-    total=$((140 + PLAY))
-    run host Hosty "$host,left@135,a@138$(presses 143 $((total - 10)))" "$total" "" &
+    # When the second copy is in the lobby, counted from the first one's start: the list's way is
+    # the longest (the menus, a search, the table)
+    lobby=135
+    [ $mode = list ] && lobby=165
+    total=$((lobby + 5 + PLAY))
+    run host Hosty "$host,left@$lobby,a@$((lobby + 3))$(presses $((lobby + 8)) $((total - 10)))" "$total" "" &
     first=$!
     started=$SECONDS
-    code=
-    for _ in $(seq 240); do
-        code=$(sed -n 's/.*this session.s friend code: \([A-Z0-9]*\).*/\1/p' "$OUT/host.log" 2>/dev/null | head -1)
-        [ -n "$code" ] && break
-        sleep 0.5
-    done
-    if [ -z "$code" ]; then
-        echo "FAIL  the first copy's log has no friend code after two minutes ($OUT/host.log)"
-        wait $first
-        exit 1
-    fi
-    echo "ok    the first copy's match has a friend code"
-    # Start is the second copy's only press before the lobby: the invitation takes it there
-    left=$((total - (SECONDS - started)))
-    if [ $mode = late ]; then
-        run client Friendy "a@20,right@52,a@55$(presses 60 $((left - 10)))" "$left" "--online-join $code@30" &
+    if [ $mode = list ]; then
+        found=
+        for _ in $(seq 240); do
+            grep -q '"host":"Hosty"' "$OUT/hosting.json" 2>/dev/null && { found=1; break; }
+            sleep 0.5
+        done
+        if [ -z "$found" ]; then
+            echo "FAIL  the service's list has no match of the first copy's after two minutes ($OUT/hosting.json)"
+            wait $first
+            exit 1
+        fi
+        cp "$OUT/hosting.json" "$OUT/hosting-listed.json" # the file itself goes on changing
+        echo "ok    the service's list names the first copy's match"
+        left=$((total - (SECONDS - started)))
+        # Custom Match, Search, then Join on the one match in the Hosted Games table
+        run client Clienty "$menu,down@50,a@53,a@60,a@68,right@82,a@85$(presses 90 $((left - 10)))" "$left" "" &
     else
-        run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "--online-join $code" &
+        code=
+        for _ in $(seq 240); do
+            code=$(sed -n 's/.*this session.s friend code: \([A-Z0-9]*\).*/\1/p' "$OUT/host.log" 2>/dev/null | head -1)
+            [ -n "$code" ] && break
+            sleep 0.5
+        done
+        if [ -z "$code" ]; then
+            echo "FAIL  the first copy's log has no friend code after two minutes ($OUT/host.log)"
+            wait $first
+            exit 1
+        fi
+        echo "ok    the first copy's match has a friend code"
+        # Start is the second copy's only press before the lobby: the invitation takes it there
+        left=$((total - (SECONDS - started)))
+        if [ $mode = late ]; then
+            run client Friendy "a@20,right@52,a@55$(presses 60 $((left - 10)))" "$left" "--online-join $code@30" &
+        else
+            run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "--online-join $code" &
+        fi
     fi
     wait $first $!
 fi
@@ -138,6 +164,15 @@ fi
 check host.log '\[session\] hosting session' "the first copy hosts"
 if [ $mode = quick ] || [ $mode = tamper ]; then
     check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"
+elif [ $mode = list ]; then
+    if grep -Eq '127\.0\.0\.1|"10\.|[0-9A-Fa-f]{16}' "$OUT/hosting-listed.json"; then
+        echo "FAIL  the list has an address or an identifier in it ($OUT/hosting-listed.json)"
+        failed=1
+    else
+        echo "ok    the list has no address and no identifier in it"
+    fi
+    check client.log '\[session\] search: 1 session' "the second copy's Custom Match finds it"
+    check client.log 'QoS lookup completed' "and asks the service about the match for the Hosted Games table"
 else
     if [ $mode = private ]; then
         check host.log '\[session\] hosting session .* 0 public and 2 private' "its session is private"

@@ -1636,6 +1636,15 @@ into a PNG and exits. Notices are `kernel::postNotice` (`runtime/kernel/xam_keyb
 which the overlay polls as it does the game's keyboard requests; the runtime's own question is
 `kernel::askText`, and the friend code's is `kernel::askFriendCode` (`runtime/kernel/xsession.cpp`).
 
+**The list of hosted matches** is the game's own: Xbox LIVE, Exhibition, Player Match, Custom
+Match, then Search (A) shows AVAILABLE MATCHES, with every open public match of the same game
+that the service knows; A joins the one under the cursor. The runtime's part is small: a search
+result now carries its host's name, which `writeResults` (`runtime/kernel/xsession.cpp`) hands
+to the game as the result's one property, `X_PROPERTY_GAMER_HOSTNAME`, a wide string in the
+game's own result buffer after the contexts. Without it the HOST column is empty. View Gamer
+Card (Y, `XamShowGamerCardUIForXUID`) gets a notice that there are none. The same matches
+outside the game: docs/online-protocol.md, "The 'who's hosting' list".
+
 In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
 `online_server=HOST[:PORT]` does what `--online` does, `online_server_key=` what `--online-key`
 does, and `online_name=` what `--online-name` does. `online` is 0 unless the player sets it, because 1 means every start of the game contacts

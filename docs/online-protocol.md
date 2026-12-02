@@ -159,7 +159,8 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 
 A session in a reply: id (8), key (16), u32 the host's virtual address, u64 the host's XUID, u8 open
 public slots, u8 open private slots, u8 filled public slots, u8 filled private slots, u32 flags, u8
-number of contexts, then u32 id and u32 value for each.
+number of contexts, then u32 id and u32 value for each, then u8 the length of the host's name and
+the name (what the game's Hosted Games table shows under HOST).
 
 - **Contexts** are what the host's game set with `XUserSetContext` before it made the session:
   the game mode (0x800B) and the game type (0x800A, ranked or standard) among them. Search matches
@@ -233,10 +234,38 @@ is in it. It keeps them in memory while the game is connected and writes names, 
 addresses and session ids to its log; it never writes a real address or a key anywhere. Its own
 secret key is in a file only its owner can read (`--key-file`).
 
+## The "who's hosting" list
+
+With `--list-file FILE` the service writes the open public matches to that file every five
+seconds, as JSON, whole or not at all (it writes `FILE.part` and renames it). It is the only thing
+the service gives to anyone who is not a game with a handshake behind it, and the service still
+listens to nothing but its UDP socket: a web server serves the file.
+
+    {"updated":1796235794,"protocol":2,"matchmaking":true,"online":1,"playing":0,
+     "matches":[{"host":"Hosty","ranked":false,"players":1,"slots":2,"minutes":0,"code":"DAMMGP"}]}
+
+- `updated` is the time it was written (Unix seconds): a reader that sees an old one knows the
+  service is down. `online` is the number of games connected, `playing` the number of matches
+  that have started.
+- `matches` are the sessions a search could find: public, with an open slot, not started; the
+  oldest first, 100 at most. `host` is the name the host's player typed (printable ASCII, 15
+  characters at most: a page must still put it in as text, never as HTML), `minutes` how long
+  the session has existed, `code` its friend code once the host's game has asked for one.
+- What is never in it: a real or virtual address, an XUID, a session's id or key, a game's tag
+  or keys, a private match or its code, and who is in a match that has started.
+- `matchmaking` is false when the service runs with `--no-matchmaking`: then no search finds a
+  session and `matches` is empty, while friend codes work as before.
+
+`tools/hosting_page` is a page for it: `index.html`, `hosting.css` and `hosting.js`, to be served
+from one folder with the list as `hosting.json` beside them. It reads the list every ten seconds,
+loads nothing from anywhere else (its Content-Security-Policy allows only its own folder), and
+says so when the list is more than a minute old.
+
 ## Running it
 
     pip install cryptography          # or the system's python3-cryptography
-    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--verbose]
+    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N]
+                             [--list-file FILE] [--no-matchmaking] [--verbose]
 
 It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
 (`session_service.key` in the current folder) and prints the public half:

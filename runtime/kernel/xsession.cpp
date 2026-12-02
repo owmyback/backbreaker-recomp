@@ -46,7 +46,10 @@ namespace
     constexpr uint32_t kContextGameType = 0x800A, kContextGameMode = 0x800B;
     constexpr uint32_t kSessionInfoSize = 60;   // XSESSION_INFO { XNKID id; XNADDR host; XNKEY key }
     constexpr uint32_t kSearchResultSize = 0x5C; // XSESSION_SEARCHRESULT
-    constexpr size_t kServiceResultSize = 45;   // a session as the service describes it, before its contexts
+    constexpr size_t kServiceResultSize = 45;   // a session as the service describes it, before its contexts and its host's name
+    constexpr uint32_t kPropertySize = 24;       // XUSER_PROPERTY { u32 id; XUSER_DATA { u8 type; union at +8 } }
+    constexpr uint32_t kPropertyHostName = 0x40008109; // X_PROPERTY_GAMER_HOSTNAME: the host's gamertag, a wide string
+    constexpr uint8_t kDataTypeUnicode = 4;
     constexpr size_t kMaxContexts = 32;
 
     enum class State : uint32_t { Lobby, Registration, InGame, Reporting, Deleted };
@@ -146,17 +149,20 @@ namespace
     }
 
     // The length of the session at `r` in a reply (its fixed part, a count and that many
-    // contexts of 8 bytes), or 0 when the reply ends before it does
+    // contexts of 8 bytes, then a length and the host's name), or 0 when the reply ends before
+    // it does
     size_t resultLength(const uint8_t* r, size_t left)
     {
         if (left < kServiceResultSize || r[44] > kMaxContexts) return 0;
-        const size_t n = kServiceResultSize + size_t(r[44]) * 8;
+        const size_t contexts = kServiceResultSize + size_t(r[44]) * 8;
+        if (contexts + 1 > left || r[contexts] > online::kMaxName) return 0;
+        const size_t n = contexts + 1 + r[contexts];
         return n <= left ? n : 0;
     }
 
     // One search result into the game's XSESSION_SEARCHRESULT. Its contexts (XUSER_CONTEXT
     // { u32 id; u32 value }, the same bytes as the service sends) go to `contexts`, space for them
-    // permitting: the game takes the game mode and type of the session it joins from there.
+    // permitting: the game takes the game mode and type of a session it found by a search from there.
     void writeResult(uint32_t at, const uint8_t* r, uint32_t contexts, uint32_t contextCount)
     {
         const uint32_t hostAddress = online::get32(r + 24);
@@ -173,12 +179,38 @@ namespace
             write32(at + 0x50, contextCount); // after the properties' count at 0x4C; their pointer is 0x54
             write32(at + 0x58, contexts);
         }
-        // No properties: the game reads what else it shows from the host's QoS payload
+    }
+
+    // The host's name as the one property of a result: the game's Hosted Games table (Custom
+    // Match) looks for X_PROPERTY_GAMER_HOSTNAME among a result's properties (sub_826783E8) and
+    // shows nothing under HOST without it. The rest of what the table shows comes from the
+    // host's QoS payload. `at` is 8-aligned space of propertySpace(length) bytes.
+    uint32_t propertySpace(size_t nameLength) { return kPropertySize + uint32_t((nameLength + 1) * 2 + 7) / 8 * 8; }
+    void writeHostName(uint32_t result, uint32_t at, const uint8_t* name, size_t length)
+    {
+        const uint32_t text = at + kPropertySize;
+        write32(at + 0, kPropertyHostName);
+        write8(at + 8, kDataTypeUnicode);
+        write32(at + 16, uint32_t((length + 1) * 2)); // bytes, with the terminator
+        write32(at + 20, text);
+        for (size_t i = 0; i < length; i++) write16(text + uint32_t(i) * 2, name[i] >= 0x20 && name[i] < 0x7F ? name[i] : '?');
+        write16(text + uint32_t(length) * 2, 0);
+        write32(result + 0x4C, 1);
+        write32(result + 0x54, at);
     }
 
     // XSESSION_SEARCHRESULT_HEADER { u32 count; XSESSION_SEARCHRESULT* results }, then the results,
-    // then their contexts. `results` is `count` sessions as the service sent them, `left` bytes.
-    uint32_t writeResults(uint32_t buffer, uint32_t size, const uint8_t* results, size_t left, size_t count)
+    // then (`extras`) for each its contexts and its one property, as far as the game's buffer has
+    // room. `results` is `count` sessions as the service sent them, `left` bytes.
+    //
+    // A search by ID gets no extras, and must not: there the game reads the session's contexts
+    // and properties out of the host's QoS payload into arrays of its own (sub_82678000), puts
+    // those into the result, and when it is done frees whatever the result points to
+    // (sub_8266D9B8: the contexts, each property's data, the properties). A pointer of ours left
+    // in the result, as happens when the payload names no contexts or no properties, would be
+    // freed as a block of the game's heap, which it is not. Seen as a crash of the joining game
+    // the day a result first carried a property.
+    uint32_t writeResults(uint32_t buffer, uint32_t size, const uint8_t* results, size_t left, size_t count, bool extras)
     {
         if (!buffer || size < 8 || !fill(buffer, 0, size)) return ERROR_INVALID_PARAMETER;
         count = std::min<size_t>(count, (size - 8) / kSearchResultSize);
@@ -187,10 +219,17 @@ namespace
         {
             const size_t n = resultLength(results, left);
             if (!n) break; // the reply is shorter than it says
-            uint32_t contextCount = results[44];
+            uint32_t contextCount = extras ? results[44] : 0;
             if (uint64_t(contexts) + contextCount * 8 > uint64_t(buffer) + size) contextCount = 0;
             writeResult(buffer + 8 + written * kSearchResultSize, results, contexts, contextCount);
             contexts += contextCount * 8;
+            const uint8_t* name = results + kServiceResultSize + size_t(results[44]) * 8;
+            const uint32_t property = (contexts + 7) & ~7u;
+            if (extras && name[0] && uint64_t(property) + propertySpace(name[0]) <= uint64_t(buffer) + size)
+            {
+                writeHostName(buffer + 8 + written * kSearchResultSize, property, name + 1, name[0]);
+                contexts = property + propertySpace(name[0]);
+            }
             results += n;
             left -= n;
             written++;
@@ -482,9 +521,9 @@ namespace
         return ask(overlapped, online::kSearch, std::move(body), [results, size](uint8_t status, const uint8_t* r, size_t n) {
             const size_t count = status == online::kOk && n >= 1 ? r[0] : 0;
             if (status != online::kOk) warn("[session] the search got no answer (status %u): no sessions found", status);
-            else info("[session] search: %zu session(s) found", count);
+            else info("[session] search: %zu session(s) found (the game's buffer is %u bytes)", count, size);
             // A search that could not be made finds nothing: the game then offers to host
-            return writeResults(results, size, count ? r + 1 : nullptr, count ? n - 1 : 0, count);
+            return writeResults(results, size, count ? r + 1 : nullptr, count ? n - 1 : 0, count, true);
         });
     }
 
@@ -498,7 +537,7 @@ namespace
         return ask(overlapped, online::kSearchId, std::move(body), [results, size](uint8_t status, const uint8_t* r, size_t n) {
             const size_t count = status == online::kOk && resultLength(r, n) ? 1 : 0;
             info("[session] search by ID: %s", count ? "found" : "not found");
-            return writeResults(results, size, r, n, count);
+            return writeResults(results, size, r, n, count, false);
         });
     }
 }
@@ -727,6 +766,16 @@ GUEST_IMPORT(XamShowFriendsUI)
     info("[session] Invite Friends: friend code %s shown", code.c_str());
     kernel::postNotice({ "FRIEND CODE  " + kernel::spoken(code),
                          "Copied. Your friend presses F2 (or Guide, then Y) and enters it.", kernel::spoken(code) });
+}
+
+// u32 XamShowGamerCardUIForXUID(u32 UserIndex, XUID Player): View Gamer Card in the Hosted Games
+// table and the lobby. A player here is a name and nothing more, so there is no card to show.
+GUEST_IMPORT(XamShowGamerCardUIForXUID)
+{
+    ctx.r3.u64 = 0;
+    if (!online::connected()) return;
+    info("[session] View Gamer Card: there are none");
+    kernel::postNotice({ "NO GAMER CARD", "Players here have a name and nothing else to show.", {} });
 }
 
 GUEST_IMPORT(XamSessionCreateHandle)
