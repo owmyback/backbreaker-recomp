@@ -57,7 +57,22 @@ namespace settings
         // buffer. Auto is Import for now: it is there so the default can change per graphics card
         // without changing what a player chose. Windowed runs only; --memory-export overrides it.
         MemoryExport memoryExport = MemoryExport::Auto;
+        // Online play (roadmap phase 12; docs/multiplayer.md). Off unless the player turns it on,
+        // because on means every start of the game contacts the session service that
+        // online_server names (host or host:port; there is no default: the project runs none
+        // yet). online_name is what other players see: 1 to 15 printable ASCII characters,
+        // "Player" without one. Windowed runs only; --online and --online-name override them for
+        // one run.
+        bool online = false;
+        std::string onlineName;
+        std::string onlineServer;
     };
+
+    constexpr size_t kMaxOnlineName = 15, kMaxOnlineServer = 100;
+    // What online_name and online_server may hold, so that neither a name with control characters
+    // reaches other players nor anything but a host name and a port reaches the name lookup
+    bool validOnlineName(const std::string& text);
+    bool validOnlineServer(const std::string& text);
 
     // No file or no key: the defaults above. A value out of range gets a warning and the nearest
     // valid one (for fps, the default). Keys may have spaces around them (the file is edited by hand).

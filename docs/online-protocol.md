@@ -91,6 +91,14 @@ number of contexts, then u32 id and u32 value for each.
 - **Search** returns sessions of the same game tag that are not started, have an open public slot
   and that the asker isn't in, oldest first, 14 at most. A session with only private slots is never
   found: it is joined by its code.
+- **Friend codes** are six characters of 31 (no 0, O, 1, I or L), made by the service when the host
+  asks; any session can have one, public ones too. Five wrong codes from one address cost nothing.
+  Each one after that makes the address wait before any code of its is looked at again: 2
+  seconds, then 4, doubling to ten minutes; until then every "resolve" from it is answered with
+  status 6, right or wrong, so a wait can't be used to go on guessing. A right code doesn't reset
+  the count; an hour without a wrong one does. The count is by address, so people behind one
+  address share it, and until a game has to prove its address (the encrypted handshake of the
+  next version) someone who forges a player's address can make that player wait.
 - **The QoS payload** is what the host's game hands `XNetQosListen`: the host's and joined players'
   XUIDs and, for a session joined by invitation, its flags and slots. The game reads it from the
   QoS result before it joins (docs/multiplayer.md, "What the menus ask the system for").

@@ -206,13 +206,14 @@ The tools' own tests (`tests/test_*.py`; `tests/test_pkd.py` for `tools/pkd.py`)
 Among them, `tests/test_session_service.py` runs the online session service
 (`tools/session_service.py`, docs/online-protocol.md) with made-up clients, a recorded socket and a
 clock the test moves: who gets an answer, what a search finds, who may change a session, friend
-codes, and the relay's rules (a packet passes only between two members of one session; nothing the
+codes and the wait that wrong ones earn an address, and the relay's rules (a packet passes only between two members of one session; nothing the
 service sends holds a player's real address).
 
 With game files and the Title Update 2 build, `scripts/online_test.sh` starts that service and two
 headless copies of the game, each with its own user folder and a copy of `game/saves`, and takes
 them through Quick Match to a kickoff (about four minutes); with `--code` the first copy creates
-a private match and the second joins by its friend code (about five). It prints one line per check
+a private match and the second joins by its friend code (about five), and with `--code-public`
+the second joins a match the first hosted by Quick Match the same way. It prints one line per check
 (hosted, found, joined, started, match traffic heard on both sides, both ran to the end) and leaves
 the logs, the game's own network trace (`--game-log`) and two screenshots of each copy in the folder it
 names.

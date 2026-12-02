@@ -44,7 +44,10 @@ namespace online
     // Says hello to the service and waits for its answer, a few seconds at most. False when there
     // is none (the game then runs as it does offline). Once, before the game starts.
     bool start(const Config& config);
-    void stop(); // says goodbye; at exit
+    void stop(); // says goodbye and ends the thread
+    // Tells the service this game is leaving, so that its session ends now and not when the
+    // service has heard nothing for 20 seconds. Once; from every way the process ends.
+    void goodbye();
 
     bool connected();   // the service answered the hello and has been heard from lately
     uint32_t address(); // this game's virtual address, as the guest holds one (10.x.y.z = 0x0Axxyyzz)

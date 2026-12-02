@@ -55,6 +55,13 @@ REQUEST_BURST = 60
 HELLO_RATE = 5            # hellos a second from one address, so a flood can't fill the table
 CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'  # no 0/O, 1/I/L
 CODE_LENGTH = 6
+# Guessing codes: this many wrong ones from one address cost nothing, each one after that makes the
+# address wait (2 s, 4 s, ... up to ten minutes) before any code of its is looked at again. An hour
+# without a wrong one and it is forgotten. A right code doesn't reset the count: a guesser has one.
+CODE_FREE_TRIES = 5
+CODE_WAIT, CODE_WAIT_MAX = 2.0, 600.0
+CODE_FORGET = 3600.0
+MAX_GUESSERS = 4096
 
 # XSESSION_CREATE flags the service looks at
 FLAG_HOST = 0x01
@@ -130,6 +137,7 @@ class Service:
         self.sessions = {}   # 8-byte id -> Session
         self.codes = {}      # friend code -> Session
         self.hellos = {}     # address -> Bucket
+        self.guessers = {}   # address -> [wrong codes, no code looked at before, the last wrong one]
         self.stats = {'relayed': 0, 'dropped': 0, 'bytes': 0, 'largest': 0}
 
     def log(self, text):
@@ -159,6 +167,22 @@ class Service:
             self.drop_client(c, f'nothing from it for {CLIENT_TIMEOUT:.0f} s')
         for a in [a for a, b in self.hellos.items() if now - b.at > 60]:
             del self.hellos[a]
+        for a in [a for a, g in self.guessers.items() if now - g[2] > CODE_FORGET]:
+            del self.guessers[a]
+
+    def wrong_code(self, address, now):
+        g = self.guessers.get(address)
+        if g is None or now - g[2] > CODE_FORGET:
+            if len(self.guessers) >= MAX_GUESSERS:
+                del self.guessers[min(self.guessers, key=lambda a: self.guessers[a][2])]
+            g = self.guessers[address] = [0, 0.0, now]
+        g[0] += 1
+        g[2] = now
+        if g[0] > CODE_FREE_TRIES:
+            wait = min(CODE_WAIT * 2 ** min(g[0] - CODE_FREE_TRIES - 1, 16), CODE_WAIT_MAX)
+            g[1] = now + wait
+            if g[0] == CODE_FREE_TRIES + 1:
+                self.log(f'{g[0]} wrong friend codes from one address: it now waits between tries')
 
     def leave(self, c, s):
         s.members.pop(c.vaddr, None)
@@ -394,9 +418,13 @@ class Service:
             return OK, s.code.encode()
 
         if op == OP_RESOLVE:
+            g = self.guessers.get(c.where[0])
+            if g and now < g[1]:
+                return E_LIMIT, b''  # hit or miss, it isn't told: waiting must not be a way to keep guessing
             code = bytes(body[:CODE_LENGTH]).decode('ascii', 'replace').upper()
             s = self.codes.get(code)
             if s is None or s.host.game != c.game:
+                self.wrong_code(c.where[0], now)
                 return E_NO_SESSION, b''
             return OK, self.result(s)
 

@@ -1610,7 +1610,15 @@ proof"). The Title Update 2 build only.
 `--online HOST[:PORT]` connects to a session service before the game starts (three seconds at
 most; without an answer the game runs as it does offline, and the log says so). `--online-name` is
 the name other players see, 15 printable ASCII characters at most; without it, "Player".
-`--online-join CODE` joins the private match with that friend code once the game is up (below).
+`--online-join CODE` joins the match with that friend code once the game is up (below).
+
+In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
+`online_server=HOST[:PORT]` does what `--online` does, and `online_name=` what `--online-name`
+does. `online` is 0 unless the player sets it, because 1 means every start of the game contacts
+that server, and `online_server` has no default: the project runs no service yet. An IPv6
+address goes in brackets (`[2001:db8::7]:31000`). `runtime/settings.cpp` drops a name or a server
+with any other character in it. The launcher's settings page and the Windows README don't list
+the three yet: they will when online play is in a release.
 The disc's build refuses `--online` with a message, and so does a system where the address space
 after the guest's window could not be kept inaccessible (#212).
 
@@ -1636,12 +1644,15 @@ after the guest's window could not be kept inaccessible (#212).
 - `runtime/kernel/xam.cpp`: connected, the profile is signed in to LIVE (state 2) with an online
   XUID and the online name, and notification listeners get "connection established" and the link
   state; a lost connection sends "connection lost" and a sign-in change.
-- Friend codes (`xsession.cpp`, `kernel::joinByCode`): hosting a session with no public slots
+- Friend codes (`xsession.cpp`, `kernel::joinByCode`): hosting a session, public or private,
   asks the service for its code and logs it (`[session] this session's friend code: ...`).
   `--online-join` resolves a code before the game starts, keeps the session it names as an
   accepted invitation and sends `XN_LIVE_INVITE_ACCEPTED` to the game's first listener for LIVE
   notifications; `XInviteGetAcceptedInfo` (`XMsgInProcessCall`, app 0xFC, message 0x00058023)
   then gets an `XINVITE_INFO` made from it, and the game searches by ID and joins.
+- Leaving: every way the process ends says goodbye to the service first (`online::goodbye()`
+  from the exit summary, a fatal signal's included), so the other player's game is told the
+  session is over at once and not after the service's 20 seconds of silence.
 - The identity: `online_identity` in the user folder, 32 random bytes as hexadecimal, made on the
   first run with `--online`. The XUID is a hash of it for now.
 - All guest pointers in these calls go through the checked helpers (#113), and every length the

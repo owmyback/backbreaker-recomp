@@ -460,8 +460,8 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   an online XUID made from this installation's identity file, the name from `--online-name`), the
   link is up, and the "connection established" notification is sent; when the service stops
   answering, "connection lost".
-- **Friend codes.** A session with only private slots (Create Match, Availability: private) gets
-  a six-character code from the service, which the host's log shows. A game started with
+- **Friend codes.** Every hosted session, public or private (Create Match, Availability: private),
+  gets a six-character code from the service, which the host's log shows. A game started with
   `--online-join CODE` asks the service which session that is and tells the game it accepted an
   invitation to it (`XN_LIVE_INVITE_ACCEPTED`, then the game's `XInviteGetAcceptedInfo`): the
   game's own invitation handler does the rest, from the title screen to the lobby, with no menu
@@ -478,8 +478,8 @@ What it does not have yet, all of it step 3:
   read and change everything. It listens on 127.0.0.1 unless told otherwise, and the game only
   connects where `--online` points.
 - **Friend codes have no screen**: the host's code is a log line and the friend's a launch flag.
-  A code is six characters of 31, and the service does not yet slow down someone guessing them
-  beyond its limit on requests from one game.
+  A code is six characters of 31 (887 million); after five wrong ones an address waits between
+  tries, 2 seconds doubling to ten minutes (docs/online-protocol.md).
 - **The compatibility check** is a fixed tag (`BB-TU2`), not a hash of the executable, the update
   and its archive.
 - **The identity** is 32 random bytes in `online_identity` in the user folder, and the XUID a
@@ -525,7 +525,8 @@ under "Security" for what that condition adds):
   a rewrite (Go) is decided with the hosting. Never C++: it faces the internet.
 - **Settings**: `online` (off unless the player turns it on, since on means every start contacts
   the service), `online_name`, `online_server` and the server's key, so a group can run its own.
-  The flags stay for tests.
+  The flags stay for tests. The first three exist (docs/runtime.md); the key comes with the
+  encryption.
 - **Friend codes**: the host's lobby button "Invite Friends" shows the code and copies it; the
   friend types it in the overlay with the on-screen keyboard, so a controller is enough. Every
   hosted match gets a code, public ones too. A launcher field or a join link comes with the list.

@@ -60,6 +60,7 @@ namespace
     // what the log file's copies haven't sent it yet (log_file.h), since _exit follows.
     void printExitSummary()
     {
+        online::goodbye(); // first: the other player's game hears of it while this one still prints
         kernel::printSummary();
         apu::printAudioSummary();
         vkctx::logValidationSummary();
@@ -656,8 +657,21 @@ int main(int argc, char** argv)
     }
     kernel::reportAchievementsToLauncher(); // RecompLauncher, if it started the game (#178)
 
-    // Online play (roadmap phase 12): off unless a session service is named. Connected before the
-    // game starts, so its first questions about the profile and the link get the answer that holds.
+    // Online play (roadmap phase 12): off unless a session service is named, by --online for this
+    // run or by online=1 and online_server in the settings. Connected before the game starts, so
+    // its first questions about the profile and the link get the answer that holds.
+    if (onlineServer.empty() && file.online)
+    {
+        if (file.onlineServer.empty())
+            warn("[online] online=1 in %s, but online_server names no session service: staying offline", settingsName);
+        else
+        {
+            onlineServer = file.onlineServer;
+            info("[online] online play is on (online=1, online_server=%s in %s)", onlineServer.c_str(), settingsName);
+        }
+    }
+    if (onlineName.empty())
+        onlineName = file.onlineName;
     if (!onlineServer.empty())
     {
         if (!BB_EXE(false, true))

@@ -4,6 +4,7 @@
 #include "../log.h"
 
 #ifdef _WIN32
+#include <cstdlib>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using socket_t = SOCKET;
@@ -75,6 +76,7 @@ namespace
     std::thread g_thread;
     std::atomic<bool> g_stop{false};
     std::atomic<bool> g_connected{false};
+    std::atomic<bool> g_saidGoodbye{false};
     std::atomic<uint32_t> g_address{0};
     uint64_t g_xuid = 0;
     std::string g_name;
@@ -294,7 +296,12 @@ bool start(const Config& config)
     }
 #endif
     std::string host = config.server, port = std::to_string(kDefaultPort);
-    if (const size_t colon = host.rfind(':'); colon != std::string::npos && host.find(':') == colon) // host:port, not an IPv6 address
+    if (const size_t close = host.find(']'); !host.empty() && host[0] == '[' && close != std::string::npos) // [IPv6 address] or [IPv6 address]:port
+    {
+        if (close + 2 < host.size() && host[close + 1] == ':') port = host.substr(close + 2);
+        host = host.substr(1, close - 1);
+    }
+    else if (const size_t colon = host.rfind(':'); colon != std::string::npos && host.find(':') == colon) // host:port, not a bare IPv6 address
     {
         port = host.substr(colon + 1);
         host.resize(colon);
@@ -351,6 +358,7 @@ bool start(const Config& config)
     if (const uint32_t a = g_address.load())
     {
         g_connected = true;
+        std::atexit([] { goodbye(); }); // exit(); the paths that end in _exit call it themselves (main.cpp)
         info("[online] connected to the session service at %s as \"%s\" (XUID %016llX, address %u.%u.%u.%u)",
              config.server.c_str(), g_name.c_str(), (unsigned long long)g_xuid, a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF);
         return true;
@@ -367,10 +375,18 @@ bool start(const Config& config)
     return false;
 }
 
+void goodbye()
+{
+    // One send and two atomics: this also runs from the handler of a fatal signal
+    if (g_socket == kNoSocket || !g_connected.load() || g_saidGoodbye.exchange(true)) return;
+    const uint8_t bye = kBye;
+    sendPacket(&bye, 1);
+}
+
 void stop()
 {
     if (g_socket == kNoSocket) return;
-    if (g_connected.load()) { const uint8_t bye = kBye; sendPacket(&bye, 1); }
+    goodbye();
     g_stop = true;
     if (g_thread.joinable()) g_thread.join();
     g_connected = false;

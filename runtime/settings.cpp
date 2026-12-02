@@ -34,13 +34,29 @@ namespace settings
         return true;
     }
 
+    bool validOnlineName(const std::string& text)
+    {
+        if (text.empty() || text.size() > kMaxOnlineName) return false;
+        return std::all_of(text.begin(), text.end(), [](char c) { return c >= 0x20 && c < 0x7F; });
+    }
+
+    bool validOnlineServer(const std::string& text)
+    {
+        if (text.empty() || text.size() > kMaxOnlineServer) return false;
+        // letters, digits, dots and hyphens of a host name or an IPv4 address; colons and brackets
+        // for a port and an IPv6 address
+        return std::all_of(text.begin(), text.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || std::strchr(".-:[]", c) != nullptr;
+        });
+    }
+
     Settings load(const std::string& path)
     {
         Settings s;
         FILE* f = std::fopen(path.c_str(), "r");
         if (!f)
             return s; // first run: defaults
-        char line[128];
+        char line[256];
         while (std::fgets(line, sizeof(line), f))
         {
             char* eq = std::strchr(line, '=');
@@ -111,6 +127,24 @@ namespace settings
                 if (text == "0" || text == "1") s.native720p = text == "1";
                 else warn("%s: native_720p=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.native720p));
             }
+            else if (key == "online")
+            {
+                std::string text = trim(eq + 1);
+                if (text == "0" || text == "1") s.online = text == "1";
+                else warn("%s: online=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.online));
+            }
+            else if (key == "online_name")
+            {
+                std::string text = trim(eq + 1);
+                if (text.empty() || validOnlineName(text)) s.onlineName = text;
+                else warn("%s: online_name is not 1 to %zu printable ASCII characters - using none", path.c_str(), kMaxOnlineName);
+            }
+            else if (key == "online_server")
+            {
+                std::string text = trim(eq + 1);
+                if (text.empty() || validOnlineServer(text)) s.onlineServer = text;
+                else warn("%s: online_server is not a host name or an address with an optional port - using none", path.c_str());
+            }
             else if (key == "fps")
             {
                 std::string text = trim(eq + 1);
@@ -136,6 +170,9 @@ namespace settings
                         "show_fps=%d\nshow_achievements=%d\ntiming_reports=%d\nmemory_export=%s\n",
                      s.width, s.height, s.x, s.y, int(s.fullscreen), s.resolutionScale, s.fps, s.anisotropy, int(s.native720p),
                      int(s.skipIntro), int(s.showFps), int(s.showAchievements), int(s.timingReports), name(s.memoryExport));
+        // A value that was never valid is not written: the file's lines are read back as settings
+        std::fprintf(f, "online=%d\nonline_name=%s\nonline_server=%s\n", int(s.online),
+                     validOnlineName(s.onlineName) ? s.onlineName.c_str() : "", validOnlineServer(s.onlineServer) ? s.onlineServer.c_str() : "");
         std::fclose(f);
         return true;
     }

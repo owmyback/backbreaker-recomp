@@ -3,20 +3,24 @@
 # LAN proof): the Xbox LIVE menu, the pregame lobby, team select, the coin toss and the kickoff.
 # Needs the Title Update 2 build and a saved profile; nothing leaves this computer.
 #
-#   scripts/online_test.sh [--code] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
+#   scripts/online_test.sh [--code|--code-public] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
 #
-# Without --code, by Quick Match: the first copy finds no session and hosts; the second starts 20
+# Without a mode, by Quick Match: the first copy finds no session and hosts; the second starts 20
 # seconds later, finds it and joins. With --code, by friend code: the first copy creates a private
 # match, and the second is started with the code from the first one's log (--online-join), which
-# the game takes as an accepted invitation.
+# the game takes as an accepted invitation. With --code-public the same, into a public match: the
+# first copy hosts by Quick Match.
 #
 # Each copy gets its own user folder with a copy of game/saves (without a saved profile the menus
 # go to Training Camp first). Passes when both logs show the session joined and started and match
 # traffic going both ways through the relay; the screenshots show how far the match got.
 set -u
 cd "$(dirname "$0")/.." || exit 2
-by_code=0
-if [ "${1:-}" = --code ]; then by_code=1; shift; fi
+mode=quick
+case "${1:-}" in
+    --code) mode=private; shift ;;
+    --code-public) mode=public; shift ;;
+esac
 BUILD=${1:-build-tu2}
 OUT=${2:-$(mktemp -d /tmp/backbreaker-online-test.XXXXXX)}
 PLAY=${ONLINE_TEST_PLAY_SECONDS:-150} # from the second copy's side choice: enough for the kickoff and a few downs
@@ -53,7 +57,7 @@ run() { # folder, name, presses, seconds, more flags
 
 # Start, Xbox LIVE, Exhibition, Player Match
 menu="a@20,right@28,right@30,right@32,a@35,a@40,a@45"
-if [ $by_code = 0 ]; then
+if [ $mode = quick ]; then
     # Quick Match on both. The second copy is in the lobby 55 seconds after its start, 75 after the first's.
     delay=20
     total=$((delay + 70 + PLAY))
@@ -63,10 +67,14 @@ if [ $by_code = 0 ]; then
     run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "" &
     wait $first $!
 else
-    # Create Match, the stadium, its options, then Availability (the seventh match option): private
-    create="$menu,down@50,down@52,a@55,a@62,a@69,down@76,down@78,down@80,down@82,down@84,down@86,right@88,a@92"
+    if [ $mode = private ]; then
+        # Create Match, the stadium, its options, then Availability (the seventh match option): private
+        host="$menu,down@50,down@52,a@55,a@62,a@69,down@76,down@78,down@80,down@82,down@84,down@86,right@88,a@92"
+    else
+        host="$menu,a@50" # Quick Match finds nothing and hosts
+    fi
     total=$((140 + PLAY))
-    run host Hosty "$create,left@135,a@138$(presses 143 $((total - 10)))" "$total" "" &
+    run host Hosty "$host,left@135,a@138$(presses 143 $((total - 10)))" "$total" "" &
     first=$!
     started=$SECONDS
     code=
@@ -80,7 +88,7 @@ else
         wait $first
         exit 1
     fi
-    echo "ok    the first copy's private match has a friend code"
+    echo "ok    the first copy's $mode match has a friend code"
     # Start is the second copy's only press before the lobby: the invitation takes it there
     left=$((total - (SECONDS - started)))
     run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "--online-join $code" &
@@ -92,10 +100,14 @@ check() { # file, pattern, what
     if grep -Eq "$2" "$OUT/$1"; then echo "ok    $3"; else echo "FAIL  $3  ($OUT/$1 has no /$2/)"; failed=1; fi
 }
 check host.log '\[session\] hosting session' "the first copy hosts"
-if [ $by_code = 0 ]; then
+if [ $mode = quick ]; then
     check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"
 else
-    check host.log '\[session\] hosting session .* 0 public and 2 private' "its session is private"
+    if [ $mode = private ]; then
+        check host.log '\[session\] hosting session .* 0 public and 2 private' "its session is private"
+    else
+        check host.log '\[session\] hosting session .* 2 public and 0 private' "its session is public"
+    fi
     check client.log '\[session\] friend code [A-Z0-9]+ is session' "the service resolves the code for the second copy"
     check client.log '\[session\] search by ID: found' "the game takes the invitation and looks the session up"
 fi

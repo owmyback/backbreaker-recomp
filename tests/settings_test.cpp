@@ -15,6 +15,9 @@
 //   - timing_reports: 0 or 1, default 0; anything else the default
 //   - show_achievements: 0 or 1, default 0; anything else the default
 //   - memory_export: auto, import or staging, default auto; anything else the default
+//   - online: 0 or 1, default 0; online_name: 1 to 15 printable ASCII characters or none;
+//     online_server: a host name or address with an optional port or none; anything else is
+//     dropped, and none of the three can smuggle a second line into the file when it is saved
 //   - a file that can't be written: save returns false
 //
 // No game files. Build and run: docs/testing.md / .github/workflows/ci.yml
@@ -186,6 +189,41 @@ int main()
         }
         MemoryExport untouched = MemoryExport::Staging;
         ok(!settings::parse("fast", untouched) && untouched == MemoryExport::Staging, "parse leaves the value alone on a word it doesn't know");
+    }
+
+    {
+        using settings::load;
+        settings::Settings d = load(write("noonline.ini", "width=2560\nshow_fps=1\n"));
+        ok(!d.online && d.onlineName.empty() && d.onlineServer.empty(), "file without the online keys: off, no name, no server");
+        settings::Settings a = load(write("online1.ini", " online = 1 \r\n online_name = Joe Montana \r\nonline_server = play.example.org:31000 \r\n"));
+        ok(a.online && a.onlineName == "Joe Montana" && a.onlineServer == "play.example.org:31000", "the three online keys with spaces and CRLF");
+        ok(!load(write("onlineword.ini", "online=yes\n")).online, "online=yes -> the default (0)");
+        ok(load(write("name15.ini", "online_name=123456789012345\n")).onlineName == "123456789012345", "a name of 15 characters");
+        ok(load(write("name16.ini", "online_name=1234567890123456\n")).onlineName.empty(), "a name of 16 characters -> none");
+        ok(load(write("namectl.ini", "online_name=Joe\x1b[31m\n")).onlineName.empty(), "a name with a control character -> none");
+        ok(load(write("nameutf.ini", "online_name=Jo\xc3\xa9\n")).onlineName.empty(), "a name outside ASCII -> none");
+        ok(load(write("nameeq.ini", "online_name=a=b\n")).onlineName == "a=b", "a name with an equals sign");
+        ok(load(write("server4.ini", "online_server=192.0.2.7\n")).onlineServer == "192.0.2.7", "a server by IPv4 address");
+        ok(load(write("server6.ini", "online_server=[2001:db8::7]:31000\n")).onlineServer == "[2001:db8::7]:31000", "a server by IPv6 address and port");
+        ok(load(write("serverbad.ini", "online_server=play.example.org/path?x\n")).onlineServer.empty(), "a server with a path -> none");
+        ok(load(write("serverspace.ini", "online_server=play example\n")).onlineServer.empty(), "a server with a space -> none");
+        ok(load(write("serverlong.ini", ("online_server=" + std::string(settings::kMaxOnlineServer + 1, 'a') + "\n").c_str())).onlineServer.empty(),
+           "a server name over the limit -> none");
+        ok(load(write("serverlimit.ini", ("online_server=" + std::string(settings::kMaxOnlineServer, 'a') + "\n").c_str())).onlineServer.size() ==
+               settings::kMaxOnlineServer, "a server name at the limit");
+        const std::string path = write("onlinetrip.ini", "");
+        ok(settings::save(a, path), "save with the online keys");
+        settings::Settings b = load(path);
+        ok(b.online && b.onlineName == a.onlineName && b.onlineServer == a.onlineServer, "round trip: the online keys kept");
+        // Values that never came from load (a caller's mistake): not written, so no line of theirs is read back
+        settings::Settings evil;
+        evil.onlineName = "x\nonline=1";
+        evil.onlineServer = "h\nfullscreen=1";
+        ok(settings::save(evil, path), "save with a name and a server that hold a line break");
+        settings::Settings c = load(path);
+        ok(!c.online && !c.fullscreen && c.onlineName.empty() && c.onlineServer.empty(), "neither became a line of its own");
+        ok(settings::validOnlineName("Player") && !settings::validOnlineName("") && settings::validOnlineServer("localhost") &&
+               !settings::validOnlineServer(""), "the two checks on their own");
     }
 
     ok(!settings::save(settings::Settings{}, g_dir + "/no/such/dir/settings.ini"), "unwritable path: save fails");

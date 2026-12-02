@@ -278,19 +278,19 @@ namespace
                 write64(noncePtr, nonce);
                 info("[session] hosting session %s (flags %X, %u public and %u private slots)", hex(r, 8).c_str(), s->flags,
                      s->publicSlots, s->privateSlots);
-                if (!s->publicSlots && s->privateSlots)
-                    // Private: no search returns it, so the friend needs its code
-                    online::request(online::kCode, std::vector<uint8_t>(r, r + 8), [](uint8_t status, const uint8_t* code, size_t n) {
-                        if (status != online::kOk || n == 0 || n > 16)
-                        {
-                            warn("[session] the service gave this session no friend code (status %u)", status);
-                            return;
-                        }
-                        std::string text((const char*)code, n);
-                        info("[session] this session's friend code: %s", text.c_str());
-                        std::lock_guard guard(g_lock);
-                        g_friendCode = std::move(text);
-                    });
+                // Every hosted session gets a friend code: no search returns a private one, and a
+                // friend should be able to join a public one without hoping Quick Match picks it
+                online::request(online::kCode, std::vector<uint8_t>(r, r + 8), [](uint8_t status, const uint8_t* code, size_t n) {
+                    if (status != online::kOk || n == 0 || n > 16)
+                    {
+                        warn("[session] the service gave this session no friend code (status %u)", status);
+                        return;
+                    }
+                    std::string text((const char*)code, n);
+                    info("[session] this session's friend code: %s", text.c_str());
+                    std::lock_guard guard(g_lock);
+                    g_friendCode = std::move(text);
+                });
                 return ERROR_SUCCESS;
             });
         }
@@ -537,6 +537,7 @@ namespace kernel
         if (status != online::kOk || !resultLength(reply.data(), reply.size()))
         {
             warn("[session] friend code %s: %s", code.c_str(), status == online::kNoSession ? "no session has it (or its game is another version)"
+                 : status == online::kLimit ? "too many wrong codes from this address: the service makes it wait before the next try"
                  : status == online::kNoAnswer ? "the service did not answer" : "refused");
             return false;
         }

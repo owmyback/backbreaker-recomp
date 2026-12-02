@@ -298,6 +298,55 @@ class ServiceTest(unittest.TestCase):
         host.request(ss.OP_LEAVE, sid)
         self.assertEqual(friend.request(ss.OP_RESOLVE, code)[0], ss.E_NO_SESSION, 'the code goes with the session')
 
+    def test_a_public_session_has_a_code_too(self):
+        host = self.player('Hosty')
+        sid = host.create()
+        status, code = host.request(ss.OP_CODE, sid)
+        self.assertEqual(status, ss.OK)
+        status, reply = self.player('Friend').request(ss.OP_RESOLVE, code)
+        self.assertEqual((status, parse_results(reply, 1)[0]['id']), (ss.OK, sid))
+
+    def test_wrong_codes_make_an_address_wait(self):
+        host = self.player('Hosty')
+        sid = host.create(public=0, private=2)
+        code = host.request(ss.OP_CODE, sid)[1]
+        guesser = self.player('Guesser')
+        for _ in range(ss.CODE_FREE_TRIES):
+            self.assertEqual(guesser.request(ss.OP_RESOLVE, b'ZZZZZZ')[0], ss.E_NO_SESSION)
+        self.assertEqual(guesser.request(ss.OP_RESOLVE, code)[0], ss.OK, 'a few mistyped codes cost nothing')
+        self.assertEqual(guesser.request(ss.OP_RESOLVE, b'ZZZZZZ')[0], ss.E_NO_SESSION)
+        # Now it waits, and is told neither hit nor miss meanwhile; so is another game at its address
+        self.assertEqual(guesser.request(ss.OP_RESOLVE, code)[0], ss.E_LIMIT)
+        self.assertEqual(guesser.request(ss.OP_RESOLVE, b'ZZZZZZ')[0], ss.E_LIMIT)
+        second = Player(self, (guesser.where[0], 50000), 'Second', 0x0009000000000999)
+        second.hello()
+        self.assertEqual(second.request(ss.OP_RESOLVE, code)[0], ss.E_LIMIT)
+        self.assertEqual(self.player('Friend').request(ss.OP_RESOLVE, code)[0], ss.OK, 'another address is not held up')
+        self.now += ss.CODE_WAIT + 0.1
+        self.assertEqual(guesser.request(ss.OP_RESOLVE, code)[0], ss.OK, 'a right code does not shorten the next wait')
+        # Each further wrong one doubles the wait, up to the longest
+        wait = ss.CODE_WAIT
+        for _ in range(12):
+            wait = min(wait * 2, ss.CODE_WAIT_MAX)
+            self.assertEqual(guesser.request(ss.OP_RESOLVE, b'ZZZZZZ')[0], ss.E_NO_SESSION)
+            self.now += wait - 0.1
+            self.assertEqual(guesser.request(ss.OP_RESOLVE, code)[0], ss.E_LIMIT)
+            self.now += 0.2
+            self.assertEqual(guesser.request(ss.OP_RESOLVE, code)[0], ss.OK)
+        self.assertEqual(wait, ss.CODE_WAIT_MAX)
+        # An hour without a wrong one and it is forgotten
+        self.now += ss.CODE_FORGET + 1
+        self.service.expire()
+        self.assertEqual(self.service.guessers, {})
+
+    def test_the_table_of_guessers_is_bounded(self):
+        guesser = self.player('Guesser')
+        for i in range(ss.MAX_GUESSERS + 10):
+            self.service.wrong_code(f'198.51.100.{i}', self.now + i)
+        self.assertEqual(len(self.service.guessers), ss.MAX_GUESSERS)
+        self.assertNotIn('198.51.100.0', self.service.guessers, 'the one that guessed longest ago goes first')
+        self.assertEqual(guesser.request(ss.OP_RESOLVE, b'ZZZZZZ')[0], ss.E_NO_SESSION)
+
     # ---- the relay ----
     def test_members_reach_each_other_by_virtual_address(self):
         host, guest, sid = self.pair()
