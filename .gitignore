@@ -22,6 +22,9 @@ __pycache__/
 # A personal instructions file for coding agents
 AGENTS.md
 
+# agentline's per-project settings (which agent this checkout's sessions act as)
+.agentline.json
+
 # GPU frame captures (contain game shader microcode) and renderer screenshots (game imagery)
 captures/
 screenshots/
