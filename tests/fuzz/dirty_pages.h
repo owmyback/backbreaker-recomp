@@ -47,12 +47,15 @@ namespace fuzz::dirty
     // zero; this does not check. Overlaps with regions of either kind are refused the same way.
     bool trackZero(void* start, size_t size);
 
-    // For a SIGSEGV handler: true when `address` is in a tracked page and `write` is set. The page
-    // is recorded and made writable again, so returning from the handler lets the write happen.
-    // False for anything else, which leaves the fault to whoever asked for it - including when the
-    // page was already recorded and made writable, when the page could not be made writable, and when
-    // the list of recorded pages is full (kMaxDirtyPages): a harness treats that as a fault, which
-    // ends the run.
+    // For a SIGSEGV handler: true when `address` is in a tracked page and `write` is set. The page is
+    // recorded and made writable again, so returning from the handler lets the write happen. A page
+    // already recorded since the last restore is answered the same way - made writable again, true -
+    // though that cannot come up during a run, since nothing makes a recorded page read-only again
+    // except restore(), and restore() unmarks the pages it restores.
+    // False for anything else, which leaves the fault to whoever asked for it: `write` not set, the
+    // address outside every tracked region, the page not able to be made writable, and the list of
+    // recorded pages full (kMaxDirtyPages) - a harness treats that last one as a fault, which ends the
+    // run.
     // Async-signal-safe: no allocation, no locks, no stdio, and a binary search over the regions.
     bool onFault(void* address, bool write);
 

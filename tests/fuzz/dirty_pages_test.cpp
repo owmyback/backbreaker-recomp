@@ -269,6 +269,21 @@ int main()
             munmap(one, 2 * std::size_t(page));
         }
         expect(!fuzz::dirty::track(nullptr, 0), "a call with no range says false and tracks nothing");
+
+        // A page already recorded that reports another write fault is made writable again and answered
+        // with true. It cannot happen inside a run - only restore() puts a recorded page back to
+        // read-only, and it unmarks it first - so it is checked by calling onFault() twice.
+        uint8_t* twice = pagesOf(1);
+        if (twice)
+        {
+            fuzz::dirty::track(twice, std::size_t(page));
+            *twice = 0x01; // the write that gets caught: recorded, and writable again
+            expect(fuzz::dirty::onFault(twice, true), "a second fault on a recorded page is ours too, and leaves it writable");
+            *twice = 0x02; // writable: no fault behind this one
+            expect(fuzz::dirty::restore() == 1, "and the page is still recorded once, not twice");
+            fuzz::dirty::clear();
+            munmap(twice, std::size_t(page));
+        }
     }
 
     // ---- A capture's shape: 5,000 short runs of pages, alternating kinds ----
