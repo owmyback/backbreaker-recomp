@@ -11,43 +11,41 @@
 // and friends aimed at a tracked page fail with EFAULT instead. So read into a scratch buffer and
 // memcpy it across (the memcpy faults, and is handled), which is what a fuzz harness does anyway.
 //
-// Bookkeeping stays small next to the memory it watches: one bit per tracked page, plus a list of
-// recorded pages capped at kMaxDirtyPages for all regions together. So a trackZero() region of
-// several gigabytes costs a fraction of a megabyte and touches none of that memory at track time.
-//
-// No game files, no runtime headers: standard C++ and POSIX only.
+// Bookkeeping stays small next to the memory it watches: one bit per tracked page - held inside the
+// region while there are at most 64 of them, which is the usual run of guest pages, and in a mapping
+// only for a bigger region - plus a list of recorded pages capped at kMaxDirtyPages for all regions
+// together. So a trackZero() region of several gigabytes costs a fraction of a megabyte and touches
+// none of that memory at track time, and a capture made of a few thousand short runs costs no mapping
+// per run.
 
 #include <cstddef>
 #include <cstdint>
 
 namespace fuzz::dirty
 {
-    // How many separate ranges track() and trackZero() hold: the image's writable sections, the
-    // harness's heap, a guest stack, the untouched pages of guest memory - a handful. A range asked
-    // for past this is not tracked (see track()).
-    inline constexpr std::size_t kMaxRegions = 32;
-
-    // How many pages the list of pages to put back holds, for all ranges together: eight bytes each,
+    // How many pages the list of pages to put back holds, for all regions together: eight bytes each,
     // so a few megabytes. Once it is full, onFault() reports the fault as not its own (see onFault()),
     // which is how a harness stops a run that dirtied far more than it was given room for.
     inline constexpr std::uint32_t kMaxDirtyPages = 1u << 20;
 
-    // Keeps a copy of [start, start + size) as it is now and makes it read-only. The range is
-    // widened to page boundaries (sysconf(_SC_PAGESIZE)), so the caller must own every page it is
-    // widened to: a range ending part-way into a page takes that whole page over, and a guard page
-    // right after such a range would be part of it. Ranges never overlap, and a range already
-    // covered - whole or in part - is left alone, so calling this again for the same pages is
-    // harmless. Returns quietly without tracking anything if a copy or the protection change fails,
-    // or if the table of regions is full: the pages stay writable, so a run that should have been
-    // restorable is not, and that shows up in the caller's own restore count.
-    void track(void* start, size_t size);
+    // Keeps a copy of [start, start + size) as it is now and makes it read-only: true when it did
+    // that. The range is widened to page boundaries (sysconf(_SC_PAGESIZE)), so the caller must own
+    // every page it is widened to: a range ending part-way into a page takes that whole page over,
+    // and a guard page right after such a range would be part of it.
+    //
+    // Regions never overlap and the table of them grows as needed - a capture of a few thousand runs
+    // with gaps between them is normal, and that growth happens here, never in onFault(). A range that
+    // overlaps one already tracked, whole or in part, is left alone and answered with false, so
+    // calling this again for the same pages tracks nothing twice; likewise if the bookkeeping or the
+    // protection change fails. A caller that asked for a set of distinct ranges should treat false as
+    // a reason not to run, rather than run and count restores.
+    bool track(void* start, size_t size);
 
-    // Like track(), for memory whose original contents are all zeros - the pages of guest memory the
-    // capture never touched: no copy is kept (nothing is read at track time and no shadow is mapped),
-    // and restore() writes zeros to its written pages instead of copying. The caller asserts they are
-    // zero; this does not check. Ranges of the two kinds never overlap either: asking for a range
-    // already covered by the other kind is refused like any other overlap.
-    void trackZero(void* start, size_t size);
+    // Like track(), for memory whose original contents are all zeros - the gaps between a capture's
+    // runs of pages: no copy is kept (nothing is read at track time and no shadow is mapped), and
+    // restore() writes zeros to its written pages instead of copying. The caller asserts they are
+    // zero; this does not check. Overlaps with regions of either kind are refused the same way.
+    bool trackZero(void* start, size_t size);
 
     // For a SIGSEGV handler: true when `address` is in a tracked page and `write` is set. The page
     // is recorded and made writable again, so returning from the handler lets the write happen.

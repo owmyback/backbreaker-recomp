@@ -21,6 +21,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <signal.h>
 #include <sys/mman.h>
@@ -87,6 +89,19 @@ namespace
     }
 
     bool sameByte(const uint8_t* p, std::size_t offset, int value) { return p[offset] == uint8_t(value); }
+
+    // How many mappings this process has (/proc/self/maps): every region that needs a shadow copy or
+    // out-of-line bits costs one, which is what a capture of thousands of runs would run into.
+    long mapCount()
+    {
+        FILE* f = fopen("/proc/self/maps", "r");
+        if (!f) return -1;
+        long n = 0;
+        char line[512];
+        while (fgets(line, sizeof line, f)) n++;
+        fclose(f);
+        return n;
+    }
 
     // Bytes of this process actually in memory (/proc/self/statm, field 2), to show that tracking
     // gigabytes of zeros does not put gigabytes into the process.
@@ -238,33 +253,92 @@ int main()
             munmap(mid, 2 * std::size_t(page));
         }
 
-        // Past kMaxRegions a range is not tracked, and says so by taking no fault and putting nothing
-        // back - the caller sees it in the restore count, not in a crash.
-        uint8_t* many[fuzz::dirty::kMaxRegions + 8];
-        int made = 0;
-        for (uint8_t*& p : many)
+        // A range that overlaps one already tracked is refused with false, whichever kind asks, and
+        // changes nothing - the harness refuses to run on false rather than run and count restores.
+        uint8_t* one = pagesOf(2);
+        if (one)
         {
-            p = pagesOf(1);
-            if (!p) break;
-            fuzz::dirty::track(p, std::size_t(page));
-            made++;
+            paint(one, 2, 0x20);
+            expect(fuzz::dirty::track(one, 2 * std::size_t(page)), "a fresh range is tracked, and says so");
+            expect(!fuzz::dirty::track(one, 2 * std::size_t(page)), "the same range asked again says false");
+            expect(!fuzz::dirty::trackZero(one + std::size_t(page), std::size_t(page)),
+                   "and so does a range inside it, asked as the other kind");
+            one[0] = 0x33;
+            expect(fuzz::dirty::restore() == 1, "so the page is still tracked once, not twice");
+            fuzz::dirty::clear(); // before unmapping: tracked pages must not go away while tracked
+            munmap(one, 2 * std::size_t(page));
         }
-        expect(made == int(fuzz::dirty::kMaxRegions) + 8, "the test asked for more regions than the table holds");
-        if (made == int(fuzz::dirty::kMaxRegions) + 8)
-        {
-            auto before = seenFaults;
-            many[0][0] = 0x33;
-            expect(seenFaults == before + 1, "a page in the first region still faults");
-            expect(fuzz::dirty::restore() == 1, "and is counted once");
-            before = seenFaults;
-            many[made - 1][0] = 0x44; // the last asked-for region: never tracked
-            expect(seenFaults == before, "a region past the end of the table is not tracked, so its write takes no fault");
-            expect(fuzz::dirty::restore() == 0, "and nothing of it is put back");
-        }
-        fuzz::dirty::clear(); // before unmapping: tracked pages must not go away while tracked
-        for (int i = 0; i < made; i++) munmap(many[i], std::size_t(page));
+        expect(!fuzz::dirty::track(nullptr, 0), "a call with no range says false and tracks nothing");
     }
 
+    // ---- A capture's shape: 5,000 short runs of pages, alternating kinds ----
+    // One mapping carved into runs of one to eight pages: even runs hold bytes and are track()'d, odd
+    // runs were never touched and are trackZero()'d. A few hundred random writes, then every page of
+    // every run is checked to hold its copy or a zero. This is what the region table is really for,
+    // and it is where per-region bookkeeping would show up as memory.
+    {
+        std::vector<std::pair<std::size_t, std::size_t>> runs; // page offset, length, in order
+        std::size_t total = 0;
+        for (int i = 0; i < 5000; i++)
+        {
+            const std::size_t len = std::size_t(1 + i % 8);
+            runs.push_back({total, len});
+            total += len;
+        }
+        uint8_t* span = pagesOf(total);
+        if (span)
+        {
+            const long mapsBefore = mapCount(), rssBefore = residentBytes();
+            bool tracked = true;
+            // Four passes over the runs, so the table is inserted into in the middle as well as at the
+            // end: a capture would not be handed over in address order.
+            for (int pass = 0; pass < 4; pass++)
+                for (std::size_t i = std::size_t(pass); i < runs.size(); i += 4)
+                {
+                    const auto [off, len] = runs[i];
+                    uint8_t* at = span + off * std::size_t(page);
+                    if (i % 2 == 0)
+                    {
+                        paint(at, len, 0xA0);
+                        tracked = tracked && fuzz::dirty::track(at, len * std::size_t(page));
+                    }
+                    else tracked = tracked && fuzz::dirty::trackZero(at, len * std::size_t(page));
+                }
+            expect(tracked, "all 5,000 regions were tracked, alternating kinds");
+            printf("5,000 regions (half of them copied): %ld more mappings, %ld KiB more resident\n",
+                   mapCount() - mapsBefore, (residentBytes() - rssBefore) / 1024);
+
+            std::vector<bool> wrote(total, false);
+            uint64_t state = 0x5EED1234u;
+            auto rnd = [&]() { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state; };
+            const auto before = seenFaults;
+            std::size_t distinct = 0;
+            for (int w = 0; w < 600; w++)
+            {
+                const std::size_t pg = rnd() % total;
+                span[pg * std::size_t(page) + (w % 8)] = uint8_t(w);
+                if (!wrote[pg]) { wrote[pg] = true; distinct++; }
+            }
+            expect(seenFaults == before + sig_atomic_t(distinct),
+                   "every written page faulted exactly once, whichever kind it belongs to");
+            expect(fuzz::dirty::restore() == distinct, "and restore() puts back exactly the pages written");
+
+            bool ok = true;
+            for (std::size_t i = 0; i < runs.size() && ok; i++)
+            {
+                const auto [off, len] = runs[i];
+                for (std::size_t p = 0; p < len && ok; p++)
+                    for (std::size_t b = 0; b < std::size_t(page); b += 128)
+                    {
+                        const uint8_t got = span[(off + p) * std::size_t(page) + b];
+                        ok = ok && (i % 2 == 0 ? got == uint8_t(0xA0 + int(p)) : got == 0);
+                    }
+            }
+            expect(ok, "every page of every run holds what its kind owes: the painted byte, or a zero");
+            fuzz::dirty::clear();
+            munmap(span, total * std::size_t(page));
+        }
+    }
 
     // ---- trackZero(): pages that are zeros, with no copy behind them ----
     {
