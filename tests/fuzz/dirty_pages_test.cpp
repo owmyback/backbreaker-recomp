@@ -1,0 +1,294 @@
+// Checks tests/fuzz/dirty_pages.{h,cpp}: the pages a run wrote, caught as they are written and put
+// back before the next run (#214). No game files and no runtime headers - it needs pages, a signal
+// handler and a fork.
+//
+// Build and run:
+//   clang++ -std=c++20 -Wall -Wextra -O2 tests/fuzz/dirty_pages_test.cpp tests/fuzz/dirty_pages.cpp \
+//       -o build/dirty_pages_test && build/dirty_pages_test
+//   clang++ -std=c++20 -Wall -Wextra -O2 -fsanitize=address,undefined tests/fuzz/dirty_pages_test.cpp \
+//       tests/fuzz/dirty_pages.cpp -o build/dirty_pages_test_asan \
+//       && ASAN_OPTIONS=handle_segv=0 build/dirty_pages_test_asan
+// handle_segv=0 matters: otherwise the sanitizer takes SIGSEGV first and the tracker never sees the
+// write it is there to record.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "dirty_pages.h"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/ucontext.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace
+{
+    int checks = 0, failures = 0;
+
+    void expect(bool ok, const std::string& what)
+    {
+        checks++;
+        if (!ok)
+        {
+            failures++;
+            printf("FAIL %s\n", what.c_str());
+        }
+    }
+
+    long page = 0;
+    volatile sig_atomic_t seenFaults = 0; // every SIGSEGV that reached our handler
+    volatile sig_atomic_t oursFaults = 0; // the ones onFault took
+
+    // The harness's handler, as the fuzz harness will have it: SA_SIGINFO, the write bit out of the
+    // error code, and the default put back when the tracker says the fault is not its own.
+    void onSigsegv(int, siginfo_t* info, void* vc)
+    {
+        __atomic_fetch_add(&seenFaults, 1, __ATOMIC_RELAXED);
+        const auto* regs = static_cast<const ucontext_t*>(vc);
+        const bool write = (regs->uc_mcontext.gregs[REG_ERR] & 2) != 0;
+        if (fuzz::dirty::onFault(info->si_addr, write))
+        {
+            __atomic_fetch_add(&oursFaults, 1, __ATOMIC_RELAXED);
+            return; // the page is writable again: the instruction runs as it was
+        }
+        signal(SIGSEGV, SIG_DFL); // not ours: let the same fault kill the process, as it would have
+    }
+
+    void installHandler()
+    {
+        struct sigaction sa{};
+        sa.sa_sigaction = onSigsegv;
+        sa.sa_flags = SA_SIGINFO;
+        sigemptyset(&sa.sa_mask);
+        expect(sigaction(SIGSEGV, &sa, nullptr) == 0, "the SIGSEGV handler is installed");
+    }
+
+    // `count` pages of read-write memory, page-aligned like everything here
+    uint8_t* pagesOf(std::size_t count)
+    {
+        void* p = mmap(nullptr, count * std::size_t(page), PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        expect(p != MAP_FAILED, "the test's " + std::to_string(count) + "-page buffer is mapped");
+        return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
+    }
+
+    // A different byte on every page, so a put-back page is told from a written one
+    void paint(uint8_t* p, std::size_t count, int seed)
+    {
+        for (std::size_t i = 0; i < count; i++)
+            std::memset(p + i * std::size_t(page), uint8_t(seed + int(i)), std::size_t(page));
+    }
+
+    bool sameByte(const uint8_t* p, std::size_t offset, int value) { return p[offset] == uint8_t(value); }
+
+    // Run `body` in a child and report the signal it died of (-1 if it survived)
+    int dieOf(void (*body)())
+    {
+        const pid_t kid = fork();
+        if (kid == 0)
+        {
+            body();
+            _exit(0);
+        }
+        int status = 0;
+        waitpid(kid, &status, 0);
+        return WIFSIGNALED(status) ? WTERMSIG(status) : -1;
+    }
+
+    void* guard = nullptr; // one PROT_NONE page: nobody's tracked memory
+
+    volatile int sink = 0; // so a read of the guard page is not optimised away
+
+    void writeGuard() { *static_cast<volatile int*>(guard) = 1; }
+    void readGuard() { sink = *static_cast<volatile int*>(guard); }
+}
+
+int main()
+{
+    page = sysconf(_SC_PAGESIZE);
+    expect(page > 0, "the page size is known");
+    if (page <= 0) return 1;
+    installHandler();
+
+    // ---- Reads record nothing ----
+    uint8_t* buf = pagesOf(4);
+    if (buf)
+    {
+        paint(buf, 4, 0x10); // pages hold 0x10, 0x11, 0x12, 0x13
+        fuzz::dirty::track(buf, 4 * std::size_t(page));
+
+        unsigned sum = 0;
+        for (std::size_t i = 0; i < 4; i++) sum += buf[i * std::size_t(page)];
+        expect(seenFaults == 0, "reading a tracked page takes no fault (it is still readable)");
+        expect(fuzz::dirty::restore() == 0, "a run that only reads puts no page back");
+        expect(sum == 0x10 + 0x11 + 0x12 + 0x13, "and the bytes are untouched");
+
+        // ---- One page written ----
+        buf[2 * std::size_t(page)] = 0xEE;
+        expect(seenFaults == 1 && oursFaults == 1, "the first write to a tracked page reached the handler");
+        expect(fuzz::dirty::restore() == 1, "one written page counts one");
+        expect(sameByte(buf, 2 * std::size_t(page), 0x12), "and its bytes are the ones track() kept");
+
+        // ---- Many writes to one page ----
+        for (int i = 0; i < 50; i++) buf[2 * std::size_t(page) + std::size_t(i)] = uint8_t(i);
+        expect(seenFaults == 2, "a page already recorded stays writable, so it faults once more at most");
+        expect(fuzz::dirty::restore() == 1, "a page written fifty times is recorded once");
+        expect(sameByte(buf, 2 * std::size_t(page), 0x12), "and one page put back, not fifty");
+
+        // ---- After a restore, a fresh write is recorded again ----
+        buf[0] = 0x01;
+        expect(fuzz::dirty::restore() == 1, "after restore() a new write is recorded again");
+        expect(sameByte(buf, 0, 0x10), "and that page goes back too");
+    }
+
+    // ---- Two separate regions ----
+    uint8_t* other = pagesOf(3);
+    if (buf && other)
+    {
+        paint(other, 3, 0x40);
+        fuzz::dirty::track(other, 3 * std::size_t(page)); // track() a second time, a second region
+
+        buf[1 * std::size_t(page)] = 0xAA;
+        other[2 * std::size_t(page)] = 0xBB;
+        expect(fuzz::dirty::restore() == 2, "one page in each of two regions counts two");
+        expect(sameByte(buf, std::size_t(page), 0x11) && sameByte(other, 2 * std::size_t(page), 0x42),
+               "and each page goes back to its own copy");
+
+        // A range already covered is not tracked twice, so a page of it still counts once
+        fuzz::dirty::track(buf, 4 * std::size_t(page));
+        buf[3 * std::size_t(page)] = 0xCC;
+        expect(fuzz::dirty::restore() == 1, "tracking the same range again does not track it twice");
+
+        // ---- A memcpy across a page boundary ----
+        // The last 8 bytes of page 1 and the first 8 of page 2: two faults, two pages recorded, and
+        // restore() puts both back (as one run of adjacent pages).
+        const std::size_t off = 2 * std::size_t(page) - 8;
+        std::memset(buf + off, 0x77, 16);
+        expect(fuzz::dirty::restore() == 2, "a memcpy across a page boundary records both pages");
+        expect(sameByte(buf, off, 0x11) && sameByte(buf, off + 8, 0x12), "and puts both back");
+    }
+
+    // ---- A fault that is not the tracker's ----
+    guard = mmap(nullptr, std::size_t(page), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    expect(guard != MAP_FAILED, "the guard page is mapped");
+    if (guard != MAP_FAILED)
+    {
+        expect(dieOf(writeGuard) == SIGSEGV, "a write outside every tracked region is not handled: the child died of SIGSEGV");
+        expect(dieOf(readGuard) == SIGSEGV, "a read fault outside every tracked region is not handled either");
+        munmap(guard, std::size_t(page));
+    }
+
+    // ---- clear() stops the tracking ----
+    if (buf && other)
+    {
+        fuzz::dirty::clear();
+        const auto before = seenFaults;
+        paint(buf, 4, 0x90);
+        paint(other, 3, 0x90);
+        expect(seenFaults == before, "after clear() writes take no fault at all");
+        expect(fuzz::dirty::restore() == 0, "and restore() has nothing left to put back");
+        munmap(buf, 4 * std::size_t(page));
+        munmap(other, 3 * std::size_t(page));
+    }
+
+    // ---- The edges a harness can hit ----
+    {
+        expect(!fuzz::dirty::onFault(nullptr, true), "onFault naming no address is not ours");
+        expect(!fuzz::dirty::onFault(reinterpret_cast<void*>(1), false), "and a read is never ours");
+        expect(fuzz::dirty::restore() == 0, "with nothing tracked, restore() returns 0");
+        fuzz::dirty::track(nullptr, 0); // asked for nothing
+        expect(fuzz::dirty::restore() == 0, "tracking nothing tracks nothing");
+
+        // A range that does not begin on a page boundary: the whole page it sits in is taken over,
+        // which is what a page-level tracker has to do.
+        uint8_t* mid = pagesOf(2);
+        if (mid)
+        {
+            paint(mid, 2, 0x20);
+            fuzz::dirty::track(mid + 100, 50);
+            const auto before = seenFaults;
+            mid[0] = 0x77; // a byte the caller never named, but the same page
+            expect(seenFaults == before + 1, "an unaligned range still takes over its whole page");
+            expect(fuzz::dirty::restore() == 1, "and that one page goes back");
+            expect(mid[0] == 0x20 && mid[100] == 0x20 && mid[std::size_t(page)] == 0x21,
+                   "with the page it does not cover left alone");
+            fuzz::dirty::clear(); // tracked pages are unmapped only after this
+            munmap(mid, 2 * std::size_t(page));
+        }
+
+        // Past kMaxRegions a range is not tracked, and says so by taking no fault and putting nothing
+        // back - the caller sees it in the restore count, not in a crash.
+        uint8_t* many[fuzz::dirty::kMaxRegions + 8];
+        int made = 0;
+        for (uint8_t*& p : many)
+        {
+            p = pagesOf(1);
+            if (!p) break;
+            fuzz::dirty::track(p, std::size_t(page));
+            made++;
+        }
+        expect(made == int(fuzz::dirty::kMaxRegions) + 8, "the test asked for more regions than the table holds");
+        if (made == int(fuzz::dirty::kMaxRegions) + 8)
+        {
+            auto before = seenFaults;
+            many[0][0] = 0x33;
+            expect(seenFaults == before + 1, "a page in the first region still faults");
+            expect(fuzz::dirty::restore() == 1, "and is counted once");
+            before = seenFaults;
+            many[made - 1][0] = 0x44; // the last asked-for region: never tracked
+            expect(seenFaults == before, "a region past the end of the table is not tracked, so its write takes no fault");
+            expect(fuzz::dirty::restore() == 0, "and nothing of it is put back");
+        }
+        fuzz::dirty::clear(); // before unmapping: tracked pages must not go away while tracked
+        for (int i = 0; i < made; i++) munmap(many[i], std::size_t(page));
+    }
+
+    // ---- Speed: 512 MiB tracked, 10,000 rounds of 50 random page writes and a restore ----
+    {
+        const std::size_t mib = 1024 * 1024;
+        const std::size_t bigPages = 512 * mib / std::size_t(page);
+        uint8_t* big = pagesOf(bigPages);
+        if (big)
+        {
+            std::memset(big, 0x5A, bigPages * std::size_t(page)); // in the pages before track() copies them
+            fuzz::dirty::track(big, bigPages * std::size_t(page));
+
+            constexpr int kRounds = 10000, kWrites = 50;
+            uint64_t state = 0x2545F4964914F1C5ull; // fixed seed: the same pages every run
+            auto rnd = [&]() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                return state;
+            };
+
+            const auto t0 = std::chrono::steady_clock::now();
+            std::size_t pages = 0;
+            int rounds = 0;
+            for (; rounds < kRounds; rounds++)
+            {
+                for (int w = 0; w < kWrites; w++) big[(rnd() % bigPages) * std::size_t(page)] = uint8_t(rnd());
+                pages += fuzz::dirty::restore();
+            }
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const double rate = secs > 0 ? double(rounds) / secs : 0.0;
+            printf("speed: %d rounds of %d random writes, %zu pages put back, in %.3f s: %.0f rounds a second\n",
+                   kRounds, kWrites, pages, secs, rate);
+            expect(pages <= std::size_t(kRounds) * kWrites && pages >= std::size_t(kRounds),
+                   "every round records at least one and at most fifty pages");
+            expect(rate >= 1000.0, "at least 1,000 rounds a second, which is the fuzz harness's budget");
+            fuzz::dirty::clear();
+            munmap(big, bigPages * std::size_t(page));
+        }
+    }
+
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
