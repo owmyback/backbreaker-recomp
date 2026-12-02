@@ -88,6 +88,18 @@ namespace
 
     bool sameByte(const uint8_t* p, std::size_t offset, int value) { return p[offset] == uint8_t(value); }
 
+    // Bytes of this process actually in memory (/proc/self/statm, field 2), to show that tracking
+    // gigabytes of zeros does not put gigabytes into the process.
+    long residentBytes()
+    {
+        FILE* f = fopen("/proc/self/statm", "r");
+        if (!f) return -1;
+        long virtualPages = 0, residentPages = 0;
+        const int got = fscanf(f, "%ld %ld", &virtualPages, &residentPages);
+        fclose(f);
+        return got == 2 ? residentPages * sysconf(_SC_PAGESIZE) : -1;
+    }
+
     // Run `body` in a child and report the signal it died of (-1 if it survived)
     int dieOf(void (*body)())
     {
@@ -106,7 +118,10 @@ namespace
 
     volatile int sink = 0; // so a read of the guard page is not optimised away
 
+    volatile uint8_t* unrecordable = nullptr; // a tracked page the list had no room for
+
     void writeGuard() { *static_cast<volatile int*>(guard) = 1; }
+    void writeUnrecordable() { *unrecordable = 0x5A; }
     void readGuard() { sink = *static_cast<volatile int*>(guard); }
 }
 
@@ -250,6 +265,91 @@ int main()
         for (int i = 0; i < made; i++) munmap(many[i], std::size_t(page));
     }
 
+
+    // ---- trackZero(): pages that are zeros, with no copy behind them ----
+    {
+        const std::size_t gib = 1024 * 1024 * 1024;
+        const std::size_t zPages = 4 * gib / std::size_t(page);
+        uint8_t* z = static_cast<uint8_t*>(mmap(nullptr, 4 * gib, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        expect(z != MAP_FAILED, "the 4 GiB zero region is mapped");
+        if (z)
+        {
+            const long rssBefore = residentBytes();
+            const auto before = seenFaults;
+            fuzz::dirty::trackZero(z, 4 * gib);
+            const long rssAfterTrack = residentBytes();
+            printf("4 GiB zero region: RSS grew %ld KiB to track it, %ld MiB of it is in memory\n",
+                   rssAfterTrack >= 0 && rssBefore >= 0 ? (rssAfterTrack - rssBefore) / 1024 : -1,
+                   rssAfterTrack >= 0 ? rssAfterTrack / (1024 * 1024) : -1);
+            expect(rssAfterTrack >= 0 && rssAfterTrack - rssBefore < 16 * 1024 * 1024,
+                   "tracking 4 GiB of zeros costs bookkeeping, not memory: RSS grew under 16 MiB");
+
+            for (std::size_t i = 0; i < 100; i++) // 100 pages, far apart
+                z[(i * 104729) % zPages * std::size_t(page)] = 0x5C;
+            expect(seenFaults == before + 100, "each of the 100 written pages faulted once");
+            expect(fuzz::dirty::restore() == 100, "restore() puts all 100 back");
+
+            bool allZero = true;
+            for (std::size_t i = 0; i < 100; i++)
+                for (std::size_t b = 0; b < std::size_t(page); b += 64)
+                    allZero = allZero && z[((i * 104729) % zPages) * std::size_t(page) + b] == 0;
+            expect(allZero, "and what came back into them was zeros");
+            const long rssAfter = residentBytes();
+            expect(rssAfter - rssBefore < 64 * 1024 * 1024,
+                   "after writing and restoring 100 pages, RSS is still under 64 MiB above where it started");
+
+            // The two kinds side by side: one mapping, half of it copied and half of it zeros.
+            uint8_t* both = pagesOf(8);
+            if (both)
+            {
+                paint(both, 4, 0x60); // pages 0..3 have bytes, pages 4..7 were never touched
+                fuzz::dirty::track(both, 4 * std::size_t(page));
+                fuzz::dirty::trackZero(both + 4 * std::size_t(page), 4 * std::size_t(page));
+                const auto b2 = seenFaults;
+                both[0] = 0x11;                    // in the copied half
+                both[5 * std::size_t(page)] = 0x22; // in the zero half
+                expect(seenFaults == b2 + 2, "a page of either kind faults");
+                expect(fuzz::dirty::restore() == 2, "and both go back");
+                expect(sameByte(both, 0, 0x60) && sameByte(both, 5 * std::size_t(page), 0x00),
+                       "each kind gets its own kind of back: the bytes track() kept, or zeros");
+                fuzz::dirty::trackZero(both + 3 * std::size_t(page), 2 * std::size_t(page)); // straddles both
+                both[3 * std::size_t(page)] = 0x33;
+                expect(fuzz::dirty::restore() == 1,
+                       "a range already covered is refused whichever kind asked, so the page counts once");
+                fuzz::dirty::clear(); // before unmapping, as always
+                munmap(both, 8 * std::size_t(page));
+            }
+
+            fuzz::dirty::clear(); // the 4 GiB region is done with: stop tracking before unmapping
+            munmap(z, 4 * gib);
+
+            // The list of pages to put back is capped, and a full list is a fault the caller keeps.
+            // Filled through onFault() directly, over a region with more pages than the cap, and in
+            // address order (a page-by-page mprotect out of order would split the region into more
+            // mappings than the kernel allows). Nothing is written, so it costs the bookkeeping and a
+            // million mprotects rather than gigabytes of memory.
+            const std::size_t capPages = std::size_t(fuzz::dirty::kMaxDirtyPages);
+            const std::size_t capBytes = (capPages + 8) * std::size_t(page);
+            uint8_t* cap = static_cast<uint8_t*>(mmap(nullptr, capBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+            expect(cap != MAP_FAILED, "the region for the cap check is mapped");
+            if (cap != MAP_FAILED)
+            {
+                fuzz::dirty::trackZero(cap, capBytes);
+                bool allTrue = true;
+                for (std::size_t i = 0; i < capPages; i++)
+                    allTrue = allTrue && fuzz::dirty::onFault(cap + i * std::size_t(page), true);
+                expect(allTrue, "every page up to the cap is recorded");
+                expect(!fuzz::dirty::onFault(cap + capPages * std::size_t(page), true),
+                       "with the list full, onFault() says the fault is not its own");
+                unrecordable = cap + capPages * std::size_t(page); // still read-only, so it still faults
+                expect(dieOf(writeUnrecordable) == SIGSEGV,
+                       "and that page was left read-only: writing it takes a real SIGSEGV");
+                fuzz::dirty::clear(); // not restore(): that would clear four gigabytes
+                munmap(cap, capBytes);
+            }
+        }
+    }
+
     // ---- Speed: 512 MiB tracked, 10,000 rounds of 50 random page writes and a restore ----
     {
         const std::size_t mib = 1024 * 1024;
@@ -285,6 +385,64 @@ int main()
                    "every round records at least one and at most fifty pages");
             expect(rate >= 1000.0, "at least 1,000 rounds a second, which is the fuzz harness's budget");
             fuzz::dirty::clear();
+            munmap(big, bigPages * std::size_t(page));
+        }
+    }
+
+    // ---- Speed again, with the two kinds next to each other: 512 MiB copied, 3 GiB of zeros ----
+    // Half of each round's writes land in the copied region and half in the zero region, where they
+    // land in the first 64 MiB of it: enough to exercise both paths at speed, and it keeps this
+    // test's own memory bounded instead of touching gigabytes.
+    {
+        const std::size_t mib = 1024 * 1024;
+        const std::size_t bigPages = 512 * mib / std::size_t(page);
+        const std::size_t zeroPages = 3 * 1024 * mib / std::size_t(page);
+        const std::size_t windowPages = 64 * mib / std::size_t(page);
+        uint8_t* big = pagesOf(bigPages);
+        uint8_t* zer = static_cast<uint8_t*>(mmap(nullptr, zeroPages * std::size_t(page), PROT_READ | PROT_WRITE,
+                                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        if (big && zer != MAP_FAILED)
+        {
+            std::memset(big, 0x5A, bigPages * std::size_t(page));
+            fuzz::dirty::track(big, bigPages * std::size_t(page));
+            fuzz::dirty::trackZero(zer, zeroPages * std::size_t(page));
+
+            constexpr int kRounds = 10000, kWrites = 50;
+            uint64_t state = 0x0DDC0DCCAA94A3L; // a different fixed seed from the run above
+            auto rnd = [&]() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                return state;
+            };
+
+            const long rssBefore = residentBytes();
+            const auto t0 = std::chrono::steady_clock::now();
+            std::size_t pages = 0;
+            int rounds = 0;
+            for (; rounds < kRounds; rounds++)
+            {
+                for (int w = 0; w < kWrites; w += 2)
+                {
+                    big[(rnd() % bigPages) * std::size_t(page)] = uint8_t(rnd());
+                    zer[(rnd() % windowPages) * std::size_t(page)] = uint8_t(rnd());
+                }
+                pages += fuzz::dirty::restore();
+            }
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const double rate = secs > 0 ? double(rounds) / secs : 0.0;
+            const long rssGrew = residentBytes() - rssBefore;
+            printf("speed, copied next to zeros: %d rounds of %d random writes, %zu pages put back, in %.3f s: "
+                   "%.0f rounds a second (RSS grew %ld MiB over a 3 GiB zero region)\n",
+                   kRounds, kWrites, pages, secs, rate, rssGrew / (1024 * 1024));
+            // Not exactly fifty per round: the zero-region writes share a 64 MiB window, so a few
+            // hundred of the 250,000 of them land on a page this round already dirtied.
+            expect(pages <= std::size_t(kRounds) * kWrites && pages >= std::size_t(kRounds) * kWrites * 99 / 100,
+                   "with both kinds in reach, 99% or more of the fifty writes per round land on a fresh page");
+            expect(rate >= 1000.0, "still at least 1,000 rounds a second with 3 GiB of zeros alongside");
+            expect(rssGrew < 512 * 1024 * 1024, "and the 3 GiB zero region never came into memory");
+            fuzz::dirty::clear();
+            munmap(zer, zeroPages * std::size_t(page));
             munmap(big, bigPages * std::size_t(page));
         }
     }
