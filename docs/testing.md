@@ -327,6 +327,21 @@ capture whose format or registers don't match its runtime: after such a change, 
         -artifact_prefix=.local/fuzz/findings/receive- \
         .local/fuzz/receive .local/fuzz/captures/client.capture.seeds
 
+The runtime hands the game only a datagram in the game's own framing: `online::checkDatagram`
+(`runtime/online/datagram_check.h`, header-only, standard C++) checks a received match datagram in
+`NetDll_WSARecvFrom` and drops one that does not conform, so the game reads it as nothing arriving
+that frame. It mirrors the QoS payload check (`qos_payload.h`). `fuzz_receive` applies the same
+predicate to its input, so the fuzzer explores only what the runtime would deliver;
+`BB_FUZZ_UNCHECKED=1` runs an input anyway, to find what the check should catch.
+`tests/fuzz/datagram_check_test.cpp` checks the predicate directly against a capture's seeds (all
+must pass) and, with `--reject`, the fuzzer's findings (each must be rejected); it reads files, so it
+runs where the captures are, not in CI:
+
+    clang++ -std=c++20 -Wall -Wextra -O2 -I runtime \
+        tests/fuzz/datagram_check_test.cpp -o build/datagram_check_test
+    build/datagram_check_test .local/fuzz/captures/client.capture.seeds \
+        --reject .local/fuzz/findings/receive-*
+
 To test against a recompile of the real game, replace `-I tests/ppc_config_stub` with `-I ppc`.
 
 `scripts/setup.sh` is linted as well, with shellcheck (same CI file; `apt-get install shellcheck`

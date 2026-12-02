@@ -9,6 +9,7 @@
 #include "harness.h"
 #include "kernel/kernel.h"
 #include "online/capture_format.h"
+#include "online/datagram_check.h"
 #include "online/online.h"
 
 #include <algorithm>
@@ -101,6 +102,11 @@ extern "C" int LLVMFuzzerInitialize(int*, char***)
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     if (size == 0 || size > online::kMaxDatagram) return -1;
+    // What the runtime would hand the game: a datagram not in the game's framing never reaches the
+    // parse, so the fuzzer doesn't explore it either (runtime/online/datagram_check.h). Set
+    // BB_FUZZ_UNCHECKED=1 to run it anyway, for finding what the check should catch.
+    static const bool unchecked = std::getenv("BB_FUZZ_UNCHECKED") != nullptr;
+    if (!unchecked && !online::checkDatagram(data, size)) return -1;
     PPCContext& ctx = fuzz::resetToCapture();
     g_datagram.assign(data, data + size);
     g_given = false;

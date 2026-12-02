@@ -17,6 +17,7 @@
 #include "import_support.h"
 #include "../log.h"
 #include "../online/capture.h"
+#include "../online/datagram_check.h"
 #include "../online/guest.h"
 #include "../online/qos_payload.h"
 
@@ -481,6 +482,16 @@ GUEST_IMPORT(NetDll_WSARecvFrom)
             return;
         }
         size = std::min(size, sizeof data);
+        if (!online::checkDatagram(data, size))
+        {
+            // Not the game's framing: drop it, so the game reads it as nothing arriving this frame
+            if (uint64_t n; shouldLog("WSARecvFrom framing", n))
+                warn("[net] dropped a %zu-byte match datagram that is not in the game's framing", size);
+            if (numRecv) write32(numRecv, 0);
+            t_lastError = WSAEWOULDBLOCK;
+            ctx.r3.s64 = -1;
+            return;
+        }
         size_t copied = 0;
         for (uint32_t i = 0; i < count && copied < size; i++)
         {
