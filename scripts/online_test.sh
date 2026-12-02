@@ -3,13 +3,15 @@
 # LAN proof): the Xbox LIVE menu, the pregame lobby, team select, the coin toss and the kickoff.
 # Needs the Title Update 2 build and a saved profile; nothing leaves this computer.
 #
-#   scripts/online_test.sh [--code|--code-public|--tamper] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
+#   scripts/online_test.sh [--code|--code-public|--code-late|--tamper] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
 #
 # Without a mode, by Quick Match: the first copy finds no session and hosts; the second starts 20
 # seconds later, finds it and joins. With --code, by friend code: the first copy creates a private
 # match, and the second is started with the code from the first one's log (--online-join), which
 # the game takes as an accepted invitation. With --code-public the same, into a public match: the
-# first copy hosts by Quick Match. With --tamper, Quick Match through a relay that repeats every
+# first copy hosts by Quick Match. With --code-late the same again, but the second copy is given
+# the code ten seconds after its Start press, at the main menu: as a player is who types it with
+# the game already running. With --tamper, Quick Match through a relay that repeats every
 # match packet, changes some and adds its own (tests/tampering_service.py): passes when both
 # games dropped those and the match went on all the same.
 #
@@ -25,6 +27,7 @@ mode=quick
 case "${1:-}" in
     --code) mode=private; shift ;;
     --code-public) mode=public; shift ;;
+    --code-late) mode=late; shift ;;
     --tamper) mode=tamper; shift ;;
 esac
 BUILD=${1:-build-tu2}
@@ -103,10 +106,14 @@ else
         wait $first
         exit 1
     fi
-    echo "ok    the first copy's $mode match has a friend code"
+    echo "ok    the first copy's match has a friend code"
     # Start is the second copy's only press before the lobby: the invitation takes it there
     left=$((total - (SECONDS - started)))
-    run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "--online-join $code" &
+    if [ $mode = late ]; then
+        run client Friendy "a@20,right@52,a@55$(presses 60 $((left - 10)))" "$left" "--online-join $code@30" &
+    else
+        run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "--online-join $code" &
+    fi
     wait $first $!
 fi
 

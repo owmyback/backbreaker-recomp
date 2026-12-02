@@ -233,7 +233,9 @@ left out of a build without it: docs/runtime.md), `scripts/online_test.sh` start
 headless copies of the game, each with its own user folder and a copy of `game/saves`, and takes
 them through Quick Match to a kickoff (about four minutes); with `--code` the first copy creates
 a private match and the second joins by its friend code (about five), and with `--code-public`
-the second joins a match the first hosted by Quick Match the same way. With `--tamper` the
+the second joins a match the first hosted by Quick Match the same way, and with `--code-late` it
+is given the code ten seconds after its Start press, at the main menu, as a player is who types
+it with the game running. With `--tamper` the
 service is `tests/tampering_service.py`, whose relay sends every match packet twice, changes one
 in seven and adds packets of its own: the run passes when both games' logs count those as
 dropped before the game saw them and the match reached its kickoff all the same.

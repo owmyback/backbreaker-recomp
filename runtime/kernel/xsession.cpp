@@ -28,6 +28,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace mem;
@@ -527,8 +528,43 @@ namespace kernel
         return g_friendCode;
     }
 
-    bool joinByCode(const std::string& typed)
+    bool canJoinByCode() { return online::connected(); }
+
+    // The code as people say it: ABC-234
+    std::string spoken(const std::string& code)
     {
+        return code.size() == 6 ? code.substr(0, 3) + "-" + code.substr(3) : code;
+    }
+
+    void askFriendCode()
+    {
+        if (!online::connected()) return;
+        TextEntryRequest request;
+        request.title = u"JOIN A FRIEND'S MATCH";
+        request.description = u"Enter the friend code your friend's game shows in the match lobby, under Invite Friends.";
+        request.maxLength = 7; // ABC-234
+        const bool asked = askText(std::move(request), [](bool accepted, const std::u16string& text) {
+            if (!accepted || text.empty()) return;
+            std::string typed;
+            for (char16_t c : text)
+                if (c < 0x7F) typed += char(c);
+            // The service is asked on a thread of its own: the answer can take seconds, and this
+            // is the thread that draws the window
+            std::thread([typed] {
+                std::string why;
+                if (joinByCode(typed, &why))
+                    postNotice({ "JOINING YOUR FRIEND'S MATCH", "Friend code " + typed + ": found. The game takes you to the lobby.", {} });
+                else
+                    postNotice({ "FRIEND CODE " + typed, why, {} });
+            }).detach();
+        });
+        if (asked) info("[session] asking for a friend code");
+    }
+
+    bool joinByCode(const std::string& typed, std::string* why)
+    {
+        std::string unused;
+        std::string& reason = why ? *why : unused;
         std::string code;
         for (char c : typed) // "abc-234" and "ABC 234" are the same code
             if (isalnum((unsigned char)c) && code.size() < 16) code += char(toupper((unsigned char)c));
@@ -540,10 +576,14 @@ namespace kernel
             if (status == online::kOtherGame && reply.size() == online::kGameTagSize)
             {
                 const char* what = online::gameTagDifference(online::game(), reply.data());
+                reason = "That match is hosted by a game that is not the same as yours.";
                 warn("[session] friend code %s: that match is hosted by a game that is not the same as this one: %s differ(s). Both players need "
                      "the same version of the game and of Title Update 2", code.c_str(), what ? what : "nothing this game can name");
                 return false;
             }
+            reason = status == online::kNoSession ? "No match has this code. Check it with your friend."
+                     : status == online::kLimit ? "Too many wrong codes. Wait a while before the next try."
+                     : status == online::kNoAnswer ? "The online service did not answer." : "The online service refused.";
             warn("[session] friend code %s: %s", code.c_str(), status == online::kNoSession ? "no session has it"
                  : status == online::kLimit ? "too many wrong codes from this address: the service makes it wait before the next try"
                  : status == online::kNoAnswer ? "the service did not answer" : "refused");
@@ -670,6 +710,25 @@ namespace kernel
 }
 
 // u32 XamSessionCreateHandle(HANDLE* Handle)
+// u32 XamShowFriendsUI(u32 UserIndex): the lobby's Invite Friends. On the console the Guide's
+// friends list, from which an invitation is sent. Here the host's game shows its friend code and
+// puts it on the clipboard: the friend's game takes the code (kernel::askFriendCode).
+GUEST_IMPORT(XamShowFriendsUI)
+{
+    ctx.r3.u64 = 0;
+    if (!online::connected()) return;
+    const std::string code = kernel::friendCode();
+    if (code.empty())
+    {
+        info("[session] Invite Friends: this game hosts no session with a friend code");
+        kernel::postNotice({ "INVITE FRIENDS", "The host of this match has its friend code.", {} });
+        return;
+    }
+    info("[session] Invite Friends: friend code %s shown", code.c_str());
+    kernel::postNotice({ "FRIEND CODE  " + kernel::spoken(code),
+                         "Copied. Your friend presses F2 (or Guide, then Y) and enters it.", kernel::spoken(code) });
+}
+
 GUEST_IMPORT(XamSessionCreateHandle)
 {
     const uint32_t out = ctx.r3.u32;

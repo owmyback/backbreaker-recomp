@@ -492,6 +492,14 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   another tag are not found, a friend code for one says which half differs, and a game with
   files in its mods folder stays offline with a line that says why. This project's release is
   not part of it: the service's revision gate is what keeps old online code out.
+- **Friend codes on screen** (the same day; docs/runtime.md, "Online play"). The host presses the
+  lobby's Invite Friends (X): its game shows the code at the top of the picture and puts it on
+  the clipboard. The friend presses F2, or Y in the Guide's list (Guide alone where that list is
+  switched off), types the code into the panel the game's own keyboard requests use, on a
+  keyboard or with the controller, and a notice says how it went. That works with the game
+  already running: the invitation reaches a game at its main menu the same way as one that was
+  started with the code. A code is six characters of 31 (887 million); after five wrong ones an
+  address waits between tries, 2 seconds doubling to ten minutes (docs/online-protocol.md).
 - **Sealed between the players** (the same day). The match traffic the service relays is sealed
   by one game for the other with keys made from a key pair each game makes per connection; the
   service passes the public halves between members of a session and holds no secret. A relay
@@ -503,9 +511,7 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   games drop all of it and the match goes on.
 
 What it does not have yet, all of it step 3:
-- **Friend codes have no screen**: the host's code is a log line and the friend's a launch flag.
-  A code is six characters of 31 (887 million); after five wrong ones an address waits between
-  tries, 2 seconds doubling to ten minutes (docs/online-protocol.md).
+- **The "who's hosting" list** and a measured ping.
 - **A public service's hardening**: it has the handshake, the cookie that makes a game prove its
   address first, and its limits, and still runs as one Python process that a flood can slow.
 

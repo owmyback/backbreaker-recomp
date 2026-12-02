@@ -405,7 +405,7 @@ int main(int argc, char** argv)
     settings::MemoryExport exportArg = settings::MemoryExport::Auto; // --memory-export auto|import|staging (#185)
     bool haveExportArg = false;
     std::string overlayPreview;
-    bool overlayPreviewDetail = false, overlayPreviewKeyboard = false;
+    bool overlayPreviewDetail = false, overlayPreviewKeyboard = false, overlayPreviewFriendCode = false;
     std::string audioDump;
     std::string onlineServer, onlineName, onlineJoin, onlineKey; // --online, --online-name, --online-join, --online-key (roadmap phase 12)
     for (int i = 1; i < argc; i++)
@@ -444,11 +444,13 @@ int main(int argc, char** argv)
             audio = true; // play audio in a headless run too
         else if (a == "--audio-dump" && i + 1 < argc)
             audioDump = argv[++i]; // the stereo output as a 32-bit float WAV
-        else if ((a == "--overlay-preview" || a == "--overlay-preview-detail" || a == "--overlay-preview-keyboard") && i + 1 < argc)
+        else if ((a == "--overlay-preview" || a == "--overlay-preview-detail" || a == "--overlay-preview-keyboard" ||
+                  a == "--overlay-preview-friend-code") && i + 1 < argc)
         {
             overlayPreview = argv[++i]; // file.png or file.png@WxH: draw the achievements overlay into a PNG, then exit
             overlayPreviewDetail = a == "--overlay-preview-detail";     // with one achievement open in full
             overlayPreviewKeyboard = a == "--overlay-preview-keyboard"; // the text-entry panel instead
+            overlayPreviewFriendCode = a == "--overlay-preview-friend-code"; // the friend code's notice and its entry panel
         }
         else if (a == "--keyboard-text" && i + 1 < argc)
             kernel::setTextEntryAnswer(argv[++i]); // what the game's on-screen keyboard answers, without showing it
@@ -666,7 +668,7 @@ int main(int argc, char** argv)
             std::sscanf(overlayPreview.c_str() + at + 1, "%ux%u", &w, &h);
             overlayPreview.resize(at);
         }
-        return overlay::writePreview(overlayPreview.c_str(), w, h, overlayPreviewDetail, overlayPreviewKeyboard) ? 0 : 1;
+        return overlay::writePreview(overlayPreview.c_str(), w, h, overlayPreviewDetail, overlayPreviewKeyboard, overlayPreviewFriendCode) ? 0 : 1;
     }
     kernel::reportAchievementsToLauncher(); // RecompLauncher, if it started the game (#178)
 
@@ -711,7 +713,18 @@ int main(int argc, char** argv)
         else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game }))
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
-            if (!onlineJoin.empty()) kernel::joinByCode(onlineJoin);
+            if (const size_t at = onlineJoin.find('@'); at != std::string::npos)
+            {
+                // CODE@SECONDS: as a player does who types the code with the game already running
+                const double after = std::atof(onlineJoin.c_str() + at + 1);
+                std::thread([code = onlineJoin.substr(0, at), after] {
+                    std::this_thread::sleep_for(std::chrono::duration<double>(after));
+                    if (code == "ask") kernel::askFriendCode(); // the overlay's panel, as F2 opens it (windowed runs)
+                    else kernel::joinByCode(code);
+                }).detach();
+            }
+            else if (!onlineJoin.empty())
+                kernel::joinByCode(onlineJoin);
         }
     }
 

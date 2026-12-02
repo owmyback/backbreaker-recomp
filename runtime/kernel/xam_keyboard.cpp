@@ -10,6 +10,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -34,6 +36,13 @@ namespace
     std::atomic<bool> g_asked{false};
     kernel::TextEntryRequest g_request;
     uint32_t g_buffer = 0, g_bufferLength = 0, g_overlapped = 0, g_result = 0;
+    // Set when the runtime asked, not the game: the answer goes here and into no guest buffer
+    std::function<void(bool, const std::u16string&)> g_done;
+
+    std::mutex g_noticeLock;
+    std::deque<kernel::Notice> g_notices;
+    std::atomic<bool> g_noticePosted{false};
+    constexpr size_t kNoticeLimit = 8; // waiting; the oldest goes first
 
     std::u16string guestString(uint32_t p)
     {
@@ -92,10 +101,54 @@ namespace kernel
         return true;
     }
 
-    void finishTextEntry(bool accepted, const std::u16string& text)
+    bool askText(TextEntryRequest request, std::function<void(bool accepted, const std::u16string& text)> done)
     {
         std::lock_guard lock(g_lock);
+        if (!g_interactive || g_stage != Stage::Idle) return false;
+        if (request.text.size() > request.maxLength) request.text.resize(request.maxLength);
+        g_request = std::move(request);
+        g_done = std::move(done);
+        g_buffer = g_bufferLength = g_overlapped = 0;
+        g_stage = Stage::Asked;
+        g_asked.store(true, std::memory_order_relaxed);
+        return true;
+    }
+
+    void postNotice(Notice notice)
+    {
+        std::lock_guard lock(g_noticeLock);
+        if (g_notices.size() >= kNoticeLimit) g_notices.pop_front();
+        g_notices.push_back(std::move(notice));
+        g_noticePosted.store(true, std::memory_order_relaxed);
+    }
+
+    bool noticePosted() { return g_noticePosted.load(std::memory_order_relaxed); }
+
+    bool takeNotice(Notice& out)
+    {
+        std::lock_guard lock(g_noticeLock);
+        if (g_notices.empty()) return false;
+        out = std::move(g_notices.front());
+        g_notices.pop_front();
+        g_noticePosted.store(!g_notices.empty(), std::memory_order_relaxed);
+        return true;
+    }
+
+    void finishTextEntry(bool accepted, const std::u16string& text)
+    {
+        std::unique_lock lock(g_lock);
         if (g_stage != Stage::Shown) return;
+        if (g_done)
+        {
+            // The runtime's own question: no guest buffer, no XOVERLAPPED
+            const auto done = std::move(g_done);
+            g_done = nullptr;
+            g_stage = Stage::Idle;
+            g_finished.notify_all();
+            lock.unlock();
+            done(accepted, text);
+            return;
+        }
         if (accepted) writeText(g_buffer, g_bufferLength, text);
         g_result = accepted ? ERROR_SUCCESS : ERROR_CANCELLED;
         if (accepted) info("[xam] keyboard: \"%s\" entered", plain(text).c_str());

@@ -3,6 +3,7 @@
 #include <ppc_context.h>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,20 @@ namespace kernel
     bool textEntryAsked();                            // a request nobody took yet (cheap: an atomic)
     bool takeTextEntry(TextEntryRequest& out);        // false when there is none
     void finishTextEntry(bool accepted, const std::u16string& text);
+    // The same panel for a text the runtime itself wants (a friend code). `done` runs on the
+    // presenter thread when the player confirms or cancels. False without a window, or while
+    // the panel is up for something else.
+    bool askText(TextEntryRequest request, std::function<void(bool accepted, const std::u16string& text)> done);
+    // A few words from the runtime for the player (a friend code, why a code did not work): the
+    // overlay shows each for some seconds, and puts `clipboard`, when there is one, on the
+    // clipboard. Without a window nobody takes them; the log has the same.
+    struct Notice
+    {
+        std::string title, text, clipboard;
+    };
+    void postNotice(Notice notice);
+    bool noticePosted(); // one waits (cheap: an atomic)
+    bool takeNotice(Notice& out);
     // Runtime mounts, used by XAM content packages: device path prefix such as
     // "\Device\Content\1" -> host directory, and symbolic links such as "save:" -> device path.
     void addMount(const std::string& devicePrefix, const std::string& hostRoot, bool writable);
@@ -89,8 +104,13 @@ namespace kernel
     // and the reply, when it comes, writes nothing. False when `overlapped` is no such call's.
     bool cancelSessionRequest(uint32_t overlapped);
     // Friend codes (xsession.cpp). joinByCode asks the service for the code's session (waits for
-    // the answer) and hands it to the game as an invitation the player accepted.
-    bool joinByCode(const std::string& code);
+    // the answer) and hands it to the game as an invitation the player accepted. `why`: when it
+    // fails, a sentence for the player.
+    bool joinByCode(const std::string& code, std::string* why = nullptr);
+    bool canJoinByCode(); // online play is connected
+    // The overlay's "join a friend's match" (F2, or Y in the Guide's list): asks for the code in
+    // the text-entry panel, joins, and says how it went in a notice
+    void askFriendCode();
     void tellOfInvite();                  // sends the notification, once a listener for it exists
     bool acceptedInvite(uint32_t info);   // XInviteGetAcceptedInfo's XINVITE_INFO
     std::string friendCode();             // of the private session this game hosts, or empty

@@ -1619,7 +1619,22 @@ the service's public key, 64 hexadecimal characters, as the service prints it wh
 the game makes its handshake against that key and believes nobody who doesn't hold the secret
 half, so without it there is no online play. `--online-name` is
 the name other players see, 15 printable ASCII characters at most; without it, "Player".
-`--online-join CODE` joins the match with that friend code once the game is up (below).
+`--online-join CODE` joins the match with that friend code once the game is up (below). For
+tests, `CODE@SECONDS` gives the game the code that many seconds after its start instead (a
+player typing it at the main menu), and `ask@SECONDS` opens the code's panel then, as F2 does.
+
+**Friend codes on screen** (windowed). The host: Invite Friends in the match lobby (X) is the
+game's `XamShowFriendsUI`; the runtime answers it with a notice at the top of the picture,
+`FRIEND CODE  K7M-2QX`, for twelve seconds, and puts the code on the clipboard. The friend: F2,
+or Y while the achievements list is open (Guide; where `show_achievements` is off, Guide alone),
+opens the text-entry panel ("On-screen keyboard") with the title JOIN A FRIEND'S MATCH; the code
+is typed on a keyboard or picked with the D-pad and A, with or without the dash, either case. A
+notice then says that the match was found, or why not (no match has the code, too many wrong
+codes, the host's game is not the same one, no answer). The keys do nothing while online play
+is not connected. `--overlay-preview-friend-code <file.png>[@WxH]` draws the notice and the panel
+into a PNG and exits. Notices are `kernel::postNotice` (`runtime/kernel/xam_keyboard.cpp`),
+which the overlay polls as it does the game's keyboard requests; the runtime's own question is
+`kernel::askText`, and the friend code's is `kernel::askFriendCode` (`runtime/kernel/xsession.cpp`).
 
 In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
 `online_server=HOST[:PORT]` does what `--online` does, `online_server_key=` what `--online-key`
