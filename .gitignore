@@ -19,6 +19,9 @@ __pycache__/
 # Agent scratch area: notes, verification outputs, PR/issue comment drafts
 .local/
 
+# A personal instructions file for coding agents
+AGENTS.md
+
 # GPU frame captures (contain game shader microcode) and renderer screenshots (game imagery)
 captures/
 screenshots/
