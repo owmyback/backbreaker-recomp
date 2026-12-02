@@ -54,10 +54,10 @@ namespace
     enum : uint8_t { kHello = 1, kInit = 2, kPacket = 3 };
     enum : uint8_t { kCookie = 0x81, kAnswer = 0x82, kPacketOut = 0x83, kRefused = 0x85 };
     // Inside a packet: from the game, to the game
-    enum : uint8_t { kRequest = 2, kData = 3, kPing = 4, kBye = 5 };
+    enum : uint8_t { kRequest = 2, kData = 3, kPing = 4, kBye = 5, kEcho = 6 };
     enum : uint8_t { kReply = 1, kDataIn = 2, kPong = 3 };
     // The first byte of a handshake's answer; kRefusedProtocol is the unencrypted refusal's reason
-    enum : uint8_t { kWelcome = 0, kRefusedProtocol = 1, kRefusedFull = 2, kRefusedName = 3, kRefusedUpdate = 4, kRefusedIdentity = 0xFE };
+    enum : uint8_t { kWelcome = 0, kRefusedProtocol = 1, kRefusedFull = 2, kRefusedName = 3, kRefusedUpdate = 4, kRefusedAddress = 5, kRefusedIdentity = 0xFE };
 
     constexpr size_t kHelloSize = 32, kCookieSize = 16;
     constexpr size_t kHeaderOut = 13; // type, u32 index, u64 counter: what the game sends
@@ -447,8 +447,13 @@ namespace
                 if (ask) askForPair(peer, generation);
             }
             break;
+        case kPong:
+            // Its token goes straight back: the service takes the time, and that is the round
+            // trip to this game that a search shows other players (kernel/xnet.cpp, XNetQosLookup)
+            if (n == 4) sendSealed(kEcho, p, 4);
+            break;
         default:
-            break; // kPong and anything unknown: being heard from is all that counts
+            break; // anything unknown: being heard from is all that counts
         }
     }
 
@@ -771,7 +776,8 @@ bool start(const Config& config)
              config.server.c_str());
     else if (refused)
         warn("[online] the session service at %s refused this game (%s): no online play", config.server.c_str(),
-             refused == kRefusedFull ? "it is full" : refused == kRefusedName ? "it does not take the name" : "no reason given");
+             refused == kRefusedFull ? "it is full" : refused == kRefusedName ? "it does not take the name"
+             : refused == kRefusedAddress ? "too many games are connected from this address" : "no reason given");
     else
         warn("[online] the session service at %s did not answer, or is not the holder of the key %.8s...: no online play", config.server.c_str(),
              config.serviceKey.c_str());

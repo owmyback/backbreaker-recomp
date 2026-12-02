@@ -224,7 +224,9 @@ Among them, `tests/test_session_service.py` runs the online session service
 (`tools/session_service.py`, docs/online-protocol.md) with made-up clients, a recorded socket and a
 clock the test moves: the way in (the cookie, the handshake, the first packet), what nobody gets
 without a game's keys, recorded packets, a game that changes address, who gets an answer, what a
-search finds, what the "who's hosting" list holds and leaves out, who may change a session, friend codes and the wait that wrong ones earn an
+search finds, what the "who's hosting" list holds and leaves out, the round trip the service measures, its
+limits per address and for everyone together, three runs of made-up packets (a stranger's, a
+handshake's insides, a connected game's) that must leave it standing and its tables whole, who may change a session, friend codes and the wait that wrong ones earn an
 address, who is given a player's key, and the relay's rules (a packet passes only between two members of one session; nothing the
 service sends holds a player's real address).
 

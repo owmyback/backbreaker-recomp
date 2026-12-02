@@ -17,7 +17,9 @@ This is the instance the tests run and a group's own server. It is not yet what 
 needs (docs/multiplayer.md, "Security").
 """
 import argparse
+import collections
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -28,7 +30,8 @@ import sys
 import time
 import traceback
 
-import online_noise as noise
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # its other file, also under python -I
+import online_noise as noise  # noqa: E402
 
 PROTOCOL = 2
 PROLOGUE = b'backbreaker-recomp online' + struct.pack('>H', PROTOCOL)  # both sides hash it into the handshake
@@ -38,11 +41,11 @@ HELLO, INIT, PACKET = 1, 2, 3
 # service -> game, outside the encryption
 COOKIE, ANSWER, PACKET_OUT, REFUSED = 0x81, 0x82, 0x83, 0x85
 # inside a packet from a game
-REQUEST, DATA, PING, BYE = 2, 3, 4, 5
+REQUEST, DATA, PING, BYE, ECHO = 2, 3, 4, 5, 6
 # inside a packet to a game
 REPLY, DATA_IN, PONG = 1, 2, 3
 # the first byte of a handshake's answer
-A_WELCOME, A_FULL, A_NAME, A_UPDATE = 0, 2, 3, 4
+A_WELCOME, A_FULL, A_NAME, A_UPDATE, A_ADDRESS = 0, 2, 3, 4, 5
 
 # requests
 OP_CREATE, OP_JOIN, OP_LEAVE, OP_SEARCH, OP_SEARCH_ID, OP_QOS_SET, OP_QOS_GET = 1, 2, 3, 4, 5, 6, 7
@@ -68,8 +71,17 @@ MAX_DATAGRAM = 1400       # anything longer is dropped unread
 MAX_PAYLOAD = 1300        # match traffic: the game's own datagrams are 1264 bytes at most
 MAX_QOS = 512             # the game publishes 63 to 71 bytes
 MAX_NAME = 15             # a gamertag
-MAX_CLIENTS = 256
+MAX_CLIENTS = 256         # games connected (--max-games)
+MAX_PER_ADDRESS = 8       # of them from one address (--max-per-address): one computer can't fill the service
+MAX_PENDING_PER_ADDRESS = 4  # handshakes of one address that wait for their first packet
+MAX_HELLO_ADDRESSES = 16384  # addresses whose handshakes are being counted
+HANDSHAKE_RATE = 100      # handshakes a second from everyone together, with
+HANDSHAKE_BURST = 200     # this many at once: a crowd of addresses can't spend the processor the relay needs
+REPORT_EVERY = 60.0       # seconds between the log's lines of numbers
 MAX_RESULTS = 14          # what the game asks for
+RTT_SAMPLES = 8           # round trips to a game that are remembered: the last 16 seconds' worth
+RTT_MOST = 30000          # ms: nothing is slower than this and still connected
+RTT_UNKNOWN = 0xFFFF      # in a reply: not measured yet
 MAX_LISTED = 100          # matches in the "who's hosting" list
 LIST_EVERY = 5.0          # seconds between writes of the list
 MAX_REPLY = 1290          # a reply's body: with its packet around it, one datagram that needs no fragmenting
@@ -145,6 +157,8 @@ class Client:
         self.last_reply = b''
         self.data = Bucket(DATA_RATE, DATA_BURST, now)
         self.requests = Bucket(REQUEST_RATE, REQUEST_BURST, now)
+        self.probe = None         # (token, when): what the latest pong carried, until its echo comes
+        self.rtt = collections.deque(maxlen=RTT_SAMPLES)  # ms, the service to this game and back
 
 
 class Session:
@@ -180,8 +194,10 @@ class Session:
 
 
 class Service:
-    def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None):
+    def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None,
+                 max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS):
         self.sock, self.verbose, self.clock = sock, verbose, clock
+        self.max_games, self.max_per_address = max_games, max_per_address
         # Off: no search finds anything and the list is empty, so nobody meets a stranger. Friend
         # codes go on working. The switch for the day a hole in the game's own network code is
         # known and not yet fixed (docs/multiplayer.md, "Security").
@@ -200,7 +216,15 @@ class Service:
         self.codes = {}      # friend code -> Session
         self.hellos = {}     # address -> Bucket
         self.guessers = {}   # address -> [wrong codes, no code looked at before, the last wrong one]
-        self.stats = {'relayed': 0, 'dropped': 0, 'bytes': 0, 'largest': 0}
+        self.handshakes = Bucket(HANDSHAKE_RATE, HANDSHAKE_BURST, clock())
+        self.stats = {'relayed': 0, 'dropped': 0, 'bytes': 0, 'largest': 0,
+                      'hellos': 0,     # cookies given
+                      'welcomed': 0,   # handshakes answered with a welcome
+                      'refused': 0,    # handshakes answered with a refusal (full, name, update, address)
+                      'ignored': 0,    # handshakes not answered: over a rate or a limit
+                      'strange': 0,    # packets that named no game, did not open, or came twice
+                      'limited': 0}    # requests over a game's rate
+        self.reported, self.reported_at = dict(self.stats), clock()
 
     def log(self, text):
         print(f'[service] {text}', flush=True)
@@ -258,9 +282,26 @@ class Service:
         self.listed_at = now
         text = json.dumps(self.listing(time.time() if wall is None else wall), separators=(',', ':'))
         part = self.list_file + '.part'
-        with open(part, 'w', encoding='ascii') as f:
+        # Never through a link someone put where the part file goes
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o644)
+        with os.fdopen(fd, 'w', encoding='ascii') as f:
             f.write(text)
         os.replace(part, self.list_file)
+
+    def report(self):
+        """One line of numbers a minute, when there was anything to count: what a person watching
+        the service reads, and where a flood shows. No names and no addresses."""
+        now = self.clock()
+        if now - self.reported_at < REPORT_EVERY:
+            return
+        since = {k: v - self.reported[k] for k, v in self.stats.items() if k != 'largest'}
+        self.reported, self.reported_at = dict(self.stats), now
+        if not any(since.values()) and not self.by_index:
+            return
+        self.log(f'{len(self.by_index)} online, {len(self.sessions)} sessions ({sum(s.started for s in self.sessions.values())} playing); '
+                 f'in the last minute: {since["hellos"]} hellos, {since["welcomed"]} welcomed, {since["refused"]} refused, '
+                 f'{since["ignored"]} handshakes ignored; {since["relayed"]} packets relayed, {since["dropped"]} dropped, '
+                 f'{since["strange"]} strange, {since["limited"]} requests over the rate')
 
     def expire(self):
         now = self.clock()
@@ -322,12 +363,15 @@ class Service:
         c = self.by_index.get(index)
         p = None if c else self.pending.get(index)
         if c is None and p is None:
+            self.stats['strange'] += 1
             return  # not a client: no answer, so the service can't be used to reflect traffic
         if c and not c.window.fresh(counter):
+            self.stats['strange'] += 1
             return  # a packet sent again by someone who recorded it, or one too old to tell
         try:
             plain = noise.open_(c.key_in if c else p.key_in, counter, packet[:HEADER_IN], packet[HEADER_IN:])
         except noise.Refused:
+            self.stats['strange'] += 1
             return
         if c is None:
             c = self.confirm(index, p, where, now)
@@ -346,7 +390,15 @@ class Service:
         elif kind == REQUEST:
             self.request(c, body, now)
         elif kind == PING:
-            self.send(c, PONG)
+            # The pong carries a token the game sends straight back: the time until then is the
+            # round trip to that game, measured here. A game can make itself look slower and not
+            # faster: it cannot know the token before the pong has reached it.
+            c.probe = (secrets.token_bytes(4), now)
+            self.send(c, PONG, c.probe[0])
+        elif kind == ECHO:
+            if c.probe and hmac.compare_digest(bytes(body), c.probe[0]):
+                c.rtt.append(min(int((now - c.probe[1]) * 1000 + 0.5), RTT_MOST))
+                c.probe = None  # once
         elif kind == BYE:
             self.drop_client(c, 'it said goodbye')
 
@@ -379,6 +431,23 @@ class Service:
         except OSError as e:
             self.debug(f'send to {c.name} failed: {e}')
 
+    def round_trip(self, c):
+        """(fastest, median) of the round trips measured to this game lately, in ms, or None
+        before the first."""
+        if not c.rtt:
+            return None
+        ordered = sorted(c.rtt)
+        return ordered[0], ordered[len(ordered) // 2]
+
+    def between(self, a, b):
+        """(fastest, median) round trip between two games, in ms: everything between them goes
+        through here, so it is one game's and the other's added up. RTT_UNKNOWN before both
+        have been measured."""
+        ra, rb = self.round_trip(a), self.round_trip(b)
+        if ra is None or rb is None:
+            return RTT_UNKNOWN, RTT_UNKNOWN
+        return min(ra[0] + rb[0], RTT_UNKNOWN - 1), min(ra[1] + rb[1], RTT_UNKNOWN - 1)
+
     def cookie(self, where, key):
         return hashlib.blake2b(f'{where[0]}|{where[1]}'.encode(), key=key, digest_size=COOKIE_SIZE).digest()
 
@@ -397,6 +466,7 @@ class Service:
         if now - self.cookie_at >= COOKIE_EVERY:
             self.cookie_keys = [secrets.token_bytes(32), self.cookie_keys[0]]
             self.cookie_at = now
+        self.stats['hellos'] += 1
         self.sock.sendto(bytes([COOKIE]) + self.cookie(where, self.cookie_keys[0]), where)
 
     def init(self, packet, where, now):
@@ -408,8 +478,18 @@ class Service:
         cookie = bytes(packet[3:at])
         if not any(secrets.compare_digest(cookie, self.cookie(where, k)) for k in self.cookie_keys):
             return
-        b = self.hellos.setdefault(where[0], Bucket(HELLO_RATE, HELLO_RATE * 2, now))
-        if not b.take(now) or len(self.pending) >= MAX_PENDING:
+        # From here on the address is a real one (the cookie came back from it), and everything
+        # below costs: four X25519 operations and a place in a table. Each limit is checked
+        # before that work is done, and what is over one gets no answer.
+        b = self.hellos.get(where[0])
+        if b is None:
+            if len(self.hellos) >= MAX_HELLO_ADDRESSES:
+                self.stats['ignored'] += 1
+                return
+            b = self.hellos[where[0]] = Bucket(HELLO_RATE, HELLO_RATE * 2, now)
+        if (not b.take(now) or not self.handshakes.take(now) or len(self.pending) >= MAX_PENDING
+                or sum(p.where[0] == where[0] for p in self.pending.values()) >= MAX_PENDING_PER_ADDRESS):
+            self.stats['ignored'] += 1
             return
         responder = noise.Responder(self.key, PROLOGUE)
         try:
@@ -424,15 +504,19 @@ class Service:
             refusal = bytes([A_NAME])
         elif revision < self.min_revision:
             refusal = struct.pack('>BH', A_UPDATE, self.min_revision)
-        elif static not in self.by_static and len(self.by_index) >= MAX_CLIENTS:
+        elif static not in self.by_static and len(self.by_index) >= self.max_games:
             refusal = bytes([A_FULL])
+        elif static not in self.by_static and sum(c.where[0] == where[0] for c in self.by_index.values()) >= self.max_per_address:
+            refusal = bytes([A_ADDRESS])
         if refusal:
+            self.stats['refused'] += 1
             # Encrypted like a welcome: only the holder of this service's key can refuse a game
             self.sock.sendto(bytes([ANSWER]) + responder.write(refusal)[0], where)
             return
         index, vaddr = self.new_index(), self.new_vaddr()
         answer, key_in, key_out = responder.write(struct.pack('>BIIQ', A_WELCOME, index, vaddr, xuid_of(static)))
         self.pending[index] = Pending(where, vaddr, static, match_key, name.decode(), game, revision, key_in, key_out, now)
+        self.stats['welcomed'] += 1
         self.sock.sendto(bytes([ANSWER]) + answer, where)
 
     def relay(self, c, body, now):
@@ -453,7 +537,10 @@ class Service:
 
     def request(self, c, packet, now):
         # u32 sequence number, u8 operation, body
-        if len(packet) < 5 or not c.requests.take(now):
+        if len(packet) < 5:
+            return
+        if not c.requests.take(now):
+            self.stats['limited'] += 1
             return
         seq, op = struct.unpack_from('>IB', packet)
         if seq == c.last_seq:
@@ -495,7 +582,7 @@ class Service:
                 self.leave(c, c.session)
             if public + private < 1 or public + private > 16:
                 return E_BAD_REQUEST, b''
-            if len(self.sessions) >= MAX_CLIENTS:
+            if len(self.sessions) >= self.max_games:
                 return E_LIMIT, b''
             sid = bytes([0xAE]) + secrets.token_bytes(7)  # the first byte as an online peer session's
             while sid in self.sessions:
@@ -567,7 +654,7 @@ class Service:
             s = self.sessions.get(bytes(body[:8]))
             if s is None or len(body) < 8 or s.host.game != c.game:
                 return E_NO_SESSION, b''
-            return OK, struct.pack('>H', len(s.qos)) + s.qos
+            return OK, struct.pack('>H', len(s.qos)) + s.qos + struct.pack('>HH', *self.between(c, s.host))
 
         if op == OP_MODIFY:
             s, status = self.member_session(c, body[:8])
@@ -643,6 +730,8 @@ def load_key(path):
     file can pass for the service, so it is readable by its owner only."""
     try:
         with open(path) as f:
+            if os.name == 'posix' and os.fstat(f.fileno()).st_mode & 0o077:
+                raise ValueError('others can read it (chmod 600)')
             return noise.secret_key(bytes.fromhex(f.read().strip()))
     except FileNotFoundError:
         key = noise.secret_key()
@@ -665,20 +754,33 @@ def main(service_class=None):
                          '(tools/hosting_page); the public matches only, no addresses')
     ap.add_argument('--no-matchmaking', action='store_true',
                     help='no search finds a match and the list is empty: players meet by friend code only')
+    ap.add_argument('--max-games', type=int, default=MAX_CLIENTS, metavar='N',
+                    help=f'games connected at once (default: {MAX_CLIENTS})')
+    ap.add_argument('--max-per-address', type=int, default=MAX_PER_ADDRESS, metavar='N',
+                    help=f'of them from one address (default: {MAX_PER_ADDRESS})')
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
     if not 0 <= args.min_revision <= 0xFFFF:
         ap.error('--min-revision is 0 to 65535')
+    if not 1 <= args.max_per_address <= args.max_games <= 65536:
+        ap.error('--max-games is 1 to 65536, and --max-per-address no more than it')
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
+        ap.error('not as root: this service needs no privilege, so give it a user of its own (docs/online-protocol.md, "A public instance")')
     try:
         key = load_key(args.key_file)
     except (OSError, ValueError) as e:
         ap.error(f'{args.key_file} is not a key file this service can use: {e}')
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:  # room for a burst while one packet is worked on; the system may give less
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    except OSError:
+        pass
     sock.bind((args.bind, args.port))
     sock.settimeout(1.0)
     service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision,
-                                         matchmaking=not args.no_matchmaking, list_file=args.list_file)
+                                         matchmaking=not args.no_matchmaking, list_file=args.list_file,
+                                         max_games=args.max_games, max_per_address=args.max_per_address)
     if args.no_matchmaking:
         service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
@@ -708,6 +810,7 @@ def main(service_class=None):
                 try:
                     service.expire()
                     service.publish()
+                    service.report()
                 except Exception:  # pylint: disable=broad-except
                     service.log(f'expiring failed; the service goes on:\n{traceback.format_exc()}')
     except KeyboardInterrupt:

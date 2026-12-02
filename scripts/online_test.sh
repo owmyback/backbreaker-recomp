@@ -182,6 +182,7 @@ else
     check client.log '\[session\] friend code [A-Z0-9]+ is session' "the service resolves the code for the second copy"
     check client.log '\[session\] search by ID: found' "the game takes the invitation and looks the session up"
 fi
+check client.log 'XNetQosLookup: session 0: round trip to its host through the relay [0-9]+ ms' "the second copy is told a measured round trip to the host"
 check client.log '\[session\] joined session' "the second copy joins"
 check host.log '\[session\] remote player joined' "the host has the second player in its session"
 check client.log '\[session\] remote player joined' "the second copy has the host in its session"

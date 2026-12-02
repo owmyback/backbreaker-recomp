@@ -8,6 +8,7 @@ recorded packet of its accepted a second time.
 Needs the `cryptography` package, as the service does."""
 import json
 import os
+import random
 import socket
 import struct
 import sys
@@ -25,6 +26,7 @@ if ss is None:
 
 GAME = b'BB-TU2'.ljust(16, b'\0')
 OTHER_GAME = b'BB-OTHER'.ljust(16, b'\0')
+NOT_MEASURED = struct.pack('>HH', ss.RTT_UNKNOWN, ss.RTT_UNKNOWN)
 PLAYER_MATCH = [(ss.CONTEXT_GAME_MODE, 0), (ss.CONTEXT_GAME_TYPE, 1), (3, 7)]
 
 
@@ -90,9 +92,19 @@ class Player:
             self.test.assertEqual(xuid, self.xuid)
             self.sent, self.window = 0, noise.ReplayWindow()
             if confirm:
-                self.packet(ss.PING)
-                self.test.assertEqual(self.received(), [(ss.PONG, b'')])
+                self.ping()
         return payload
+
+    def ping(self, ms=None, token=None):
+        """A ping and its pong. With `ms`, the pong's token is sent back that much later: a round
+        trip of that length. `token` sends back another one than the pong's. Returns the pong's."""
+        self.packet(ss.PING)
+        got = self.received()
+        self.test.assertEqual([(kind, len(body)) for kind, body in got], [(ss.PONG, 4)])
+        if ms is not None:
+            self.test.now += ms / 1000
+            self.packet(ss.ECHO, got[0][1] if token is None else token)
+        return got[0][1]
 
     def seal(self, kind, body=b'', counter=None, index=None):
         if counter is None:
@@ -145,6 +157,10 @@ class Player:
 
     def data(self, to, payload):
         self.packet(ss.DATA, struct.pack('>I', to) + payload)
+
+    def rtt(self):
+        """The round trips the service has measured to this game."""
+        return self.test.service.by_index[self.index].rtt
 
 
 def parse_results(raw, count):
@@ -310,7 +326,7 @@ class ServiceTest(unittest.TestCase):
             a.send(bytes(changed))
         self.assertEqual(self.wire.sent, [])
         a.send(bytes(packet))
-        self.assertEqual(a.received(), [(ss.PONG, b'')])
+        self.assertEqual([kind for kind, _ in a.received()], [ss.PONG])
 
     def test_a_game_that_moves_is_followed(self):
         """A router gave the game another port: its next packet says where it is now, because only
@@ -318,8 +334,7 @@ class ServiceTest(unittest.TestCase):
         host, guest, sid = self.pair()
         old = guest.where
         guest.where = ('203.0.113.200', 5555)
-        guest.packet(ss.PING)
-        self.assertEqual(guest.received(), [(ss.PONG, b'')])
+        guest.ping()
         host.data(guest.vaddr, b'still there?')
         self.assertEqual(guest.received(), [(ss.DATA_IN, struct.pack('>I', host.vaddr) + b'still there?')])
         self.assertEqual(self.wire.take(old), [])
@@ -359,9 +374,200 @@ class ServiceTest(unittest.TestCase):
 
     def test_the_table_has_a_limit(self):
         for i in range(ss.MAX_CLIENTS):
+            self.now += 0.02  # 50 a second: under the rate for everyone together
             Player(self, (f'198.51.{i // 250}.{i % 250 + 1}', 4000), 'x').hello()
         self.assertEqual(len(self.service.by_index), ss.MAX_CLIENTS)
         self.assertEqual(Player(self, ('192.0.2.1', 4000), 'late').hello(), bytes([ss.A_FULL]))
+
+    def test_one_address_can_not_fill_the_service(self):
+        lan = '198.51.100.9'
+        games = []
+        for i in range(ss.MAX_PER_ADDRESS):
+            self.now += 1
+            games.append(Player(self, (lan, 4000 + i), f'Lan{i}'))
+            games[-1].hello()
+            self.assertIsNotNone(games[-1].vaddr)
+        self.now += 1
+        self.assertEqual(Player(self, (lan, 5000), 'Late').hello(), bytes([ss.A_ADDRESS]))
+        self.assertEqual(self.service.stats['refused'], 1)
+        self.assertIsNotNone(self.player('Elsewhere').vaddr, 'another address is not kept out')
+        self.now += 1
+        again = Player(self, (lan, 5001), 'Lan0')  # the same installation, started again: no new game
+        again.key, again.xuid = games[0].key, games[0].xuid
+        again.hello()
+        self.assertIsNotNone(again.vaddr)
+        self.assertEqual(sum(c.where[0] == lan for c in self.service.by_index.values()), ss.MAX_PER_ADDRESS)
+        games[1].packet(ss.BYE)
+        self.now += 1
+        late = Player(self, (lan, 5002), 'Late')
+        late.hello()
+        self.assertIsNotNone(late.vaddr, 'one left, so one more gets in')
+
+    def test_unfinished_handshakes_of_one_address_have_a_limit(self):
+        lan = '198.51.100.9'
+        for i in range(ss.MAX_PENDING_PER_ADDRESS):
+            self.assertEqual(Player(self, (lan, 4000 + i), 'x').hello(confirm=False)[0], ss.A_WELCOME)
+        self.assertEqual(Player(self, (lan, 4100), 'x').hello(confirm=False), [], 'no answer, and no work done for it')
+        self.assertEqual((len(self.service.pending), self.service.stats['ignored']), (ss.MAX_PENDING_PER_ADDRESS, 1))
+        self.assertEqual(Player(self, ('198.51.100.10', 4000), 'x').hello(confirm=False)[0], ss.A_WELCOME, 'another address')
+        self.now += ss.PENDING_TIMEOUT + 1
+        self.service.expire()
+        self.assertEqual(Player(self, (lan, 4200), 'x').hello(confirm=False)[0], ss.A_WELCOME)
+
+    def test_handshakes_from_everyone_together_have_a_rate_and_a_match_goes_on(self):
+        host, guest, sid = self.pair()
+        self.now += 10
+        crowd = [Player(self, (f'198.51.{i // 250}.{i % 250 + 1}', 4000), 'x') for i in range(ss.HANDSHAKE_BURST + 80)]
+        for p in crowd[:ss.HANDSHAKE_BURST + 50]:
+            p.hello()
+        self.assertEqual(sum(p.vaddr is not None for p in crowd), ss.HANDSHAKE_BURST)
+        self.assertEqual(self.service.stats['ignored'], 50)
+        host.data(guest.vaddr, b'still playing')
+        self.assertEqual(guest.received(), [(ss.DATA_IN, struct.pack('>I', host.vaddr) + b'still playing')])
+        self.now += 0.25
+        for p in crowd[ss.HANDSHAKE_BURST + 50:]:
+            p.hello()
+        self.assertEqual(sum(p.vaddr is not None for p in crowd), ss.HANDSHAKE_BURST + ss.HANDSHAKE_RATE // 4)
+
+    def test_the_log_gets_a_line_of_numbers_a_minute_and_no_names_in_it(self):
+        lines = []
+        self.service.log = lines.append
+        host, guest, sid = self.pair()
+        host.data(guest.vaddr, b'x')
+        self.service.handle(bytes([ss.PACKET]) + bytes(40), ('192.0.2.77', 1))
+        self.service.report()
+        self.assertEqual([t for t in lines if 'last minute' in t], [], 'not before a minute is over')
+        self.now += ss.REPORT_EVERY
+        self.service.report()
+        numbers = [t for t in lines if 'last minute' in t]
+        self.assertEqual(numbers, ['2 online, 1 sessions (0 playing); in the last minute: 2 hellos, 2 welcomed, 0 refused, '
+                                   '0 handshakes ignored; 1 packets relayed, 0 dropped, 1 strange, 0 requests over the rate'])
+        self.assertFalse(any(word in numbers[0] for word in ('Hosty', 'Guesty', '203.0.113', '10.')))
+        self.now += ss.REPORT_EVERY
+        self.service.report()
+        self.assertEqual(len([t for t in lines if 'last minute' in t]), 2, 'a quiet minute with games connected')
+        host.packet(ss.BYE)
+        guest.packet(ss.BYE)
+        self.now += ss.REPORT_EVERY
+        self.service.report()
+        self.assertEqual(len([t for t in lines if 'last minute' in t]), 2, 'nothing to count and nobody there: no line')
+
+    # ---- whatever a packet holds ----
+    def check_tables(self):
+        """What must hold whatever was sent."""
+        sv = self.service
+        self.assertLessEqual(len(sv.by_index), sv.max_games)
+        self.assertLessEqual(len(sv.pending), ss.MAX_PENDING)
+        self.assertEqual(len(sv.by_index), len(sv.by_static))
+        self.assertEqual(len(sv.by_index), len(sv.by_vaddr))
+        for c in sv.by_index.values():
+            if c.session:
+                self.assertIs(sv.sessions.get(c.session.sid), c.session)
+                self.assertIs(c.session.members.get(c.vaddr), c)
+        for s in sv.sessions.values():
+            self.assertIs(sv.by_index.get(s.host.index), s.host, 'a session has a host who is connected')
+            self.assertIs(s.host.session, s)
+            self.assertLessEqual(len(s.qos), ss.MAX_QOS)
+            self.assertLessEqual(len(s.contexts), ss.MAX_CONTEXTS)
+            for m in s.members.values():
+                self.assertIs(m.session, s)
+        self.assertEqual({s.code for s in sv.sessions.values() if s.code}, set(sv.codes))
+        for c in sv.by_index.values():
+            self.assertLessEqual(len(c.last_reply), 5 + ss.MAX_REPLY)
+
+    def test_nothing_a_stranger_sends_makes_the_service_fail_or_keep_anything(self):
+        rng = random.Random(20261202)
+        host, guest, sid = self.pair()
+        sizes = [0, 1, 2, 3, 12, 13, 29, 30, 31, 32, 50, 145, 146, 147, 165, 166, 167, 300, 1399, 1400, 1401, 2047]
+        for i in range(4000):
+            first = rng.choice([ss.HELLO, ss.INIT, ss.PACKET, rng.randrange(256)])
+            body = bytearray(rng.randbytes(rng.choice(sizes)))
+            if rng.random() < 0.5 and len(body) >= 2:
+                body[0:2] = struct.pack('>H', ss.PROTOCOL)  # past the first check
+            if first == ss.PACKET and rng.random() < 0.5 and len(body) >= 4:
+                body[0:4] = struct.pack('>I', rng.choice([host.index, guest.index]))  # a real game's index, and no key
+            self.service.handle(bytes([first]) + bytes(body), (f'192.0.{i % 200}.{rng.randrange(1, 250)}', rng.randrange(1, 65536)))
+        self.assertEqual((len(self.service.by_index), len(self.service.pending), len(self.service.hellos)), (2, 0, 2))
+        self.check_tables()
+        host.data(guest.vaddr, b'still playing')
+        self.assertEqual(guest.received(), [(ss.DATA_IN, struct.pack('>I', host.vaddr) + b'still playing')])
+
+    def test_nothing_in_a_handshake_makes_the_service_fail(self):
+        """The cookie is real and so is the encryption; what is inside is whatever."""
+        rng = random.Random(20261203)
+        key = noise.public_bytes(self.service.key)
+        answers = set()
+        for i in range(600):
+            self.now += 0.05
+            p = Player(self, (f'198.51.{i // 250}.{i % 250 + 1}', 4000), 'x')
+            cookie = p.cookie()[0][1:]
+            payload = bytearray(rng.randbytes(rng.choice([0, 1, 49, 50, 51, 52, 60, 66, 67, 200, 1200])))
+            if len(payload) > 50 and rng.random() < 0.7:
+                payload[50] = rng.choice([0, 1, len(payload) - 51, 15, 16, 255]) & 0xFF  # the name's length, right or not
+            if len(payload) > 51 and rng.random() < 0.5:
+                payload[51:] = bytes(rng.choice(b'abcXYZ 019_-') for _ in payload[51:])
+            message = noise.Initiator(p.key, key, ss.PROLOGUE).write(bytes(payload))
+            if rng.random() < 0.2:
+                message = message[:rng.randrange(len(message) + 1)]
+            p.send(struct.pack('>BH', ss.INIT, ss.PROTOCOL) + cookie + message)
+            answers.update(raw[0] for raw in p.raw())
+        self.assertEqual(answers, {ss.ANSWER})
+        self.assertGreater(self.service.stats['welcomed'], 0)
+        self.assertGreater(self.service.stats['refused'], 0)
+        self.assertEqual(len(self.service.by_index), 0)
+        self.check_tables()
+
+    def test_nothing_a_connected_game_sends_makes_the_service_fail(self):
+        """A game with a real connection and anything at all in its packets: every kind, every
+        request, every length. The service answers or doesn't, and its tables stay whole."""
+        rng = random.Random(20261204)
+        players, sids = [], []
+        codes = [b'ZZZZZZ']
+        made = 0
+        for round_ in range(40):
+            self.now += 5
+            for p in players:  # some left by what they sent; whoever is still there says goodbye
+                p.packet(ss.BYE)
+            players = [self.player(f'Fuzz{round_}x{i}') for i in range(3)]
+            sids = [players[0].create(), bytes(8)]
+            for i in range(150):
+                self.now += 0.02  # three games at 50 a second together: under each one's rates
+                p = rng.choice(players)
+                kind = rng.choice([ss.REQUEST] * 8 + [ss.DATA, ss.DATA, ss.PING, ss.ECHO, rng.randrange(256)])
+                size = rng.choice([0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 15, 16, 40, 300, 1290, 1300, 1301, 1350])
+                body = bytearray(rng.randbytes(size))
+                if kind == ss.REQUEST:
+                    p.seq += 1
+                    op = rng.choice(list(range(0, 14)) + [255])
+                    inner = bytearray(rng.randbytes(rng.choice([0, 1, 7, 8, 9, 10, 11, 14, 15, 30, 600, 1280])))
+                    lead = rng.random()
+                    if op == ss.OP_CREATE and lead < 0.6:
+                        # Nearly a real one: the slots and the number of contexts right or just not
+                        n = rng.choice([0, 1, 7, ss.MAX_CONTEXTS, ss.MAX_CONTEXTS + 1])
+                        inner = bytearray(struct.pack('>IBBB', rng.getrandbits(32), rng.randrange(0, 10), rng.randrange(0, 10), n)
+                                          + rng.randbytes(max(n * 8 - rng.choice([0, 0, 0, 1]), 0)))
+                    elif lead < 0.5 and len(inner) >= 8:
+                        inner[0:8] = rng.choice(sids)  # a session that is there
+                    elif lead < 0.6 and len(inner) >= 6:
+                        inner[0:6] = rng.choice(codes)
+                    elif lead < 0.7 and len(inner) >= 4:
+                        inner[0:4] = struct.pack('>I', rng.choice(players).vaddr or 0)
+                    body = struct.pack('>IB', p.seq if rng.random() < 0.9 else p.seq - 1, op) + bytes(inner)
+                elif kind == ss.DATA and len(body) >= 4 and rng.random() < 0.7:
+                    body[0:4] = struct.pack('>I', rng.choice(players).vaddr)
+                p.packet(kind, bytes(body))
+                for got_kind, got in p.received():
+                    if got_kind == ss.REPLY and len(got) == 5 + 24 and got[4] == ss.OK:
+                        sids.append(got[5:13])  # a session it made
+                        made += 1
+                    if got_kind == ss.REPLY and len(got) == 5 + ss.CODE_LENGTH and got[4] == ss.OK:
+                        codes.append(got[5:])
+                for other in players:
+                    other.raw()  # what was relayed to the others
+            self.check_tables()
+        self.assertGreater(self.service.stats['relayed'], 0)
+        self.assertGreater(made, 50, 'requests that make sessions were among them')
+        self.assertGreater(len(codes), 5, 'and requests that give a session a code')
 
     # ---- sessions ----
     def test_quick_match_finds_the_session_and_its_contexts(self):
@@ -519,10 +725,71 @@ class ServiceTest(unittest.TestCase):
         payload = bytes(range(63))
         self.assertEqual(guest.request(ss.OP_QOS_SET, sid + struct.pack('>H', 63) + payload)[0], ss.E_NOT_HOST)
         self.assertEqual(host.request(ss.OP_QOS_SET, sid + struct.pack('>H', 63) + payload)[0], ss.OK)
-        self.assertEqual(self.player('Looker').request(ss.OP_QOS_GET, sid), (ss.OK, struct.pack('>H', 63) + payload))
+        self.assertEqual(self.player('Looker').request(ss.OP_QOS_GET, sid),
+                         (ss.OK, struct.pack('>H', 63) + payload + NOT_MEASURED))
         big = bytes(ss.MAX_QOS + 1)
         self.assertEqual(host.request(ss.OP_QOS_SET, sid + struct.pack('>H', len(big)) + big)[0], ss.E_BAD_REQUEST)
         self.assertEqual(host.request(ss.OP_QOS_SET, sid + struct.pack('>H', 80) + bytes(10))[0], ss.E_BAD_REQUEST)
+
+    # ---- the round trip ----
+    def round_trip(self, asker, sid):
+        status, reply = asker.request(ss.OP_QOS_GET, sid)
+        self.assertEqual(status, ss.OK)
+        n, = struct.unpack_from('>H', reply)
+        self.assertEqual(len(reply), 2 + n + 4)
+        return struct.unpack_from('>HH', reply, 2 + n)
+
+    def test_a_lookup_gets_the_round_trip_between_the_two_games(self):
+        host = self.player('Hosty')
+        sid = host.create()
+        looker = self.player('Looker')
+        self.assertEqual(self.round_trip(looker, sid), (ss.RTT_UNKNOWN, ss.RTT_UNKNOWN), 'nobody measured yet')
+        host.ping(40)
+        self.assertEqual(self.round_trip(looker, sid), (ss.RTT_UNKNOWN, ss.RTT_UNKNOWN), 'one of the two is not enough')
+        looker.ping(25)
+        self.assertEqual(self.round_trip(looker, sid), (65, 65))
+        host.ping(60)
+        host.ping(50)
+        self.assertEqual(self.round_trip(looker, sid), (65, 75), 'the fastest and the median of the host, added to the looker')
+        far = self.player('Far')
+        far.ping(300)
+        self.assertEqual(self.round_trip(far, sid), (340, 350), 'another looker, another answer')
+
+    def test_a_round_trip_counts_once_and_only_with_the_token_of_the_latest_pong(self):
+        host = self.player('Hosty')
+        sid = host.create()
+        looker = self.player('Looker')
+        looker.ping(0)
+        host.packet(ss.ECHO, bytes(4))
+        self.assertEqual(len(host.rtt()), 0, 'no pong was waiting')
+        host.ping(10, token=bytes(4))
+        self.assertEqual(len(host.rtt()), 0, 'not the token')
+        old = host.ping()
+        new = host.ping()
+        self.assertNotEqual(old, new)
+        self.now += 0.020
+        host.packet(ss.ECHO, old)
+        self.assertEqual(len(host.rtt()), 0, 'an older pong\'s token')
+        host.packet(ss.ECHO, new)
+        self.assertEqual(list(host.rtt()), [20])
+        self.now += 5
+        host.packet(ss.ECHO, new)
+        self.assertEqual(list(host.rtt()), [20], 'a token is good once')
+        host.packet(ss.ECHO, new + b'\0')
+        host.packet(ss.ECHO)
+        self.assertEqual(self.round_trip(looker, sid), (20, 20))
+
+    def test_only_the_latest_round_trips_count_and_none_is_endless(self):
+        host = self.player('Hosty')
+        sid = host.create()
+        looker = self.player('Looker')
+        looker.ping(0)
+        host.ping(5)
+        for _ in range(ss.RTT_SAMPLES):
+            host.ping(100)
+        self.assertEqual(self.round_trip(looker, sid), (100, 100), 'the fast one is too long ago')
+        host.ping(ss.RTT_MOST * 3)
+        self.assertEqual(max(host.rtt()), ss.RTT_MOST)
 
     def test_only_the_host_modifies(self):
         host, guest, sid = self.pair()
@@ -546,8 +813,7 @@ class ServiceTest(unittest.TestCase):
     def test_a_silent_client_expires_and_its_session_with_it(self):
         host, guest, sid = self.pair()
         self.now += ss.CLIENT_TIMEOUT - 1
-        guest.packet(ss.PING)
-        self.assertEqual(guest.received(), [(ss.PONG, b'')])
+        guest.ping()
         self.now += 2
         self.service.expire()
         self.assertNotIn(host.index, self.service.by_index)
@@ -782,6 +1048,19 @@ class ServiceTest(unittest.TestCase):
 
 
 @unittest.skipIf(ss is None, 'needs the cryptography package')
+class KeyFileTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'file modes')
+    def test_the_key_file_is_its_owners_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'key')
+            made = ss.load_key(path)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertEqual(noise.public_bytes(ss.load_key(path)), noise.public_bytes(made))
+            os.chmod(path, 0o640)
+            with self.assertRaises(ValueError):
+                ss.load_key(path)
+
+
 class LoopTest(unittest.TestCase):
     """The service as a process: its loop, which the tests above go around."""
 

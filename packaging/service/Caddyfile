@@ -1,0 +1,39 @@
+# The "who's hosting" page (tools/hosting_page) with Caddy, which gets and renews the certificate
+# itself. Put index.html, hosting.css and hosting.js in /srv/hosting, and let the service write
+# its list where this serves it from (packaging/service/backbreaker-session.service:
+# /run/backbreaker-session/hosting.json). Replace the name with the page's own.
+
+hosting.example.org {
+    root * /srv/hosting
+
+    # The list is the service's file, read-only from here
+    handle /hosting.json {
+        root * /run/backbreaker-session
+        header Cache-Control "no-store"
+        file_server
+    }
+
+    handle {
+        @known path / /index.html /hosting.css /hosting.js
+        handle @known {
+            file_server
+        }
+        handle {
+            respond 404
+        }
+    }
+
+    header {
+        Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        Strict-Transport-Security "max-age=31536000"
+        Permissions-Policy "interest-cohort=()"
+        -Server
+    }
+
+    # No request log: who looked at the list is nothing this project needs to know
+    log {
+        output discard
+    }
+}

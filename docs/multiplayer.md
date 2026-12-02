@@ -530,10 +530,29 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   match and the list is empty, so nobody meets a stranger, and friend codes go on working. For
   the day a hole in the game's own network code is known and not yet fixed.
 
+- **A measured ping** (the same day; docs/online-protocol.md, "The round trip"). The service
+  times each game (a token in every pong, sent straight back), and a lookup of a session is told
+  the asker's round trip and the host's added up: the delay between the two players through the
+  relay. The game's table draws its QOS bars from it: three green at a few milliseconds, two
+  yellow at 180, one red at 450 (seen by having a test service report those numbers). Measured for real: two copies
+  on one computer get 0 ms, and with a proxy between them and the service that holds every
+  packet for 40 ms in each direction, 160 ms, which is the sum it should be. A game can make
+  itself look slower, not faster.
+- **The service, hardened as far as code goes** (the same day; docs/online-protocol.md, the
+  limits and "A public instance"). One address can't fill it (8 games, 4 unfinished handshakes),
+  handshakes from everyone together have a rate so that a crowd can't take the processor from
+  the matches being played, it refuses to run as root or with a key others can read, logs a
+  line of numbers a minute to watch it by, and three tests throw made-up packets at it. With it
+  come a systemd unit that shuts it in, firewall rules and a web server's configuration for the
+  list's page.
+
 What it does not have yet, all of it step 3:
-- **A measured ping**: the QOS bars in the table are the same for every match.
-- **A public service's hardening**: it has the handshake, the cookie that makes a game prove its
-  address first, and its limits, and still runs as one Python process that a flood can slow.
+- **A public instance.** Where it runs, who has access, what it may cost and what is published
+  about the data it holds are the maintainer's to decide (#223, "To decide"). It is still one
+  Python process: a flood large enough stops online play while it lasts, and gives nobody
+  anything else.
+- **Names** are whatever a player typed, in the table and on the list's page: no filter, no
+  reporting, no blocking yet (#223, "To decide").
 
 What the game does by itself when things go wrong, as run:
 - **The other player's game disappears in a match** (it was ended, no goodbye): the host's game

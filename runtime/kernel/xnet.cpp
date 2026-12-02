@@ -687,6 +687,9 @@ namespace
     constexpr uint32_t kQosInfoSize = 0x18; // XNQOSINFO
     constexpr uint32_t kQosMaxTargets = 16; // the game looks up 14 results at most
     constexpr uint32_t kQosMaxData = 512;
+    constexpr uint16_t kQosNotMeasured = 0xFFFF; // the service's word for "no round trip yet"
+    constexpr uint16_t kQosAssumedMs = 150;      // what the game is told then: neither good nor bad
+    constexpr uint16_t kQosMostMs = 5000;
 
     // Lookups not yet released: a reply that comes after XNetQosRelease must not write into memory
     // the game got back
@@ -743,7 +746,9 @@ GUEST_IMPORT(NetDll_XNetQosLookup)
         g_qosLookups[qos] = count;
     }
     info("[net] XNetQosLookup: %u session(s), asked of the session service", count);
-    const auto finishOne = [qos, event, probes](uint32_t i, const uint8_t* data, size_t size) {
+    // `fastest` and `median`: the round trip between this game and the session's host through
+    // the relay, in ms, as the service measured its two halves
+    const auto finishOne = [qos, event, probes](uint32_t i, const uint8_t* data, size_t size, uint16_t fastest, uint16_t median) {
         std::lock_guard guard(g_qosLock);
         if (!g_qosLookups.count(qos)) return; // released meanwhile
         const uint32_t at = qos + 8 + i * kQosInfoSize;
@@ -759,11 +764,20 @@ GUEST_IMPORT(NetDll_XNetQosLookup)
                 write32(at + 8, copy);
                 flags |= kQosDataReceived;
             }
-            // The round trip to the service and back stands in for the one to the host for now
+            if (fastest == kQosNotMeasured || median == kQosNotMeasured)
+            {
+                info("[net] XNetQosLookup: session %u: no round trip measured yet, the game is told %u ms", i, kQosAssumedMs);
+                fastest = median = kQosAssumedMs;
+            }
+            else
+                info("[net] XNetQosLookup: session %u: round trip to its host through the relay %u ms (median %u)", i, fastest, median);
+            median = std::min(median, kQosMostMs);
+            fastest = std::min(fastest, median);
             write16(at + 2, uint16_t(std::max<uint32_t>(probes, 1)));
             write16(at + 4, uint16_t(std::max<uint32_t>(probes, 1)));
-            write16(at + 12, 30);
-            write16(at + 14, 30);
+            write16(at + 12, fastest);
+            write16(at + 14, median);
+            // Not measured: the relay takes what a match sends many times over
             write32(at + 16, 5000000);
             write32(at + 20, 5000000);
         }
@@ -782,15 +796,21 @@ GUEST_IMPORT(NetDll_XNetQosLookup)
         const uint32_t id = read32(sessions + i * 4);
         if (!online::connected() || !span(id, 8))
         {
-            finishOne(i, nullptr, 0);
+            finishOne(i, nullptr, 0, kQosNotMeasured, kQosNotMeasured);
             continue;
         }
         online::request(online::kQosGet, std::vector<uint8_t>(host(id), host(id) + 8),
                         [finishOne, i](uint8_t status, const uint8_t* r, size_t n) {
+                            // u16 length, the payload, then u16 fastest and u16 median round trip
                             if (status == online::kOk && n >= 2 && size_t(online::get16(r)) + 2 <= n)
-                                finishOne(i, r + 2, online::get16(r));
+                            {
+                                const size_t size = online::get16(r);
+                                const bool timed = size + 6 <= n;
+                                finishOne(i, r + 2, size, timed ? online::get16(r + 2 + size) : kQosNotMeasured,
+                                          timed ? online::get16(r + 4 + size) : kQosNotMeasured);
+                            }
                             else
-                                finishOne(i, nullptr, 0);
+                                finishOne(i, nullptr, 0, kQosNotMeasured, kQosNotMeasured);
                         });
     }
     ctx.r3.u64 = 0;

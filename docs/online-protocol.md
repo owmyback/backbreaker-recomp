@@ -77,7 +77,8 @@ with random keys, and the two-copy test, where two games really connect.
 - **The answer's payload**: a first byte 0 (welcome), then u32 the index the game's packets must
   carry, u32 the game's virtual address, u64 its XUID as the service computed it (the game
   compares it with its own); or a first byte that says why not: 2 the service is full, 3 the name,
-  4 the game's online code is older than the service takes, then u16 the revision it wants.
+  4 the game's online code is older than the service takes, then u16 the revision it wants, 5 too
+  many games are connected from the game's address.
   Refusals are encrypted like a welcome: only the service can refuse a game.
 - **A game is a client from its first packet**, not from the answer. Someone who recorded a
   handshake can send it again and get an answer, but can't read it; only the game that made the
@@ -114,15 +115,26 @@ type 0x83, u64 number, then sealed: u8 kind and the body. The header is the asso
 | game | 3 data | u32 destination (a virtual address), payload of at most 1300 bytes: a datagram as the players seal it |
 | game | 4 ping | nothing |
 | game | 5 goodbye | nothing |
+| game | 6 echo | the 4-byte token of the latest pong |
 | service | 1 reply | u32 sequence number, u8 status, body of at most 1290 bytes |
 | service | 2 data | u32 source (a virtual address), payload |
-| service | 3 pong | nothing |
+| service | 3 pong | a 4-byte token |
 
 Whoever is not a client gets no answer to anything, and neither does a packet whose tag is wrong,
 whose number was taken before or whose index names nobody.
 
 The index, not the address, says whose packet it is: when a game's router gives it another port
 the next packet moves the client there, because only the game could have sealed it.
+
+**The round trip.** Each pong carries a new random token, and the game sends it straight back
+(echo). The service takes the time between the two: that is the round trip to that game, and it
+keeps the last 8. A token counts once, and only the latest pong's. A game can answer late and so
+look slower than it is; it can't look faster, because it doesn't know the token before the pong
+has reached it. All traffic between two games goes through the service, so the round trip
+between them is the sum of theirs, and that is what a lookup of a session is told (request 7):
+the asker's and the host's added up, the fastest and the median. The game's Hosted Games table
+draws its QOS bars from it (three green at a few milliseconds, two yellow at 180, one red at
+450, as seen). The bits per second in the same answer are not measured.
 
 A game pings every 2 seconds. After 10 seconds without a packet that the service's key sealed it
 reports the connection as lost to the game, drops the keys and begins a new handshake. The game
@@ -150,7 +162,7 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 | 4 | search | u32 game mode, u32 game type, u8 most results | u8 count, then that many sessions |
 | 5 | search by id | id | the session |
 | 6 | set QoS payload | id, u16 length, payload of at most 512 bytes | nothing |
-| 7 | get QoS payload | id | u16 length, payload |
+| 7 | get QoS payload | id | u16 length, payload, then u16 fastest and u16 median round trip between the asker and the host in ms (0xFFFF: not measured yet) |
 | 8 | modify | id, u32 flags, u8 public slots, u8 private slots | nothing |
 | 9 | state | id, u8 started (1) or ended (0) | nothing |
 | 10 | friend code | id | the session's code, 6 characters |
@@ -221,10 +233,22 @@ What the relay carries is sealed by the game that sends it for the game it is ad
   that; this layer is what makes relays that are not the service (more of them, run by others)
   possible without trusting those.
 
-The service's limits: 240 data packets a second from one game with 480 at once (the game sends 30
-to 60), 20 requests a second with 60 at once, 5 handshakes a second from one address with 10 at
-once, 512 handshakes waiting for their first packet, 256 games, and names and payloads capped as
-in the tables.
+The service's limits:
+- from one game: 240 data packets a second with 480 at once (the game sends 30 to 60), and 20
+  requests a second with 60 at once;
+- from one address: 5 handshakes a second with 10 at once, 4 handshakes waiting for their first
+  packet, and 8 games connected (`--max-per-address`), so one computer can't fill the service. A
+  ninth is told so (refusal 5); the same installation connecting again is no new game;
+- from everyone together: 100 handshakes a second with 200 at once, 512 waiting for their first
+  packet, and 256 games (`--max-games`). A handshake over a rate or a limit gets no answer and
+  no work is done for it: a crowd of addresses can keep new games out for as long as it lasts,
+  and can't take the processor from the matches being played;
+- names, payloads and replies capped as in the tables.
+
+Nothing a packet holds may make the service fail: three tests send it thousands of made-up
+packets (from strangers, inside a real handshake, and from a connected game with every kind,
+request and length) and check its tables afterwards. If one ever does, the loop logs it, drops
+that packet and goes on.
 
 ## What the service knows
 
@@ -232,7 +256,11 @@ Each game's real address and port (it has to answer them), its public key and th
 it, its name, the session it is in, and how much match traffic goes between whom, but not what
 is in it. It keeps them in memory while the game is connected and writes names, virtual
 addresses and session ids to its log; it never writes a real address or a key anywhere. Its own
-secret key is in a file only its owner can read (`--key-file`).
+secret key is in a file only its owner can read (`--key-file`; the service refuses a key file
+that others can read). Once a minute, when there was anything to count, it logs a line of
+numbers and no names: games and sessions, hellos, handshakes welcomed, refused and ignored,
+packets relayed and dropped, packets that named no game or did not open, and requests over a
+game's rate. That line is where a flood shows.
 
 ## The "who's hosting" list
 
@@ -265,7 +293,8 @@ says so when the list is more than a minute old.
 
     pip install cryptography          # or the system's python3-cryptography
     tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N]
-                             [--list-file FILE] [--no-matchmaking] [--verbose]
+                             [--list-file FILE] [--no-matchmaking] [--max-games N]
+                             [--max-per-address N] [--verbose]
 
 It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
 (`session_service.key` in the current folder) and prints the public half:
@@ -275,3 +304,40 @@ It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the
 A game built with `-DBB_ONLINE=ON` (no release is) uses it when started with `--online HOST[:PORT]
 --online-key THAT_KEY` (and `--online-name NAME`, `--online-join CODE`), or with `online=1`,
 `online_server` and `online_server_key` in its settings. docs/testing.md has the two-copy test.
+
+## A public instance
+
+Nothing here is running anywhere yet: where the project's service is hosted, who has access and
+what is published about the data it holds are still to be decided (#223). These are the files for
+the day it is, in `packaging/service`:
+
+- **`backbreaker-session.service`**, a systemd unit. The service runs as a user that exists only
+  while it runs, with no privileges and no way to get any, sees the system read-only and nobody's
+  home, writes to two directories (its key in `/var/lib/backbreaker-session`, the list in
+  `/run/backbreaker-session`), may open IPv4 sockets only and bind its one UDP port only, is
+  limited to 512 MB, 16 tasks and one processor, and may not make memory that is both writable
+  and executable. `systemd-analyze security` rates it 1.2 ("OK"). It needs
+  `session_service.py` and `online_noise.py` in `/opt/backbreaker-session` and Python's
+  `cryptography` package. The service itself refuses to start as root.
+- **`nftables.conf`**: everything closed but the game's port, the page and SSH, and at most 400
+  packets a second from one address to the game's port; an address over that is dropped for a
+  minute before its packets reach the service.
+- **`Caddyfile`** for the "who's hosting" page: the three files of `tools/hosting_page`, the
+  list from where the service writes it, the page's Content-Security-Policy as a header too, and
+  no request log.
+
+Tried: the unit file with `systemd-analyze verify`; the service under its system-call filter,
+memory rule and address-family rule as a user unit, with a whole handshake against it (16 MB of
+memory at rest); the firewall rules with `nft -c`. Not tried: the unit as a system service (its
+file-system rules and its own user need root), the firewall under a real flood, the Caddyfile.
+
+What stays true whatever is configured: the service is one Python process, and a flood of
+packets large enough fills its one processor or the machine's line. That stops online play
+while it lasts; it gives nobody a player's address, a key, or a way into a game. Friend codes
+and matches in progress need the service too. A second instance, or a rewrite of the relay's
+loop in a compiled language, is the answer if that ever happens in practice, and the protocol
+doesn't change for either.
+
+To update a running instance: stop it (connected games notice within ten seconds, try again by
+themselves and, when the new one answers, have to make their sessions anew), replace the two
+files, start it. The key file stays; a new key would be a new service to every game.
