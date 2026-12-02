@@ -21,7 +21,9 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #include <ucontext.h>
 
 namespace
@@ -121,6 +123,10 @@ namespace
     long g_checkEvery = 0, g_resets = 0;
     bool g_restoreAll = false; // BB_FUZZ_RESTORE=all: the slow way, without the page tracker
     size_t g_restored = 0;
+    // BB_FUZZ_VIEWS=read or open: the views of physical memory above the captured range readable,
+    // or as the game has them, instead of inaccessible. For looking at one input: what a run writes
+    // through them is not put back (the page tracker sees only the view below).
+    int g_viewsProt = PROT_NONE;
 
     bool allZero(const uint8_t* page)
     {
@@ -150,6 +156,39 @@ namespace
             at = r.guest + r.size;
         }
         if (at < online::capture::kEnd) gap(at, online::capture::kEnd);
+    }
+
+    // With the views open (BB_FUZZ_VIEWS): how many of their pages the run before reached, which
+    // nothing else here records, from this process's page table; then those entries go, so that
+    // the next run's count is its own (the memory file behind them keeps its bytes)
+    void reportViews()
+    {
+        constexpr uint64_t kViewsEnd = 0x100000000ull;
+        const uint32_t start = online::capture::kEnd;
+        const size_t pages = size_t((kViewsEnd - start) / kPage);
+        static std::vector<uint64_t> entries(pages);
+        const int fd = ::open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+        const off_t at = off_t((reinterpret_cast<uintptr_t>(mem::host(start)) / kPage) * sizeof(uint64_t));
+        const bool ok = fd >= 0 && ::pread(fd, entries.data(), pages * sizeof(uint64_t), at) == ssize_t(pages * sizeof(uint64_t));
+        if (fd >= 0) ::close(fd);
+        if (!ok)
+        {
+            std::fprintf(stderr, "harness: the kernel didn't say which view pages are in use\n");
+            return;
+        }
+        size_t count = 0;
+        uint32_t first = 0, last = 0;
+        for (size_t i = 0; i < pages; i++)
+            if (entries[i] >> 63)
+            {
+                const uint32_t guest = uint32_t(start + i * kPage);
+                if (!count++) first = guest;
+                last = guest;
+            }
+        if (count)
+            std::fprintf(stderr, "harness: the run before reached %zu pages through the views of physical memory, %08X to %08X\n",
+                         count, first, last + kPage - 1);
+        madvise(mem::host(start), size_t(kViewsEnd - start), MADV_DONTNEED);
     }
 
     void touched(std::vector<uint8_t>& out)
@@ -221,6 +260,14 @@ namespace
             g_inCall = 0;
             siglongjmp(g_stopped, 1);
         }
+        // A fault, which the handler before this one reports: say first what it was in the guest's
+        // terms (a sanitizer gives only the host address)
+        const uintptr_t at = (uintptr_t)info->si_addr, from = (uintptr_t)mem::base;
+        if (at >= from && at - from < 0x100000000ull)
+            std::fprintf(stderr, "harness: a %s of guest %08X\n", write ? "write" : "read", uint32_t(at - from));
+        else if (at >= from && at - from < 0x200000000ull)
+            std::fprintf(stderr, "harness: a %s %llu bytes past the end of guest memory\n", write ? "write" : "read",
+                         (unsigned long long)(at - from - 0x100000000ull));
         sigaction(SIGSEGV, &g_previous, nullptr); // the fault happens again on return, there
         (void)sig;
     }
@@ -471,7 +518,9 @@ namespace fuzz
             kernel::setCurrentSessionId(h.sessionId);
         // The views of physical memory above the captured range repeat 0xA0000000's: nothing under
         // test should reach them, and a write through one would get past the restore
-        if (mprotect(mem::host(cap::kEnd), size_t(0x100000000ull - cap::kEnd), PROT_NONE) != 0) bad("mprotect failed");
+        if (const char* views = std::getenv("BB_FUZZ_VIEWS"))
+            g_viewsProt = std::strcmp(views, "open") == 0 ? PROT_READ | PROT_WRITE : std::strcmp(views, "read") == 0 ? PROT_READ : PROT_NONE;
+        if (mprotect(mem::host(cap::kEnd), size_t(0x100000000ull - cap::kEnd), g_viewsProt) != 0) bad("mprotect failed");
         protect(kHeapBase, kHeapEnd - kHeapBase, false);
         installFaultHandler();
         g_capture = { h.entry, h.peer };
@@ -510,6 +559,7 @@ namespace fuzz
         for (Slot& s : g_slots)
             if (s.end)
                 std::memset(mem::host(s.start), 0, s.end - s.start);
+        if (g_viewsProt != PROT_NONE) reportViews();
         if (g_restoreAll)
             restoreAll();
         else
