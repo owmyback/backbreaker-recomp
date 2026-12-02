@@ -161,6 +161,15 @@ find_package(Vulkan REQUIRED)
 # builds it in the container; a normal build links the system's shared libraries.
 # KIT_LINK is the same list for the runtime kit's game-link.args (one argument per entry, @KIT@
 # for the kit's folder): keep the two in step - packaging/installer/link_game.sh is the check.
+# Online play (roadmap phase 12, docs/multiplayer.md) is left out of a build unless this is on:
+# its traffic is not encrypted yet, so no release has it, and the installer's build scripts pass
+# OFF by name. ON is for testing on your own network (scripts/online_test.sh). Off, the code is
+# still compiled and the game says why --online and online=1 do nothing.
+option(BB_ONLINE "Online play through a session service: not encrypted yet, for testing on your own network only" OFF)
+if (BB_ONLINE)
+    set_property(SOURCE runtime/online/client.cpp APPEND PROPERTY COMPILE_DEFINITIONS BB_ONLINE=1)
+endif()
+
 option(BB_PORTABLE "Link SDL3, shaderc and the C++ runtime statically (scripts/setup.sh --portable)" OFF)
 if (BB_PORTABLE)
     find_package(SDL3 REQUIRED CONFIG COMPONENTS SDL3-static)

@@ -26,6 +26,8 @@ OUT=${2:-$(mktemp -d /tmp/backbreaker-online-test.XXXXXX)}
 PLAY=${ONLINE_TEST_PLAY_SECONDS:-150} # from the second copy's side choice: enough for the kickoff and a few downs
 
 [ -x "$BUILD/backbreaker" ] || { echo "no $BUILD/backbreaker: build the Title Update 2 game first (docs/title-update.md)" >&2; exit 2; }
+grep -q '^BB_ONLINE:BOOL=ON' "$BUILD/CMakeCache.txt" 2>/dev/null ||
+    { echo "$BUILD was built without online play: cmake -B $BUILD -DBB_ONLINE=ON, then build again" >&2; exit 2; }
 [ -d game/saves ] || { echo "no game/saves: the route needs a saved profile (play once past the first Training Camp)" >&2; exit 2; }
 
 mkdir -p "$OUT/host" "$OUT/client"
@@ -79,7 +81,7 @@ else
     started=$SECONDS
     code=
     for _ in $(seq 240); do
-        code=$(sed -n 's/.*this session.s friend code: \([A-Z0-9]*\).*/\1/p' "$OUT/host.log" | head -1)
+        code=$(sed -n 's/.*this session.s friend code: \([A-Z0-9]*\).*/\1/p' "$OUT/host.log" 2>/dev/null | head -1)
         [ -n "$code" ] && break
         sleep 0.5
     done

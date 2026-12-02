@@ -1604,8 +1604,15 @@ Register names come from `runtime/gpu/generated/register_names.cpp`, generated b
 Not in a release and not for the internet: no encryption yet (docs/multiplayer.md, "The LAN
 proof"). The Title Update 2 build only.
 
+    cmake -B build-tu2 -DBB_ONLINE=ON && ninja -C build-tu2  # online play is left out of a build without it
     tools/session_service.py                               # the session service and relay, on 127.0.0.1:31000
     build-tu2/backbreaker --online 127.0.0.1 --online-name Hosty
+
+**The build switch.** `BB_ONLINE` is off unless a build asks for it, and the installer's build
+scripts pass `-DBB_ONLINE=OFF` by name, so no kit that goes to players has online play while its
+traffic is not encrypted. The code is compiled either way; in a build without the switch
+`online::built()` is false, `online::start()` opens no socket, and the game answers `--online`,
+`--online-join` and `online=1` with one line that says why.
 
 `--online HOST[:PORT]` connects to a session service before the game starts (three seconds at
 most; without an answer the game runs as it does offline, and the log says so). `--online-name` is

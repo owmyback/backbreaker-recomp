@@ -660,7 +660,13 @@ int main(int argc, char** argv)
     // Online play (roadmap phase 12): off unless a session service is named, by --online for this
     // run or by online=1 and online_server in the settings. Connected before the game starts, so
     // its first questions about the profile and the link get the answer that holds.
-    if (onlineServer.empty() && file.online)
+    if (!online::built() && (!onlineServer.empty() || !onlineJoin.empty() || file.online))
+    {
+        warn("[online] this build has no online play: it is not encrypted yet, so no release includes it (%s asks for it; "
+             "to test on your own network, build with -DBB_ONLINE=ON)", !onlineServer.empty() || !onlineJoin.empty() ? "a flag" : settingsName);
+        onlineServer.clear();
+    }
+    else if (onlineServer.empty() && file.online)
     {
         if (file.onlineServer.empty())
             warn("[online] online=1 in %s, but online_server names no session service: staying offline", settingsName);

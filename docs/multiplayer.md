@@ -472,6 +472,9 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   or ordinal.
 - **Not for the disc's build**, and not where the 4 GB after the guest's window could not be kept
   inaccessible (#212): both say why in the log and stay offline.
+- **Not in a release.** A build has online play only when it is configured with `-DBB_ONLINE=ON`,
+  and the installer's builds pass OFF by name: until the traffic is encrypted, a released game
+  answers `--online` and `online=1` with a line that says so and opens no socket.
 
 What it does not have yet, all of it step 3:
 - **No encryption and no authentication.** The service and whoever is on the same network can

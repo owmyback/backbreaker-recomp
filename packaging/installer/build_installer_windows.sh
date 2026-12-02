@@ -82,8 +82,9 @@ install -m 644 config/backbreaker.toml config/backbreaker_switch_tables.toml \
     config/backbreaker_tu2.toml config/backbreaker_tu2_switch_tables.toml "$B/config/"
 
 say "the runtime kit and the installer (BB_PORTABLE, no game files)"
+# BB_ONLINE=OFF by name: see build_installer.sh
 cmake -S . -B $OUT/build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$REPO/cmake/llvm-mingw.cmake" -DBB_PORTABLE=ON \
-    -DBB_RUNTIME_ONLY=ON -DFFMPEG_XMA="$REPO/third_party/win64/ffmpeg-xma" >/dev/null
+    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=OFF -DFFMPEG_XMA="$REPO/third_party/win64/ffmpeg-xma" >/dev/null
 ninja -C $OUT/build -j "$jobs" backbreaker_runtime backbreaker_runtime_tu2 backbreaker-installer >/dev/null
 cmake --install $OUT/build --component runtime --prefix "$B/kit" >/dev/null
 install -m 755 $OUT/build/backbreaker-installer.exe "$STAGE/Backbreaker-Recompiled.exe"

@@ -41,6 +41,10 @@ namespace online
         std::string identityFile; // where this installation's identity is kept
     };
 
+    // Whether this build has online play at all (CMake's BB_ONLINE). False in every release until
+    // the traffic is encrypted: start() then does nothing and returns false.
+    bool built();
+
     // Says hello to the service and waits for its answer, a few seconds at most. False when there
     // is none (the game then runs as it does offline). Once, before the game starts.
     bool start(const Config& config);

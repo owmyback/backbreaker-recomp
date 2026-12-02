@@ -287,6 +287,7 @@ namespace
 
 bool start(const Config& config)
 {
+    if (!built()) return false; // main() has said why; no socket is opened in such a build
 #ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
@@ -373,6 +374,15 @@ bool start(const Config& config)
         warn("[online] the session service at %s did not answer: no online play", config.server.c_str());
     stop();
     return false;
+}
+
+bool built()
+{
+#ifdef BB_ONLINE
+    return true;
+#else
+    return false;
+#endif
 }
 
 void goodbye()

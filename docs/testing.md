@@ -209,7 +209,8 @@ clock the test moves: who gets an answer, what a search finds, who may change a 
 codes and the wait that wrong ones earn an address, and the relay's rules (a packet passes only between two members of one session; nothing the
 service sends holds a player's real address).
 
-With game files and the Title Update 2 build, `scripts/online_test.sh` starts that service and two
+With game files and the Title Update 2 build configured with `-DBB_ONLINE=ON` (online play is
+left out of a build without it: docs/runtime.md), `scripts/online_test.sh` starts that service and two
 headless copies of the game, each with its own user folder and a copy of `game/saves`, and takes
 them through Quick Match to a kickoff (about four minutes); with `--code` the first copy creates
 a private match and the second joins by its friend code (about five), and with `--code-public`

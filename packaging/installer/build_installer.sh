@@ -89,8 +89,10 @@ install -m 644 config/backbreaker.toml config/backbreaker_switch_tables.toml \
     config/backbreaker_tu2.toml config/backbreaker_tu2_switch_tables.toml "$B/config/"
 
 say "the runtime kit and the installer (BB_PORTABLE, no game files)"
+# BB_ONLINE=OFF by name: an earlier configure of this folder must not leave online play, which
+# is not encrypted yet, in a kit that goes to players
 cmake -B $OUT/build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBB_PORTABLE=ON \
-    -DBB_RUNTIME_ONLY=ON -DFFMPEG_XMA="$REPO/third_party/ffmpeg-xma-portable" >/dev/null
+    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=OFF -DFFMPEG_XMA="$REPO/third_party/ffmpeg-xma-portable" >/dev/null
 ninja -C $OUT/build backbreaker_runtime backbreaker_runtime_tu2 backbreaker-installer >/dev/null
 cmake --install $OUT/build --component runtime --prefix "$B/kit" >/dev/null
 install -m 755 $OUT/build/backbreaker-installer "$APPDIR/usr/bin/"

@@ -127,6 +127,6 @@ session ids to its log; it never writes a real address anywhere.
 
     tools/session_service.py [--bind ADDRESS] [--port N] [--verbose]
 
-It listens on 127.0.0.1, port 31000, unless told otherwise. A game started with `--online
-HOST[:PORT]` (and `--online-name NAME`, `--online-join CODE`) uses it. docs/testing.md has the
-two-copy test.
+It listens on 127.0.0.1, port 31000, unless told otherwise. A game built with `-DBB_ONLINE=ON`
+(no release is) and started with `--online HOST[:PORT]` (and `--online-name NAME`,
+`--online-join CODE`) uses it. docs/testing.md has the two-copy test.
