@@ -1,6 +1,7 @@
 // Controller input (XAM): up to 4 host controllers through SDL3 (users 0-3), plus scripted
-// presses (--press) on user 0. Structures follow XInput / Xenia's xam_input.cc.
+// presses (--press), one script per pad. Structures follow XInput / Xenia's xam_input.cc.
 #include "hid.h"
+#include "press_script.h"
 #include "../kernel/import_support.h"
 #include "../log.h"
 
@@ -29,34 +30,9 @@ namespace
 
     std::atomic<uint32_t> g_packet{0};
 
-    // ---- Scripted presses ----
-    struct Button { const char* name; uint16_t mask; uint16_t vk; uint8_t trigger = 0; }; // trigger: 1 left, 2 right (pulled fully)
-    // XINPUT_GAMEPAD_* masks and VK_PAD_* virtual keys
-    constexpr Button kButtons[] = {
-        { "up", 0x0001, 0x5810 }, { "down", 0x0002, 0x5811 }, { "left", 0x0004, 0x5812 }, { "right", 0x0008, 0x5813 },
-        { "start", 0x0010, 0x5814 }, { "back", 0x0020, 0x5815 }, { "ls", 0x0040, 0x5816 }, { "rs", 0x0080, 0x5817 },
-        { "lb", 0x0100, 0x5805 }, { "rb", 0x0200, 0x5804 },
-        { "a", 0x1000, 0x5800 }, { "b", 0x2000, 0x5801 }, { "x", 0x4000, 0x5802 }, { "y", 0x8000, 0x5803 },
-        { "lt", 0, 0x5806, 1 }, { "rt", 0, 0x5807, 2 },
-    };
-    constexpr double kHoldSeconds = 0.15;
-    constexpr uint16_t XINPUT_KEYSTROKE_KEYDOWN = 0x0001, XINPUT_KEYSTROKE_KEYUP = 0x0002;
-
-    struct Press { double at; const Button* button; bool taken = false; }; // taken: by the overlay, once
-    // Scripted stick holds: full deflection of one axis (0 lx, 1 ly, 2 rx, 3 ry) for `duration`
-    struct StickHold { double at, duration; int axis; int16_t value; };
-    struct Stick { const char* name; int axis; int16_t value; };
-    constexpr Stick kSticks[] = { // XInput: +X right, +Y up
-        { "ls_left", 0, -32768 }, { "ls_right", 0, 32767 }, { "ls_down", 1, -32768 }, { "ls_up", 1, 32767 },
-        { "rs_left", 2, -32768 }, { "rs_right", 2, 32767 }, { "rs_down", 3, -32768 }, { "rs_up", 3, 32767 },
-    };
-    struct KeyEvent { double at; uint16_t vk; uint16_t flags; const char* name; double pressAt; }; // pressAt: when its press began
-
-    std::mutex g_scriptLock;
-    std::vector<Press> g_presses;
-    std::vector<StickHold> g_stickHolds;
-    std::vector<KeyEvent> g_keyEvents; // sorted by time
-    size_t g_nextKeyEvent = 0;
+    // ---- Scripted presses (the parsing is in press_script.h) ----
+    constexpr uint16_t XINPUT_KEYSTROKE_KEYDOWN = hid::kKeystrokeKeyDown,
+                       XINPUT_KEYSTROKE_KEYUP = hid::kKeystrokeKeyUp;
 
     // The overlay (the achievements list, the keyboard panel) takes the controllers while it is
     // open: the game then reads a neutral pad, and the overlay reads the button presses. A
@@ -74,6 +50,7 @@ namespace
 
     // ---- Host controllers (snapshot written by pollGamepads, read by the guest) ----
     constexpr int kMaxUsers = 4;
+    static_assert(kMaxUsers == hid::kMaxScriptPads, "a script can name every pad the runtime reads");
     struct HostPad
     {
         bool connected = false;
@@ -86,8 +63,20 @@ namespace
     std::mutex g_hostLock;
     HostPad g_host[kMaxUsers];
     std::atomic<bool> g_virtualPad{false};
+    // One script per pad, and which pads a script gave a press to: a scripted pad counts as a
+    // connected one, so a headless run with `--press "2:a@30"` has the game see a second pad (#110).
+    std::mutex g_scriptLock;
+    hid::Script g_script[kMaxUsers];
+    std::atomic<bool> g_scriptPad[kMaxUsers];
     struct RealKey { uint16_t vk, flags; uint8_t user; };
     std::deque<RealKey> g_realKeys; // keystrokes from real controllers, oldest first
+
+    // A press on pad 0 is logged as it always was; any other pad says which.
+    void logScriptedPress(int pad, const char* name, const char* suffix = "")
+    {
+        if (pad) info("[hid] scripted press: pad %d %s%s", pad, name, suffix);
+        else info("[hid] scripted press: %s%s", name, suffix);
+    }
 
     bool connected(uint32_t user)
     {
@@ -95,10 +84,12 @@ namespace
         if (user == kAnyUser)
         {
             for (auto& h : g_host) if (h.connected) return true;
-            return g_virtualPad;
+            if (g_virtualPad) return true;
+            for (auto& s : g_scriptPad) if (s) return true;
+            return false;
         }
         if (user >= kMaxUsers) return false;
-        return g_host[user].connected || (user == 0 && g_virtualPad);
+        return g_host[user].connected || (user == 0 && g_virtualPad) || g_scriptPad[user];
     }
 
     Pad readPad(uint32_t user)
@@ -108,18 +99,19 @@ namespace
             std::lock_guard guard(g_hostLock);
             if (user < kMaxUsers && g_host[user].connected) p = g_host[user].pad;
         }
-        if (user != 0) return p;
+        if (user >= kMaxUsers) return p;
         if (g_captured.load(std::memory_order_relaxed)) return p; // the overlay's, scripted input too
         double t = now();
         std::lock_guard guard(g_scriptLock);
-        for (auto& press : g_presses)
-            if (t >= press.at && t < press.at + kHoldSeconds && !overlayOwns(press.at))
+        const hid::Script& sc = g_script[user];
+        for (auto& press : sc.presses)
+            if (t >= press.at && t < press.at + hid::kHoldSeconds && !overlayOwns(press.at))
             {
                 p.buttons |= press.button->mask; // scripted presses add to the real pad
                 if (press.button->trigger == 1) p.lt = 255;
                 if (press.button->trigger == 2) p.rt = 255;
             }
-        for (auto& h : g_stickHolds)
+        for (auto& h : sc.sticks)
             if (t >= h.at && t < h.at + h.duration)
             {
                 int16_t* axes[4] = { &p.lx, &p.ly, &p.rx, &p.ry };
@@ -186,45 +178,29 @@ namespace hid
     bool setScript(const std::string& script)
     {
         std::lock_guard guard(g_scriptLock);
-        for (size_t p = 0; p < script.size();)
+        ScriptError error;
+        if (!parseScript(script, g_script, error))
         {
-            size_t q = script.find(',', p);
-            std::string item = script.substr(p, q == std::string::npos ? std::string::npos : q - p);
-            p = q == std::string::npos ? script.size() : q + 1;
-            size_t at = item.find('@');
-            const Button* button = nullptr;
-            const Stick* stick = nullptr;
-            if (at != std::string::npos)
-            {
-                for (auto& b : kButtons)
-                    if (item.compare(0, at, b.name) == 0 && strlen(b.name) == at)
-                        button = &b;
-                for (auto& s : kSticks)
-                    if (item.compare(0, at, s.name) == 0 && strlen(s.name) == at)
-                        stick = &s;
-            }
-            if (stick)
-            {
-                // stick@seconds[:duration]: hold the stick fully in that direction, then let go
-                double t = std::atof(item.c_str() + at + 1);
-                size_t colon = item.find(':', at);
-                double duration = colon == std::string::npos ? kHoldSeconds : std::atof(item.c_str() + colon + 1);
-                g_stickHolds.push_back({ t, duration, stick->axis, stick->value });
-                continue;
-            }
-            if (!button)
-            {
-                warn("--press: bad item \"%s\" (use button@seconds or stick@seconds[:duration]; buttons: a b x y start "
-                     "back up down left right lb rb lt rt ls rs; sticks: ls_/rs_ + left right up down)", item.c_str());
-                return false;
-            }
-            double t = std::atof(item.c_str() + at + 1);
-            g_presses.push_back({ t, button });
-            g_keyEvents.push_back({ t, button->vk, XINPUT_KEYSTROKE_KEYDOWN, button->name, t });
-            g_keyEvents.push_back({ t + kHoldSeconds, button->vk, XINPUT_KEYSTROKE_KEYUP, button->name, t });
+            warn("--press: bad item \"%s\" (%s); use [pad:]button@seconds or "
+                 "[pad:]stick@seconds[:duration]; buttons: a b x y start back up down left right lb "
+                 "rb lt rt ls rs; sticks: ls_/rs_ + left right up down; pads 0-3, pad 0 if left out",
+                 error.item.c_str(), error.why.c_str());
+            return false;
         }
-        std::sort(g_keyEvents.begin(), g_keyEvents.end(), [](auto& a, auto& b) { return a.at < b.at; });
-        info("[hid] scripted %zu button presses, %zu stick holds", g_presses.size(), g_stickHolds.size());
+        // A pad a script drives counts as connected, so a headless run with no real controller can
+        // show the game a second pad (#110); XamInputGetCapabilities and the keystroke reads then
+        // answer for it.
+        size_t presses = 0, holds = 0;
+        std::string pads;
+        for (int u = 0; u < kMaxUsers; u++)
+        {
+            g_scriptPad[u] = !g_script[u].presses.empty() || !g_script[u].sticks.empty();
+            if (!g_scriptPad[u]) continue;
+            presses += g_script[u].presses.size();
+            holds += g_script[u].sticks.size();
+            pads += (pads.empty() ? "" : ",") + std::to_string(u);
+        }
+        info("[hid] scripted %zu button presses, %zu stick holds on pad(s) %s", presses, holds, pads.c_str());
         return true;
     }
 }
@@ -253,24 +229,33 @@ GUEST_IMPORT(XamInputGetKeystrokeEx)
         }
     }
     std::lock_guard guard(g_scriptLock);
-    // Not the presses the overlay took (takeMenuPresses logs those)
+    // The earliest press still waiting on any pad the caller will take (not the presses the overlay
+    // took: takeMenuPresses logs those)
     const double t = now();
-    while (g_nextKeyEvent < g_keyEvents.size() && g_keyEvents[g_nextKeyEvent].at <= t && overlayOwns(g_keyEvents[g_nextKeyEvent].pressAt))
-        g_nextKeyEvent++;
-    if (g_nextKeyEvent >= g_keyEvents.size() || g_keyEvents[g_nextKeyEvent].at > t)
+    int pad = -1;
+    for (int u = 0; u < kMaxUsers; u++)
+    {
+        if (user != kAnyUser && u != int(user)) continue;
+        hid::Script& sc = g_script[u];
+        while (sc.nextKey < sc.keys.size() && sc.keys[sc.nextKey].at <= t && overlayOwns(sc.keys[sc.nextKey].pressAt))
+            sc.nextKey++;
+        if (sc.nextKey >= sc.keys.size() || sc.keys[sc.nextKey].at > t) continue;
+        if (pad < 0 || sc.keys[sc.nextKey].at < g_script[pad].keys[g_script[pad].nextKey].at) pad = u;
+    }
+    if (pad < 0)
     {
         ctx.r3.u64 = ERROR_EMPTY;
         return;
     }
-    const KeyEvent& e = g_keyEvents[g_nextKeyEvent++];
+    const hid::KeyEvent& e = g_script[pad].keys[g_script[pad].nextKey++];
     write16(ks + 0, e.vk);
     write16(ks + 2, 0);
     write16(ks + 4, e.flags);
-    write8(ks + 6, 0);
+    write8(ks + 6, uint8_t(pad));
     write8(ks + 7, 0);
-    if (pUser) write32(pUser, 0);
+    if (pUser) write32(pUser, uint32_t(pad));
     if (e.flags & XINPUT_KEYSTROKE_KEYDOWN)
-        info("[hid] scripted press: %s", e.name);
+        logScriptedPress(pad, e.name);
     ctx.r3.u64 = ERROR_SUCCESS;
 }
 
@@ -462,13 +447,15 @@ namespace hid
         // Scripted presses that begin while the overlay has the controllers
         const double t = now();
         std::lock_guard guard(g_scriptLock);
-        for (auto& press : g_presses)
-            if (!press.taken && t >= press.at && overlayOwns(press.at))
-            {
-                press.taken = true;
-                presses |= press.button->mask;
-                info("[hid] scripted press: %s (the overlay's)", press.button->name);
-            }
+        // One mask for every pad: the overlay is one cursor, and it does not care which pad moved it
+        for (auto& sc : g_script)
+            for (auto& press : sc.presses)
+                if (!press.taken && t >= press.at && overlayOwns(press.at))
+                {
+                    press.taken = true;
+                    presses |= press.button->mask;
+                    logScriptedPress(press.pad, press.button->name, " (the overlay's)");
+                }
         return presses;
     }
 

@@ -5,8 +5,10 @@
 namespace hid
 {
     // Scripted button presses for testing without a controller:
-    // "start@10,a@14,down@16.5" presses each button at that many seconds after launch
-    // (held 150 ms), reported both as pad state and as keystroke events.
+    // "start@10,a@14,2:down@16.5" presses each button at that many seconds after launch
+    // (held 150 ms), reported both as pad state and as keystroke events. An item goes to pad 0
+    // unless it names a pad first, so one script can drive pads 0-3 and a headless run can put a
+    // second controller into a local match (#110). A pad a script drives counts as connected.
     // Returns false (and logs) on a malformed script.
     bool setScript(const std::string& script);
     // Seconds since launch: the clock --press uses (also --screenshot-at and --capture-at).
@@ -18,7 +20,8 @@ namespace hid
     void initGamepads();
     void pollGamepads();
     void startInputThread();
-    // User 0 stays connected without a real controller (scripted / headless runs).
+    // User 0 stays connected without a real controller (scripted / headless runs); the other pads
+    // are connected when the script drives them.
     void setVirtualPad(bool enabled);
 
     // For the in-window overlay (#101). While captured, the game reads the controllers as neutral,

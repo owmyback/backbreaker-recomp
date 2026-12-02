@@ -99,6 +99,12 @@ jobs:
       - name: Run text-entry panel test
         run: ./build/text_entry_test
 
+      - name: Build the --press script test (header-only, #110)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/press_script_test.cpp -o build/press_script_test
+
+      - name: Run the --press script test
+        run: ./build/press_script_test
+
       - name: Build frame timing test (header-only)
         run: clang++ -std=c++20 -Wall -Wextra -O2 tests/frame_stats_test.cpp -o build/frame_stats_test
 

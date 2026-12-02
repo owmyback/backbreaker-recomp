@@ -1189,6 +1189,28 @@ or `down`, as `stick@seconds[:duration]` - full deflection of that axis for the 
 by default), then released; reported as pad state only (no stick keystrokes). The kickoff of the
 Exhibition route: `rs_down@196:1.0,rs_up@197:0.3` pulls the right stick back and pushes it forward.
 
+**Which pad.** Every item goes to pad 0 (user 0) unless it names another pad first, so
+`--press "a@20,2:a@22"` presses A on pad 0 at 20 s and on pad 2 at 22 s, on one clock. The pad is
+one digit, 0-3, the four controllers the runtime reads - one character, so `00:b@2` is refused and
+not read as pad 0 - and a stick's duration colon comes after the
+`@`, so `2:ls_up@196:1.0` is pad 2's left stick held up for a second. A pad a script names is
+reported to the game as a connected controller, with no real one behind it - which is how a headless
+run gets a second pad for local multiplayer (#110) - and its keystrokes carry that user index. The
+log line says what was scripted and for which pads:
+`[hid] scripted 17 button presses, 2 stick holds on pad(s) 0,1`.
+
+**Two pads, into a local match** (#110). The route that gets two players to a kickoff:
+
+    --press "a@20,a@26,1:left@33,a@40,a@52,1:a@56,a@70,a@85,a@100,a@115,a@126,1:a@132,a@142,1:a@148" --screenshot-at 34,42,58,72,105,130,150
+
+Pad 0 works the menus. `1:left@33` is pad 1 joining, on the controls/side screen - that screen takes
+the d-pad and the stick from a second pad, not A or Start, and the words under the pads change from
+"1 PLAYER" to "2 PLAYER COMPETITIVE" (a stick hold there reads "2 PLAYER CO-OPERATIVE", both pads on
+one team). Pad 0 is HOME and pad 1 AWAY: `a@52` puts READY under HOME, then team and stadium
+selection, `a@115` starts the match, and the coin toss screen is headed "PLAYER 2 ... PLAYER 1".
+In play each pad drives its own team: adding `1:right@154,1:down@157` moves and pages only the AWAY
+team's play sheet (to 2/2) and leaves pad 0's sheet where it was.
+
 `--fixed-seed` gives a run the same random numbers as every other run with the flag (#71), so a
 route's coin toss, wind, weather and loading screens come out the same. For test runs only.
 - Most of the game's randomness comes from one generator (multiply-with-carry, state at

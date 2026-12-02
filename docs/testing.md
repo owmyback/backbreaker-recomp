@@ -166,6 +166,14 @@ length limit, and typed UTF-8:
 
     mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/text_entry_test.cpp -o build/text_entry_test && build/text_entry_test
 
+The `--press` script (`runtime/hid/press_script.h`, #110): what parses, and which pad each item
+lands on once it names one (`2:a@20`); the keystroke pairs a press makes and the time they are read
+at; stick holds with and without a duration and a pad; and the items that are refused - no
+`@seconds`, an empty item, a name that is neither a button nor a stick direction, a pad that is not
+0-3 or not a number:
+
+    mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/press_script_test.cpp -o build/press_script_test && build/press_script_test
+
 The images the renderer has taken out of use and gives to the next request of the same kind
 (`runtime/gpu/spare_images.h`, #189): not in the frame they were replaced in, not the one on screen,
 and My Teams' uniform editor, which replaces one image eight times for each change of a colour,
