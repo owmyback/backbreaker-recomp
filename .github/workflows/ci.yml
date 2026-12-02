@@ -106,6 +106,12 @@ jobs:
       - name: Run QoS payload check test
         run: ./build/qos_payload_test
 
+      - name: Build fuzz page tracker test (#214)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/fuzz/dirty_pages_test.cpp tests/fuzz/dirty_pages.cpp -o build/dirty_pages_test
+
+      - name: Run fuzz page tracker test
+        run: ./build/dirty_pages_test
+
       - name: Build frame timing test (header-only)
         run: clang++ -std=c++20 -Wall -Wextra -O2 tests/frame_stats_test.cpp -o build/frame_stats_test
 

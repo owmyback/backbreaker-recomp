@@ -174,6 +174,9 @@ foreach (runtime IN LISTS RUNTIME_TARGETS)
     add_dependencies(${runtime} build_version)
     target_include_directories(${runtime} PRIVATE ${CMAKE_BINARY_DIR}/generated)
     target_compile_options(${runtime} PRIVATE ${RUNTIME_FLAGS} ${FUZZ_COVERAGE})
+    if (BB_FUZZ)
+        target_compile_definitions(${runtime} PRIVATE BB_FUZZ=1) # kernel::freezeTime
+    endif()
 endforeach()
 # The CPU check runs before anything built for x86-64-v3 can, so it is built for baseline x86-64
 # (the later -march wins) and reports a missing instruction set instead of crashing (#134)
@@ -190,7 +193,7 @@ find_package(Vulkan REQUIRED)
 # still compiled and the game says why --online and online=1 do nothing.
 option(BB_ONLINE "Online play through a session service: not finished, for testing on your own network only" OFF)
 if (BB_ONLINE)
-    set_property(SOURCE runtime/online/client.cpp APPEND PROPERTY COMPILE_DEFINITIONS BB_ONLINE=1)
+    set_property(SOURCE runtime/online/client.cpp runtime/online/capture.cpp APPEND PROPERTY COMPILE_DEFINITIONS BB_ONLINE=1)
 endif()
 
 option(BB_PORTABLE "Link SDL3, shaderc and the C++ runtime statically (scripts/setup.sh --portable)" OFF)
@@ -289,8 +292,9 @@ endif()
 # the game's functions as they do there. fuzz_selftest has a main() of its own and proves the
 # harness catches what it says; the others are libFuzzer's.
 if (BB_FUZZ)
-    foreach (target fuzz_selftest fuzz_unpack fuzz_qos)
-        add_executable(${target} tests/fuzz/${target}.cpp tests/fuzz/harness.cpp tests/fuzz/game_heap.cpp ${IMPORT_GLUE})
+    foreach (target fuzz_selftest fuzz_unpack fuzz_qos fuzz_receive)
+        add_executable(${target} tests/fuzz/${target}.cpp tests/fuzz/harness.cpp tests/fuzz/game_heap.cpp
+                       tests/fuzz/dirty_pages.cpp ${IMPORT_GLUE})
         target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
         target_compile_options(${target} PRIVATE ${RUNTIME_FLAGS} ${FUZZ_COVERAGE})
         target_link_libraries(${target} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,backbreaker_runtime>" backbreaker_ppc)

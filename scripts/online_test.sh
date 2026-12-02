@@ -21,6 +21,10 @@
 # The service needs Python's `cryptography` package; ONLINE_TEST_PYTHON names another python3
 # than the system's (one in a virtual environment that has it).
 #
+# ONLINE_TEST_CAPTURE=DIR: each copy also writes DIR/host.capture or DIR/client.capture 40 seconds
+# before its end, in the match, and the datagrams it is given after that to .seeds/ beside it
+# (--fuzz-capture, for tests/fuzz; #214). A capture holds the game's memory: keep it in .local/.
+#
 # Each copy gets its own user folder with a copy of game/saves (without a saved profile the menus
 # go to Training Camp first). Passes when both logs show the session joined and started and match
 # traffic going both ways through the relay; the screenshots show how far the match got.
@@ -69,10 +73,12 @@ presses() { # first second, last second: A every five seconds (team select, read
     for t in $(seq "$1" 5 "$2"); do printf ',a@%s' "$t"; done
 }
 run() { # folder, name, presses, seconds, more flags
+    local capture=""
+    [ -n "${ONLINE_TEST_CAPTURE:-}" ] && capture="--fuzz-capture $ONLINE_TEST_CAPTURE/$1.capture@$(($4 - 40))"
     # Only the scripted pad: a real controller plugged in would steer the test
-    # shellcheck disable=SC2086  # $5 is a list of flags
+    # shellcheck disable=SC2086  # $5 and $capture are lists of flags
     SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x0001/0x0001 nice -n 15 "$BUILD/backbreaker" --headless --mute --fixed-seed \
-        --user-dir "$OUT/$1" --online "127.0.0.1:$port" --online-key "$key" --online-name "$2" --game-log $5 \
+        --user-dir "$OUT/$1" --online "127.0.0.1:$port" --online-key "$key" --online-name "$2" --game-log $5 $capture \
         --press "$3" --timeout "$4" --screenshot-at "$(($4 - 80)),$(($4 - 5))" >"$OUT/$1.log" 2>&1
     echo "$?" >"$OUT/$1.exit"
 }

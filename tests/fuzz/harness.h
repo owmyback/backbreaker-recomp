@@ -1,8 +1,12 @@
 #pragma once
 // A harness that calls the game's recompiled functions directly, with made-up input (#214).
-// No window, audio, GPU or guest threads: guest memory, the game's image, the indirect call table
-// and a guest stack, and nothing else. A run's input goes into a buffer that ends where an
-// inaccessible page begins, so reading or writing past it stops the run there.
+// No window, audio, GPU or other guest threads: guest memory, the game's image, the indirect call
+// table and one guest thread, and nothing else. A run's input goes into a buffer that ends where
+// an inaccessible page begins, so reading or writing past it stops the run there.
+//
+// It starts either from the bare image (setUp) or from a capture of a running game
+// (setUpFromCapture: runtime/online/capture_format.h, made with --fuzz-capture), for code that only
+// runs inside a session.
 #include <ppc_context.h>
 
 #include <cstddef>
@@ -18,6 +22,24 @@ namespace fuzz
     // Before each run: the image's writable sections as they were after setUp, the stack and the
     // buffers cleared, a fresh context with r1 on the stack.
     PPCContext& reset();
+
+    // Once per process, in place of setUp: the capture BB_FUZZ_CAPTURE names, on the thread it was
+    // taken on, with the clocks stopped at its time and the runtime heaps' bookkeeping as it was.
+    // Exits with a message if it is missing or of another kind. `entry` is the function the
+    // captured registers are at the entry of; `peer` the other player's virtual address.
+    struct Capture { uint32_t entry, peer; };
+    const Capture& setUpFromCapture();
+    // Before each run of a capture: its memory as it was, the harness's heap and buffers as after
+    // setUpFromCapture, and the captured registers
+    PPCContext& resetToCapture();
+    // True between setUpFromCapture and the end of the process
+    bool captureMode();
+    // How many pages the last resetToCapture put back: the ones the run before it wrote (with
+    // BB_FUZZ_RESTORE=all, which copies back every captured run, the ones it zeroed outside them).
+    // BB_FUZZ_CHECK_RESTORE=N checks every Nth reset against the capture, page by page.
+    size_t restoredPages();
+    // A block of the harness's heap (in a capture, the game's own blocks go back to its own free)
+    bool isHarnessBlock(uint32_t guest);
 
     // A fresh context (registers cleared, r1 at the top of the stack) for a second call in the same
     // run: memory stays as the first call left it

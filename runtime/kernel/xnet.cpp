@@ -16,6 +16,7 @@
 #include "objects.h"
 #include "import_support.h"
 #include "../log.h"
+#include "../online/capture.h"
 #include "../online/guest.h"
 #include "../online/qos_payload.h"
 
@@ -503,6 +504,7 @@ GUEST_IMPORT(NetDll_WSARecvFrom)
             write32(from + 4, peer);
         }
         if (fromLen && span(fromLen, 4)) write32(fromLen, 16);
+        online::capture::received(peer, data, copied);
         if (uint64_t n; shouldLog("WSARecvFrom+", n))
             info("[net] WSARecvFrom: %zu bytes from %u.%u.%u.%u (datagram %llu from the relay)", copied, peer >> 24,
                  (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF, (unsigned long long)n);

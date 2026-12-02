@@ -551,6 +551,15 @@ namespace kernel
         return g_haveCurrent;
     }
 
+#if BB_FUZZ
+    void setCurrentSessionId(const uint8_t id[8])
+    {
+        std::lock_guard guard(g_lock);
+        memcpy(g_currentId, id, 8);
+        g_haveCurrent = true;
+    }
+#endif
+
     bool cancelSessionRequest(uint32_t overlapped)
     {
         {

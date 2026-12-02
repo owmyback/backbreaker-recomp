@@ -1,7 +1,8 @@
 // The harness's heap in place of the game's (harness.h, heapAlloc). The recompiled functions are
 // weak definitions, so these replace them in every fuzz target linked with this file, the way the
-// runtime's hooks replace others in the game. Title Update 2's addresses. A target that restores a
-// running game's own heap (rather than starting from the image) leaves this file out.
+// runtime's hooks replace others in the game. Title Update 2's addresses. In a capture of a running
+// game (setUpFromCapture) the blocks a run makes still come from the harness's heap, and a block
+// the game made before the capture goes back to the game's own free.
 #include "harness.h"
 
 #include <cstdio>
@@ -24,13 +25,20 @@ namespace
         return block;
     }
 
-    void take(uint32_t block, const PPCContext& ctx, const char* what)
+    void take(uint32_t block, PPCContext& ctx, uint8_t* base, const char* what, PPCFunc* gameOwn)
     {
         if (trace())
             std::fprintf(stderr, "heap: %s %08X (lr %08X)\n", what, block, uint32_t(ctx.lr));
-        fuzz::heapFree(block);
+        if (block && fuzz::captureMode() && !fuzz::isHarnessBlock(block))
+            gameOwn(ctx, base);
+        else
+            fuzz::heapFree(block);
     }
 }
+
+extern "C" PPC_FUNC(__imp__sub_8264E730);
+extern "C" PPC_FUNC(__imp__sub_8264E680);
+extern "C" PPC_FUNC(__imp__sub_82651690);
 
 // The game's allocation entry points: alloc(size, file, function, ?, line), free(block),
 // new(size) and delete(block), over its memory manager. The game asks for 16-byte alignment and
@@ -43,8 +51,7 @@ PPC_FUNC(sub_8264E6D8)
 
 PPC_FUNC(sub_8264E730)
 {
-    (void)base;
-    take(ctx.r3.u32, ctx, "free");
+    take(ctx.r3.u32, ctx, base, "free", __imp__sub_8264E730);
 }
 
 PPC_FUNC(sub_8264E7D8)
@@ -55,8 +62,7 @@ PPC_FUNC(sub_8264E7D8)
 
 PPC_FUNC(sub_8264E680)
 {
-    (void)base;
-    take(ctx.r3.u32, ctx, "delete");
+    take(ctx.r3.u32, ctx, base, "delete", __imp__sub_8264E680);
 }
 
 // zlib's allocator and free in the game (NmgZlib::zcalloc and zcfree): zcalloc(opaque, items,
@@ -69,6 +75,5 @@ PPC_FUNC(sub_82651628)
 
 PPC_FUNC(sub_82651690)
 {
-    (void)base;
-    take(ctx.r4.u32, ctx, "zcfree");
+    take(ctx.r4.u32, ctx, base, "zcfree", __imp__sub_82651690);
 }

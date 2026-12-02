@@ -3,6 +3,7 @@
 #include <ppc_context.h>
 
 #include "kernel/kernel.h"
+#include "online/capture.h"
 #include "online/game_tag.h"
 #include "online/online.h"
 #include "kernel/objects.h"
@@ -432,6 +433,8 @@ int main(int argc, char** argv)
             onlineKey = argv[++i]; // the session service's public key, as it prints it
         else if (a == "--online-join" && i + 1 < argc)
             onlineJoin = argv[++i]; // a friend code: join that session once the game is up
+        else if (a == "--fuzz-capture" && i + 1 < argc)
+            online::capture::arm(argv[++i]); // FILE[@SECONDS]: a copy of the game in a session, for tests/fuzz (#214)
         else if (a == "--game-log")
             kernel::setGameLog(true); // the game's own debug text, in the log
         else if (a == "--fixed-seed")

@@ -99,6 +99,10 @@ namespace online
     // address calls only ever translate these (XNetXnAddrToInAddr, XNetInAddrToXnAddr).
     void addPeer(uint32_t peer);
     bool isPeer(uint32_t peer);
+    std::vector<uint32_t> peers();
+    // The fuzz harness's (BB_FUZZ builds only, #214): connected at `address`, knowing these peers,
+    // as a game it loads a capture of was. Nothing goes to a service.
+    void setIdentity(uint32_t address, const std::vector<uint32_t>& peers);
 
     // ---- byte order helpers for request bodies ----
     inline void put8(std::vector<uint8_t>& v, uint8_t x) { v.push_back(x); }

@@ -265,7 +265,7 @@ code and the runtime are compiled with coverage for libFuzzer and the game's exe
 built:
 
     cmake -B build-fuzz -G Ninja -DBB_EXECUTABLE=tu2 -DBB_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang
-    ninja -C build-fuzz fuzz_selftest fuzz_unpack fuzz_qos
+    ninja -C build-fuzz fuzz_selftest fuzz_unpack fuzz_qos fuzz_receive
 
 They read the extracted Title Update 2 image (`game/extracted/tu2/default.pe`, or the folder
 `BB_FUZZ_DATA` names, or the file `BB_FUZZ_IMAGE` names) and run where the game's files are, never
@@ -301,6 +301,31 @@ until its fix is released (SECURITY.md), and `.gitignore` leaves out libFuzzer's
     mkdir -p .local/fuzz/unpack .local/fuzz/qos .local/fuzz/findings
     build-fuzz/fuzz_unpack -max_len=1209 -artifact_prefix=.local/fuzz/findings/ .local/fuzz/unpack
     build-fuzz/fuzz_qos -max_len=512 -artifact_prefix=.local/fuzz/findings/qos- .local/fuzz/qos
+
+`fuzz_receive` starts from a game in a match instead of from the image: a datagram from the other
+player, given as the one datagram that has arrived when the game's online update reads the match
+socket and goes on with what came. The match comes from a capture. An online test build of Title
+Update 2 on Linux writes one with `--fuzz-capture FILE[@SECONDS]`, at its first online update
+SECONDS after the start once the other player has been heard from, and keeps the datagrams it is
+given after that in `FILE.seeds/`, the corpus to start from; `scripts/online_test.sh` gives each of
+its two copies one when `ONLINE_TEST_CAPTURE` names a folder. A capture holds the game's memory,
+both players' names among it, so it stays under `.local/` and is never shared. It also holds the
+registers of the thread at that function's entry and what the runtime keeps outside guest memory
+that the game's code reaches: the heaps' bookkeeping, the memory imports' records, the online
+client's address and the peers it knows, the session's ID and the clock. The harness loads it on its
+one guest thread, with the clock stopped at the capture's time, without the game's other threads,
+and with the views of physical memory above 0xC0000000 inaccessible. Before each run it puts back
+only the pages the run before wrote (`tests/fuzz/dirty_pages.cpp`, whose own test runs in CI): the
+captured memory is kept read-only, and the first write to a page records it. `BB_FUZZ_RESTORE=all`
+puts everything back instead, the slow way, and `BB_FUZZ_CHECK_RESTORE=N` compares every Nth reset
+with the capture, page by page. `BB_FUZZ_VERBOSE=1` says what each run did. The harness refuses a
+capture whose format or registers don't match its runtime: after such a change, take a new one.
+
+    mkdir -p .local/fuzz/captures .local/fuzz/receive && chmod 700 .local/fuzz/captures
+    ONLINE_TEST_CAPTURE=.local/fuzz/captures scripts/online_test.sh build-tu2
+    BB_FUZZ_CAPTURE=.local/fuzz/captures/client.capture build-fuzz/fuzz_receive -max_len=1276 \
+        -artifact_prefix=.local/fuzz/findings/receive- \
+        .local/fuzz/receive .local/fuzz/captures/client.capture.seeds
 
 To test against a recompile of the real game, replace `-I tests/ppc_config_stub` with `-I ppc`.
 

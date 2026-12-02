@@ -1,10 +1,14 @@
 // The harness's setup and per-run reset (harness.h)
 #include "harness.h"
+#include "dirty_pages.h"
 
 #include "function_table.h"
 #include "kernel/kernel.h"
 #include "kernel/objects.h"
 #include "memory.h"
+#include "memory_state.h"
+#include "online/capture_format.h"
+#include "online/online.h"
 
 #include <algorithm>
 #include <csetjmp>
@@ -22,11 +26,14 @@
 
 namespace
 {
+    // The harness's own places, below the runtime's heaps (memory.h: virtual from 0x40000000), so a
+    // capture of a running game never has anything there
     constexpr uint32_t kPage = 0x1000;
-    constexpr uint32_t kStackBottom = 0x70000000, kStackSize = 0x100000; // 1 MB, a page below it inaccessible
-    constexpr uint32_t kSlotBase = 0x60000000, kSlotStride = 0x01000000, kSlotEnd = 0x00800000;
+    constexpr uint32_t kStackBottom = 0x30000000, kStackSize = 0x100000; // 1 MB, a page below it inaccessible
+    constexpr uint32_t kSlotBase = 0x20000000, kSlotStride = 0x01000000, kSlotEnd = 0x00800000;
     constexpr int kSlots = 4;
-    constexpr uint32_t kHeapBase = 0x50000000, kHeapEnd = 0x5F000000; // the game's heap, as the harness gives it
+    constexpr uint32_t kHeapBase = 0x10000000, kHeapEnd = 0x1F000000; // the game's heap, as the harness gives it
+    constexpr uint32_t kOwnStart = kHeapBase, kOwnEnd = kStackBottom + kStackSize;
 
     uint32_t pages(uint32_t bytes) { return (bytes + kPage - 1) & ~(kPage - 1); }
 
@@ -101,6 +108,104 @@ namespace
     struct Slot { uint32_t start = 0, end = 0, guardBefore = 0; };
     Slot g_slots[kSlots];
 
+    // A capture (setUpFromCapture): its pages as they were, put back before each run
+    struct CapturedRun { uint32_t guest, size; size_t offset; };
+    std::vector<CapturedRun> g_captured;
+    std::vector<uint8_t> g_capturedData;
+    PPCContext g_capturedCtx;
+    mem::HeapState g_capturedHeaps;  // the runtime heaps' bookkeeping, outside guest memory
+    uint64_t g_heapChangesSeen = 0;  // mem::heapChanges() when it was last put back
+    fuzz::Capture g_capture{};
+    bool g_captureMode = false;
+    // BB_FUZZ_CHECK_RESTORE=N: every Nth resetToCapture also checks that it put everything back
+    long g_checkEvery = 0, g_resets = 0;
+    bool g_restoreAll = false; // BB_FUZZ_RESTORE=all: the slow way, without the page tracker
+    size_t g_restored = 0;
+
+    bool allZero(const uint8_t* page)
+    {
+        uint64_t any = 0;
+        for (uint32_t i = 0; i < kPage; i += 8)
+        {
+            uint64_t v;
+            std::memcpy(&v, page + i, 8);
+            any |= v;
+        }
+        return any == 0;
+    }
+
+    // The parts of the captured range that no captured run covers, outside the null guard and the
+    // harness's own places: zeros in the capture. f(from, to) for each, in order.
+    template <typename F>
+    void forEachGap(F f)
+    {
+        const auto gap = [&](uint32_t from, uint32_t to) {
+            if (from < kOwnStart) f(from, std::min(to, kOwnStart));
+            if (to > kOwnEnd) f(std::max(from, kOwnEnd), to);
+        };
+        uint32_t at = mem::kNullGuardEnd;
+        for (const CapturedRun& r : g_captured)
+        {
+            if (r.guest > at) gap(at, r.guest);
+            at = r.guest + r.size;
+        }
+        if (at < online::capture::kEnd) gap(at, online::capture::kEnd);
+    }
+
+    void touched(std::vector<uint8_t>& out)
+    {
+        if (!mem::touchedPages(online::capture::kEnd, out))
+        {
+            std::fprintf(stderr, "harness: the kernel didn't say which pages are in use\n");
+            std::exit(3);
+        }
+    }
+
+    // The capture put back the slow way (BB_FUZZ_RESTORE=all), to compare the page tracker with:
+    // every captured run's bytes, and zeros in each touched page outside them
+    void restoreAll()
+    {
+        for (const CapturedRun& r : g_captured)
+            std::memcpy(mem::host(r.guest), g_capturedData.data() + r.offset, r.size);
+        static std::vector<uint8_t> pages;
+        touched(pages);
+        g_restored = 0;
+        forEachGap([&](uint32_t from, uint32_t to) {
+            for (uint32_t g = from; g < to; g += kPage)
+                if (pages[g / kPage] && !allZero(mem::host(g)))
+                {
+                    std::memset(mem::host(g), 0, kPage);
+                    g_restored++;
+                }
+        });
+    }
+
+    // Every page of the captured range outside the null guard and the harness's own places is a
+    // captured run's again, or zeros: exits with a message if any isn't. Slow (reads all the
+    // capture's pages), for trying out the restore.
+    void checkRestored()
+    {
+        static std::vector<uint8_t> pages;
+        touched(pages);
+        size_t differ = 0;
+        uint32_t first = 0;
+        const auto bad = [&](uint32_t guest) {
+            if (!differ++) first = guest;
+        };
+        for (const CapturedRun& r : g_captured)
+            for (uint32_t o = 0; o < r.size; o += kPage)
+                if (std::memcmp(mem::host(r.guest + o), g_capturedData.data() + r.offset + o, kPage) != 0) bad(r.guest + o);
+        forEachGap([&](uint32_t from, uint32_t to) {
+            for (uint32_t g = from; g < to; g += kPage)
+                if (pages[g / kPage] && !allZero(mem::host(g))) bad(g);
+        });
+        if (differ)
+        {
+            std::fprintf(stderr, "harness: after reset %ld, %zu pages are not the capture's, the first at %08X\n", g_resets, differ, first);
+            std::exit(3);
+        }
+    }
+
     sigjmp_buf g_stopped;
     volatile sig_atomic_t g_inCall = 0;
     struct sigaction g_previous;
@@ -110,6 +215,7 @@ namespace
     void onFault(int sig, siginfo_t* info, void* context)
     {
         const bool write = (((ucontext_t*)context)->uc_mcontext.gregs[REG_ERR] & 2) != 0;
+        if (fuzz::dirty::onFault(info->si_addr, write)) return; // a capture's page, written for the first time this run
         if (g_inCall && write && (uint8_t*)info->si_addr == mem::base)
         {
             g_inCall = 0;
@@ -117,6 +223,20 @@ namespace
         }
         sigaction(SIGSEGV, &g_previous, nullptr); // the fault happens again on return, there
         (void)sig;
+    }
+
+    void installFaultHandler()
+    {
+        static std::vector<uint8_t> altStack(1 << 16); // the host stack may be what ran out
+        stack_t ss{};
+        ss.ss_sp = altStack.data();
+        ss.ss_size = altStack.size();
+        sigaltstack(&ss, nullptr);
+        struct sigaction a{};
+        a.sa_sigaction = onFault;
+        a.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+        sigemptyset(&a.sa_mask);
+        sigaction(SIGSEGV, &a, &g_previous);
     }
 
     std::string imagePath()
@@ -149,7 +269,7 @@ namespace
     {
         g_ctx = PPCContext{};
         g_ctx.fpscr.loadFromHost();
-        g_ctx.r1.u64 = kStackBottom + kStackSize - 0x100;
+        g_ctx.r1.u64 = g_captureMode ? g_capturedCtx.r1.u64 : kStackBottom + kStackSize - 0x100;
         g_ctx.r13.u64 = g_thread ? g_thread->pcr : 0;
         return g_ctx;
     }
@@ -219,17 +339,7 @@ namespace fuzz
         put32(g_thread->kthread + 0x5C, kStackBottom + kStackSize);
         put32(g_thread->kthread + 0x60, kStackBottom);
         protect(kHeapBase, kHeapEnd - kHeapBase, false); // pages become accessible as blocks are made
-
-        static std::vector<uint8_t> altStack(1 << 16); // the host stack may be what ran out
-        stack_t ss{};
-        ss.ss_sp = altStack.data();
-        ss.ss_size = altStack.size();
-        sigaltstack(&ss, nullptr);
-        struct sigaction a{};
-        a.sa_sigaction = onFault;
-        a.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
-        sigemptyset(&a.sa_mask);
-        sigaction(SIGSEGV, &a, &g_previous);
+        installFaultHandler();
 
         // The game's own setup of what the targets use, as it runs before any session exists
         g_settingUp = true;
@@ -277,6 +387,146 @@ namespace fuzz
                 std::memset(mem::host(s.start), 0, s.end - s.start);
         return freshContext();
     }
+
+    const Capture& setUpFromCapture()
+    {
+        namespace cap = online::capture;
+        const char* path = std::getenv("BB_FUZZ_CAPTURE");
+        if (!path)
+        {
+            std::fprintf(stderr, "harness: BB_FUZZ_CAPTURE names no capture (make one with --fuzz-capture)\n");
+            std::exit(2);
+        }
+        const auto bad = [&](const char* why) {
+            std::fprintf(stderr, "harness: %s: %s\n", path, why);
+            std::exit(2);
+        };
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
+        if (!f) bad("can't be read");
+        const uint64_t fileSize = uint64_t(f.tellg());
+        f.seekg(0);
+        cap::Header h{};
+        if (!f.read((char*)&h, sizeof h) || std::memcmp(h.magic, cap::kMagic, sizeof h.magic) != 0) bad("not a capture");
+        if (h.version != cap::kVersion || h.contextSize != sizeof(PPCContext)) bad("a capture of another kind of build");
+        if (!f.read((char*)&g_capturedCtx, sizeof g_capturedCtx)) bad("cut short");
+        mem::HeapState heaps;
+        heaps.kernelNext = h.kernelNext;
+        const auto pairs = [&](uint32_t n, std::vector<std::pair<uint32_t, uint32_t>>& out) {
+            for (uint32_t i = 0; i < n; i++)
+            {
+                uint32_t p[2];
+                if (!f.read((char*)p, sizeof p)) bad("cut short");
+                out.emplace_back(p[0], p[1]);
+            }
+        };
+        pairs(h.virtualCount, heaps.virtualUsed);
+        pairs(h.physicalCount, heaps.physicalUsed);
+        for (uint32_t i = 0; i < h.recordCount; i++)
+        {
+            uint32_t r[3];
+            if (!f.read((char*)r, sizeof r)) bad("cut short");
+            heaps.records.push_back({ r[0], r[1], r[2] });
+        }
+        std::vector<uint32_t> peers(h.peerCount);
+        if (h.peerCount && !f.read((char*)peers.data(), std::streamsize(peers.size() * 4))) bad("cut short");
+
+        mem::init();
+        g_capturedData.reserve(fileSize);
+        for (uint32_t i = 0; i < h.runCount; i++)
+        {
+            uint32_t run[2];
+            if (!f.read((char*)run, sizeof run)) bad("cut short");
+            const uint64_t size = uint64_t(run[1]) * cap::kPageSize;
+            if (run[0] % cap::kPageSize || run[0] < mem::kNullGuardEnd || run[0] + size > cap::kEnd)
+                bad("a run of pages outside the captured range");
+            if (run[0] < kOwnEnd && run[0] + size > kOwnStart) bad("memory where the harness keeps its own");
+            if (!g_captured.empty() && run[0] < g_captured.back().guest + g_captured.back().size)
+                bad("runs out of order");
+            const size_t offset = g_capturedData.size();
+            g_capturedData.resize(offset + size);
+            if (!f.read((char*)g_capturedData.data() + offset, std::streamsize(size))) bad("cut short");
+            std::memcpy(mem::host(run[0]), g_capturedData.data() + offset, size);
+            g_captured.push_back({ run[0], uint32_t(size), offset });
+        }
+        if (!mem::setHeapState(heaps)) bad("the runtime heaps' bookkeeping doesn't fit this build's");
+        g_capturedHeaps = std::move(heaps);
+        g_heapChangesSeen = mem::heapChanges();
+        function_table::build(PPCFuncMappings, missingFunction);
+        function_table::protect();
+        // Not kernel::patchImports: the captured image has its import slots and kernel variables
+
+        g_thread = new kernel::GuestThread{};
+        g_thread->pcr = h.pcr;
+        g_thread->kthread = h.kthread;
+        g_thread->stackBase = h.stackBase;
+        g_thread->stackLimit = h.stackLimit;
+        g_thread->stackSize = h.stackSize;
+        g_thread->tlsSlots = h.tlsSlots;
+        g_thread->id = h.threadId;
+        kernel::setCurrentThread(g_thread);
+        kernel::adoptCurrentThread(g_thread, &g_ctx);
+        kernel::freezeTime(h.timeBase, h.systemTime);
+        online::setIdentity(h.address, peers);
+        if (std::any_of(std::begin(h.sessionId), std::end(h.sessionId), [](uint8_t b) { return b != 0; }))
+            kernel::setCurrentSessionId(h.sessionId);
+        // The views of physical memory above the captured range repeat 0xA0000000's: nothing under
+        // test should reach them, and a write through one would get past the restore
+        if (mprotect(mem::host(cap::kEnd), size_t(0x100000000ull - cap::kEnd), PROT_NONE) != 0) bad("mprotect failed");
+        protect(kHeapBase, kHeapEnd - kHeapBase, false);
+        installFaultHandler();
+        g_capture = { h.entry, h.peer };
+        g_captureMode = true;
+        if (const char* every = std::getenv("BB_FUZZ_CHECK_RESTORE")) g_checkEvery = std::max(1L, std::atol(every));
+        const char* restore = std::getenv("BB_FUZZ_RESTORE");
+        g_restoreAll = restore && std::strcmp(restore, "all") == 0;
+        const size_t capturedMb = g_capturedData.size() >> 20;
+
+        // Last, so that the state each run starts from is this one: from now on only the pages a
+        // run writes go back (dirty_pages.h), a captured run's to its bytes, any other to zeros
+        if (!g_restoreAll)
+        {
+            bool tracked = true;
+            for (const CapturedRun& r : g_captured)
+                tracked = tracked && fuzz::dirty::track(mem::host(r.guest), r.size);
+            forEachGap([&](uint32_t from, uint32_t to) { tracked = tracked && fuzz::dirty::trackZero(mem::host(from), to - from); });
+            if (!tracked) bad("the page tracker didn't take its memory");
+            if (!g_checkEvery) std::vector<uint8_t>().swap(g_capturedData); // the tracker has its own copy
+        }
+        std::fprintf(stderr, "harness: %s: %zu MB in %zu runs, thread %u, at %08X, %s\n", path, capturedMb, g_captured.size(),
+                     h.threadId, h.entry, g_restoreAll ? "put back whole before each run" : "put back page by page");
+        return g_capture;
+    }
+
+    PPCContext& resetToCapture()
+    {
+        // The harness's heap: in a capture every block is the run's own
+        for (const Block& b : g_blocks)
+        {
+            if (!b.freed) checkSlack(b);
+            protect(b.pagesAt, b.pagesSize, false);
+        }
+        g_blocks.clear();
+        g_heapTop = g_heapKeptTop = kHeapBase;
+        for (Slot& s : g_slots)
+            if (s.end)
+                std::memset(mem::host(s.start), 0, s.end - s.start);
+        if (g_restoreAll)
+            restoreAll();
+        else
+            g_restored = fuzz::dirty::restore();
+        if (mem::heapChanges() != g_heapChangesSeen)
+        {
+            mem::setHeapState(g_capturedHeaps); // took it once already
+            g_heapChangesSeen = mem::heapChanges();
+        }
+        if (g_checkEvery && ++g_resets % g_checkEvery == 0) checkRestored();
+        g_ctx = g_capturedCtx;
+        return g_ctx;
+    }
+
+    bool captureMode() { return g_captureMode; }
+    size_t restoredPages() { return g_restored; }
+    bool isHarnessBlock(uint32_t guest) { return guest >= kHeapBase && guest < kHeapEnd; }
 
     uint32_t guardedBuffer(int slot, size_t size)
     {

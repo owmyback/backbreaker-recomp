@@ -922,4 +922,22 @@ bool isPeer(uint32_t peer)
     std::lock_guard guard(g_lock);
     return g_peers.count(peer) != 0;
 }
+
+std::vector<uint32_t> peers()
+{
+    std::lock_guard guard(g_lock);
+    return { g_peers.begin(), g_peers.end() };
+}
+
+#if BB_FUZZ
+void setIdentity(uint32_t address, const std::vector<uint32_t>& peers)
+{
+    {
+        std::lock_guard guard(g_lock);
+        g_peers = { peers.begin(), peers.end() };
+    }
+    g_address = address;
+    g_connected = true;
+}
+#endif
 }

@@ -100,6 +100,7 @@ namespace kernel
     bool notify(uint32_t id, uint32_t param);
     // The ID of the session this machine is in (its latest one), or false
     bool currentSessionId(uint8_t out[8]);
+    void setCurrentSessionId(const uint8_t id[8]); // the fuzz harness's (BB_FUZZ builds only), from a capture
     // XCancelOverlapped on a session call that waits for the service: completes it as aborted,
     // and the reply, when it comes, writes nothing. False when `overlapped` is no such call's.
     bool cancelSessionRequest(uint32_t overlapped);
@@ -122,6 +123,8 @@ namespace kernel
     // Windows FILETIME: 100 ns intervals since 1601-01-01. Used by KeQuerySystemTime, the
     // KeTimeStampBundle updater and absolute-timeout waits, so they all agree on "now".
     uint64_t systemTime();
+    // BB_FUZZ builds only (tests/fuzz): the time base and the system time stand still at these
+    void freezeTime(uint64_t timeBase, uint64_t systemTime);
     // --fixed-seed (issue #71): systemTime() starts at the same date at every launch and the boot
     // clock holds for its first second, so the C runtime's rand() gets the same seeds; the game's
     // own generator gets one stream per call site (fixed_seed.cpp).

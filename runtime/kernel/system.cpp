@@ -6,6 +6,7 @@
 #include "../log.h"
 #include "../debug/thread_times.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -56,8 +57,26 @@ namespace
 
 // Recompiled `mftb` (declared in ppc_context.h; see patches/xenonrecomp-backbreaker-instructions.patch).
 // The count starts where the host TSC does, at host boot, so it is never near zero.
+#if BB_FUZZ
+// The fuzz harness stops the clocks at a capture's time (kernel::freezeTime): a run must not
+// behave differently because the fuzzer has been going for an hour
+namespace
+{
+    std::atomic<uint64_t> g_frozenTimeBase{ 0 }, g_frozenSystemTime{ 0 };
+}
+
+void kernel::freezeTime(uint64_t timeBase, uint64_t systemTime)
+{
+    g_frozenTimeBase = timeBase;
+    g_frozenSystemTime = systemTime;
+}
+#endif
+
 uint64_t ppcQueryTimeBase()
 {
+#if BB_FUZZ
+    if (const uint64_t t = g_frozenTimeBase.load(std::memory_order_relaxed)) return t;
+#endif
     return uint64_t(((unsigned __int128)__rdtsc() * timeBaseFactor()) >> 32);
 }
 
@@ -76,6 +95,9 @@ namespace kernel
     {
         using namespace std::chrono;
         constexpr uint64_t kEpochDelta = 116444736000000000ull;
+#if BB_FUZZ
+        if (const uint64_t t = g_frozenSystemTime.load(std::memory_order_relaxed)) return t;
+#endif
         if (g_fixedSeed)
         {
             // --fixed-seed: the same date at every launch, then running at the real rate (waits
