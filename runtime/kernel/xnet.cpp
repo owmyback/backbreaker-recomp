@@ -1,20 +1,33 @@
-// Networking (NetDll_*): the game runs offline. Startup succeeds, there is no Ethernet link, DNS
-// lookups fail and sockets exist but never connect or carry data, so the game's online code gives up
-// cleanly instead of crashing on unimplemented imports. Signatures, structure layouts and behaviour
-// follow Xenia's xam_net.cc and xsocket.h (BSD; docs/licenses/xenia-LICENSE.txt), except wherever a
-// host socket would need a network: no real socket is ever opened here.
+// Networking (NetDll_*). Offline, which is how the game runs unless the player turned online play
+// on: startup succeeds, there is no Ethernet link, DNS lookups fail and sockets exist but never
+// connect or carry data, so the game's online code gives up cleanly instead of crashing on
+// unimplemented imports. Signatures, structure layouts and behaviour follow Xenia's xam_net.cc and
+// xsocket.h (BSD; docs/licenses/xenia-LICENSE.txt), except wherever a host socket would need a
+// network: no real socket is ever opened here.
+//
+// Online (roadmap phase 12, #223; runtime/online/online.h): the link is up, this machine has an
+// address, and the game's one match socket (UDP with the console's VDP protocol, port 1000) carries
+// data. It still is no host socket. What the game sends to a peer's address goes to the session
+// service, which relays it to that member of the session, and what the service relays here is what
+// the game receives. An address the game holds is a virtual one the service made up, so whatever
+// the guest asks to send to, a packet can only reach the service and, through it, a member of the
+// session this machine is in. Every other socket stays as it is offline.
 #include "kernel.h"
 #include "objects.h"
 #include "import_support.h"
 #include "../log.h"
+#include "../online/guest.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace mem;
 
@@ -29,7 +42,8 @@ namespace
 // int XNetStartup(u32 Caller, XNetStartupParams* Params)
 GUEST_IMPORT(NetDll_XNetStartup)
 {
-    info("[net] XNetStartup: offline (no network)");
+    if (online::connected()) info("[net] XNetStartup: online, through the session service");
+    else info("[net] XNetStartup: offline (no network)");
     ctx.r3.u64 = 0;
 }
 
@@ -63,8 +77,8 @@ GUEST_IMPORT(NetDll_WSAGetLastError) { ctx.r3.u64 = t_lastError; }
 // WSAEVENT WSACreateEvent(): a manual-reset event, not signaled
 GUEST_IMPORT(NetDll_WSACreateEvent) { ctx.r3.u64 = kernel::registerObject(new kernel::Event(true, false)); }
 
-// u32 XNetGetEthernetLinkStatus(u32 Caller): 0 = no link
-GUEST_IMPORT(NetDll_XNetGetEthernetLinkStatus) { ctx.r3.u64 = 0; }
+// u32 XNetGetEthernetLinkStatus(u32 Caller): 0 = no link; online, active at 100 Mbit/s (1 | 2)
+GUEST_IMPORT(NetDll_XNetGetEthernetLinkStatus) { ctx.r3.u64 = online::connected() ? 3 : 0; }
 
 // u32 XNetGetTitleXnAddr(u32 Caller, XNADDR* Address)
 // XNADDR { u32 ina; u32 inaOnline; u16 wPortOnline; u8 abEnet[6]; u8 abOnline[20] }. As Xenia: the
@@ -72,6 +86,14 @@ GUEST_IMPORT(NetDll_XNetGetEthernetLinkStatus) { ctx.r3.u64 = 0; }
 GUEST_IMPORT(NetDll_XNetGetTitleXnAddr)
 {
     uint32_t addr = ctx.r4.u32;
+    if (online::connected())
+    {
+        // This machine's virtual address. The "online" bit is what the game's own address test
+        // wants (docs/multiplayer.md, "What gates the menu")
+        if (addr) online::writeXnAddr(addr, online::address());
+        ctx.r3.u64 = 0x04 | 0x20 | 0x40 | 0x80; // XNET_GET_XNADDR_STATIC | GATEWAY | DNS | ONLINE
+        return;
+    }
     if (addr)
     {
         write32(addr + 0x00, 0x7F000001); // INADDR_LOOPBACK
@@ -128,6 +150,7 @@ namespace
     // XThread::SetLastError, and the game compares against them (it checks for 10035 after a
     // failed receive at 0x82665B4C).
     constexpr uint32_t WSAEWOULDBLOCK = 10035, WSAECONNREFUSED = 10061, WSAENOTSOCK = 10038;
+    constexpr uint32_t WSAEFAULT = 10014, WSAEINVAL = 10022, WSAEMSGSIZE = 10040;
 
     // ioctlsocket commands. The title uses the BSD encoding (0x8004667E); 0x8004667B is the
     // Windows value Xenia's headers define. Both set non-blocking mode.
@@ -144,6 +167,9 @@ namespace
         uint32_t boundAddr = 0, boundPort = 0; // network order, exactly as bind() got them
         Socket(uint32_t f, uint32_t t, uint32_t p)
             : Object(Type::Socket), family(f), type(t), protocol(p) {}
+        // The game's match socket: UDP with the console's VDP protocol (game data, then voice).
+        // The only socket that carries data, and only online.
+        bool match() const { return type == 2 && protocol == 254; }
         static bool isType(Object::Type t) { return t == Object::Type::Socket; }
     };
 
@@ -428,7 +454,60 @@ GUEST_IMPORT(NetDll_recvfrom)
 // overlapped event forever, which is what Xenia does for the same reason.
 GUEST_IMPORT(NetDll_WSARecvFrom)
 {
-    if (!socketFromHandle(ctx.r4.u32)) { ctx.r3.s64 = -1; return; }
+    Socket* s = socketFromHandle(ctx.r4.u32);
+    if (!s) { ctx.r3.s64 = -1; return; }
+    if (s->match() && online::connected())
+    {
+        // The next datagram the service relayed from a member of this machine's session. The
+        // game reads without blocking, every frame (sub_826717F8), with no overlapped.
+        const uint32_t buffers = ctx.r5.u32, count = std::min<uint32_t>(ctx.r6.u32, 16), numRecv = ctx.r7.u32,
+                       flags = ctx.r8.u32, from = ctx.r9.u32, fromLen = ctx.r10.u32;
+        uint8_t data[online::kMaxPayload];
+        size_t size = 0;
+        uint32_t peer = 0;
+        if (!span(buffers, count * 8ull) || (numRecv && !span(numRecv, 4)) || (from && !span(from, 16)))
+        {
+            t_lastError = WSAEFAULT;
+            ctx.r3.s64 = -1;
+            return;
+        }
+        if (!online::receive(peer, data, sizeof data, size))
+        {
+            if (numRecv) write32(numRecv, 0);
+            t_lastError = WSAEWOULDBLOCK;
+            ctx.r3.s64 = -1;
+            return;
+        }
+        size = std::min(size, sizeof data);
+        size_t copied = 0;
+        for (uint32_t i = 0; i < count && copied < size; i++)
+        {
+            const size_t n = std::min<size_t>(read32(buffers + i * 8), size - copied);
+            if (!copyIn(read32(buffers + i * 8 + 4), data + copied, n)) // the buffer isn't guest memory (#113)
+            {
+                badGuestBuffer("WSARecvFrom", read32(buffers + i * 8 + 4), n);
+                t_lastError = WSAEFAULT;
+                ctx.r3.s64 = -1;
+                return;
+            }
+            copied += n;
+        }
+        if (numRecv) write32(numRecv, uint32_t(copied));
+        if (flags && span(flags, 4)) write32(flags, 0);
+        if (from)
+        {
+            fill(from, 0, 16);
+            write16(from + 0, 2);                 // AF_INET
+            write16(from + 2, online::kGamePort); // every machine's match socket is on this port
+            write32(from + 4, peer);
+        }
+        if (fromLen && span(fromLen, 4)) write32(fromLen, 16);
+        if (uint64_t n; shouldLog("WSARecvFrom+", n))
+            info("[net] WSARecvFrom: %zu bytes from %u.%u.%u.%u (datagram %llu from the relay)", copied, peer >> 24,
+                 (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF, (unsigned long long)n);
+        ctx.r3.u64 = 0;
+        return;
+    }
     t_lastError = WSAEWOULDBLOCK;
     if (uint64_t n; shouldLog("WSARecvFrom", n))
         info("[net] WSARecvFrom(%08X, %u buffers): nothing has arrived -> WSAEWOULDBLOCK", ctx.r4.u32, ctx.r6.u32);
@@ -459,7 +538,56 @@ GUEST_IMPORT(NetDll_sendto)
 GUEST_IMPORT(NetDll_WSASendTo)
 {
     uint32_t buffers = ctx.r5.u32, count = ctx.r6.u32, numSent = ctx.r7.u32;
-    if (!socketFromHandle(ctx.r4.u32)) { ctx.r3.s64 = -1; return; }
+    Socket* s = socketFromHandle(ctx.r4.u32);
+    if (!s) { ctx.r3.s64 = -1; return; }
+    if (s->match() && online::connected())
+    {
+        // To the session service, addressed to a member of this machine's session: the service
+        // passes it on to that member and to no one else. An address that is no peer's (the guest
+        // can ask for any) goes nowhere.
+        const uint32_t to = ctx.r9.u32;
+        count = std::min<uint32_t>(count, 16);
+        uint8_t data[online::kMaxPayload];
+        size_t size = 0;
+        if (!span(buffers, count * 8ull) || !span(to, 16) || (numSent && !span(numSent, 4)))
+        {
+            t_lastError = WSAEFAULT;
+            ctx.r3.s64 = -1;
+            return;
+        }
+        for (uint32_t i = 0; i < count; i++)
+        {
+            const uint32_t n = read32(buffers + i * 8);
+            if (n > sizeof data - size)
+            {
+                t_lastError = WSAEMSGSIZE;
+                ctx.r3.s64 = -1;
+                return;
+            }
+            if (!copyOut(data + size, read32(buffers + i * 8 + 4), n))
+            {
+                badGuestBuffer("WSASendTo", read32(buffers + i * 8 + 4), n);
+                t_lastError = WSAEFAULT;
+                ctx.r3.s64 = -1;
+                return;
+            }
+            size += n;
+        }
+        const uint32_t peer = read32(to + 4);
+        const bool sent = online::isVirtual(peer) && online::isPeer(peer) && online::sendTo(peer, data, size);
+        if (numSent) write32(numSent, uint32_t(size));
+        if (uint64_t n; shouldLog(sent ? "WSASendTo+" : "WSASendTo-", n))
+        {
+            if (sent)
+                info("[net] WSASendTo: %zu bytes to %u.%u.%u.%u (datagram %llu to the relay)", size, peer >> 24, (peer >> 16) & 0xFF,
+                     (peer >> 8) & 0xFF, peer & 0xFF, (unsigned long long)n);
+            else
+                warn("[net] WSASendTo: %zu bytes to %u.%u.%u.%u:%u, which is no member of this session: dropped (%llu so far)", size,
+                     peer >> 24, (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF, read16(to + 2), (unsigned long long)n);
+        }
+        ctx.r3.u64 = 0;
+        return;
+    }
     uint32_t total = 0;
     for (uint32_t i = 0; i < count && i < 64; i++) // bounded: a bogus count must not run past the array
         total += buffers ? read32(buffers + i * 8) : 0;
@@ -480,4 +608,209 @@ GUEST_IMPORT(NetDll_inet_addr)
     if (uint64_t n; shouldLog("inet_addr", n))
         info("[net] inet_addr(\"%s\") -> %08X", s ? s : "", value);
     ctx.r3.u64 = value;
+}
+
+// ---- online: addresses and QoS (roadmap phase 12; runtime/online/guest.h) -------------------
+//
+// On the console an XNADDR names a machine, and the IN_ADDR that XNetXnAddrToInAddr gives for it is
+// a handle of the secure association with that machine, not a real address. Here both hold the
+// machine's virtual address. Signatures follow the netplay fork of Xenia Canary's xam_net.cc.
+
+// int XNetXnAddrToInAddr(u32 Caller, const XNADDR* Address, const XNKID* Session, IN_ADDR* Out)
+GUEST_IMPORT(NetDll_XNetXnAddrToInAddr)
+{
+    const uint32_t out = ctx.r6.u32, peer = online::xnAddrPeer(ctx.r4.u32);
+    if (!span(out, 4)) { ctx.r3.u64 = WSAEFAULT; return; }
+    write32(out, 0);
+    if (!online::connected() || !peer) { ctx.r3.u64 = WSAEINVAL; return; }
+    // Any virtual address may be asked for (a host passes on its other clients'): the service
+    // decides whether a packet to it goes anywhere
+    if (peer != online::address()) online::addPeer(peer);
+    write32(out, peer);
+    ctx.r3.u64 = 0;
+}
+
+// int XNetInAddrToXnAddr(u32 Caller, IN_ADDR Address, XNADDR* Out, XNKID* Session): asked for the
+// sender of every datagram (sub_826717F8)
+GUEST_IMPORT(NetDll_XNetInAddrToXnAddr)
+{
+    const uint32_t peer = ctx.r4.u32, out = ctx.r5.u32, session = ctx.r6.u32;
+    if (out) fill(out, 0, online::kXnAddrSize);
+    if (session) fill(session, 0, 8);
+    if (!online::connected() || !online::isVirtual(peer) || (peer != online::address() && !online::isPeer(peer)))
+    {
+        ctx.r3.u64 = WSAEINVAL;
+        return;
+    }
+    if (out) online::writeXnAddr(out, peer);
+    if (session)
+    {
+        uint8_t id[8] = {};
+        kernel::currentSessionId(id);
+        copyIn(session, id, 8);
+    }
+    ctx.r3.u64 = 0;
+}
+
+// int XNetXnAddrToMachineId(u32 Caller, const XNADDR* Address, u64* MachineId)
+GUEST_IMPORT(NetDll_XNetXnAddrToMachineId)
+{
+    const uint32_t out = ctx.r5.u32, peer = online::xnAddrPeer(ctx.r4.u32);
+    if (!span(out, 8)) { ctx.r3.u64 = WSAEFAULT; return; }
+    write64(out, peer ? online::machineId(peer) : 0);
+    ctx.r3.u64 = peer ? 0 : WSAEINVAL;
+}
+
+// int XNetInAddrToString(u32 Caller, IN_ADDR Address, char* Out, int Size): for the game's own log
+GUEST_IMPORT(NetDll_XNetInAddrToString)
+{
+    const uint32_t a = ctx.r4.u32, out = ctx.r5.u32, size = ctx.r6.u32;
+    char text[20];
+    const int n = std::snprintf(text, sizeof text, "%u.%u.%u.%u", a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF);
+    if (!size || uint32_t(n) >= size || !copyIn(out, text, size_t(n) + 1))
+    {
+        ctx.r3.u64 = WSAEINVAL;
+        return;
+    }
+    ctx.r3.u64 = 0;
+}
+
+// QoS. On the console a host answers probes with a payload the game chose (XNetQosListen), and a
+// searching machine probes each result (XNetQosLookup) to measure the connection and read that
+// payload: the game keeps the session's contexts and properties in it ("found [%u] contexts in QoS
+// payload"). Here the payload is kept by the session service, and a lookup asks the service: no
+// packet goes from one player to another before the service has let the two into one session.
+namespace
+{
+    constexpr uint32_t kQosListenSetData = 0x04;
+    constexpr uint8_t kQosComplete = 0x01, kQosContacted = 0x02, kQosDataReceived = 0x08;
+    constexpr uint32_t kQosInfoSize = 0x18; // XNQOSINFO
+    constexpr uint32_t kQosMaxTargets = 16; // the game looks up 14 results at most
+    constexpr uint32_t kQosMaxData = 512;
+
+    // Lookups not yet released: a reply that comes after XNetQosRelease must not write into memory
+    // the game got back
+    std::mutex g_qosLock;
+    std::map<uint32_t, uint32_t> g_qosLookups; // XNQOS address -> targets
+}
+
+// int XNetQosListen(u32 Caller, const XNKID* Session, const u8* Data, u32 Size, u32 BitsPerSec, u32 Flags)
+GUEST_IMPORT(NetDll_XNetQosListen)
+{
+    const uint32_t session = ctx.r4.u32, data = ctx.r5.u32, size = ctx.r6.u32, flags = ctx.r8.u32;
+    if (online::connected() && (flags & kQosListenSetData) && data && size)
+    {
+        if (size > kQosMaxData || !span(data, size) || !span(session, 8))
+        {
+            warn("[net] XNetQosListen: a %u-byte payload at %08X: refused", size, data);
+            ctx.r3.u64 = WSAEINVAL;
+            return;
+        }
+        std::vector<uint8_t> body(host(session), host(session) + 8);
+        online::put16(body, uint16_t(size));
+        online::putBytes(body, host(data), size);
+        online::request(online::kQosSet, std::move(body), [size](uint8_t status, const uint8_t*, size_t) {
+            if (status != online::kOk) warn("[net] the session service did not take the session's %u-byte QoS payload (status %u)", size, status);
+        });
+        if (uint64_t n; shouldLog("XNetQosListen", n))
+            info("[net] XNetQosListen: the session's payload (%u bytes) goes to the session service", size);
+    }
+    ctx.r3.u64 = 0;
+}
+
+// int XNetQosLookup(u32 Caller, u32 Count, const XNADDR** Addresses, const XNKID** Sessions,
+//                   const XNKEY** Keys, u32 Gateways, const IN_ADDR* GatewayList, u32* ServiceIds,
+//                   u32 Probes, u32 BitsPerSec, u32 Flags, WSAEVENT Event, XNQOS** Out)
+// XNQOS { u32 count; u32 pending; XNQOSINFO info[count] }, XNQOSINFO { u8 flags; u8 reserved;
+// u16 probes sent; u16 probes received; u16 data size; u8* data; u16 fastest round trip (ms);
+// u16 median; u32 bits per second up; u32 down }.
+GUEST_IMPORT(NetDll_XNetQosLookup)
+{
+    const uint32_t count = ctx.r4.u32, sessions = ctx.r6.u32;
+    const uint32_t probes = stackArg(ctx, 8), event = stackArg(ctx, 11), out = stackArg(ctx, 12);
+    if (!span(out, 4) || count > kQosMaxTargets || (count && !span(sessions, count * 4ull)))
+    {
+        ctx.r3.u64 = WSAEINVAL;
+        return;
+    }
+    const uint32_t qos = tryVirtualAlloc(8 + kQosInfoSize * std::max<uint32_t>(count, 1), 16); // zeroed
+    if (!qos) { ctx.r3.u64 = 10055; return; } // WSAENOBUFS
+    write32(qos + 0, count);
+    write32(qos + 4, count);
+    write32(out, qos);
+    {
+        std::lock_guard guard(g_qosLock);
+        g_qosLookups[qos] = count;
+    }
+    info("[net] XNetQosLookup: %u session(s), asked of the session service", count);
+    const auto finishOne = [qos, event, probes](uint32_t i, const uint8_t* data, size_t size) {
+        std::lock_guard guard(g_qosLock);
+        if (!g_qosLookups.count(qos)) return; // released meanwhile
+        const uint32_t at = qos + 8 + i * kQosInfoSize;
+        uint8_t flags = kQosComplete;
+        if (data)
+        {
+            flags |= kQosContacted;
+            size = std::min<size_t>(size, kQosMaxData);
+            if (const uint32_t copy = size ? tryVirtualAlloc(size, 16) : 0)
+            {
+                copyIn(copy, data, size);
+                write16(at + 6, uint16_t(size));
+                write32(at + 8, copy);
+                flags |= kQosDataReceived;
+            }
+            // The round trip to the service and back stands in for the one to the host for now
+            write16(at + 2, uint16_t(std::max<uint32_t>(probes, 1)));
+            write16(at + 4, uint16_t(std::max<uint32_t>(probes, 1)));
+            write16(at + 12, 30);
+            write16(at + 14, 30);
+            write32(at + 16, 5000000);
+            write32(at + 20, 5000000);
+        }
+        write8(at + 0, flags);
+        const uint32_t pending = read32(qos + 4);
+        if (pending) write32(qos + 4, pending - 1);
+        if (pending <= 1 && event)
+            if (auto* e = kernel::objectAs<kernel::Event>(kernel::objectFromHandle(event)))
+                kernel::setEvent(e);
+    };
+    if (!count && event)
+        if (auto* e = kernel::objectAs<kernel::Event>(kernel::objectFromHandle(event)))
+            kernel::setEvent(e);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint32_t id = read32(sessions + i * 4);
+        if (!online::connected() || !span(id, 8))
+        {
+            finishOne(i, nullptr, 0);
+            continue;
+        }
+        online::request(online::kQosGet, std::vector<uint8_t>(host(id), host(id) + 8),
+                        [finishOne, i](uint8_t status, const uint8_t* r, size_t n) {
+                            if (status == online::kOk && n >= 2 && size_t(online::get16(r)) + 2 <= n)
+                                finishOne(i, r + 2, online::get16(r));
+                            else
+                                finishOne(i, nullptr, 0);
+                        });
+    }
+    ctx.r3.u64 = 0;
+}
+
+// int XNetQosRelease(u32 Caller, XNQOS* Qos)
+GUEST_IMPORT(NetDll_XNetQosRelease)
+{
+    const uint32_t qos = ctx.r4.u32;
+    uint32_t count = 0;
+    {
+        std::lock_guard guard(g_qosLock);
+        auto it = g_qosLookups.find(qos);
+        if (it == g_qosLookups.end()) { ctx.r3.u64 = 0; return; } // not one of ours, or released already
+        count = it->second;
+        g_qosLookups.erase(it);
+    }
+    for (uint32_t i = 0; i < count; i++)
+        if (const uint32_t data = read32(qos + 8 + i * kQosInfoSize + 8))
+            virtualFree(data);
+    virtualFree(qos);
+    ctx.r3.u64 = 0;
 }

@@ -75,6 +75,27 @@ namespace kernel
     // ERROR_IO_PENDING, or `result` itself when there is no overlapped.
     uint32_t completeOverlapped(uint32_t overlapped, uint32_t result, uint32_t length = 0);
 
+    // The XGI app's session messages (xsession.cpp; XMsgStartIORequest passes them on). False when
+    // the message isn't one of them; otherwise `result` is what the call returns and the
+    // overlapped is completed, now or when the session service has answered.
+    bool sessionMessage(uint32_t msg, uint32_t overlapped, uint32_t buf, uint32_t length, uint32_t& result);
+    // A system notification to every listener that asked for its kind (xam.cpp): `id` is an XN_*
+    // number, whose bits 25-30 are the kind's bit in a listener's mask. False when no listener
+    // asked for that kind.
+    bool notify(uint32_t id, uint32_t param);
+    // The ID of the session this machine is in (its latest one), or false
+    bool currentSessionId(uint8_t out[8]);
+    // XCancelOverlapped on a session call that waits for the service: completes it as aborted,
+    // and the reply, when it comes, writes nothing. False when `overlapped` is no such call's.
+    bool cancelSessionRequest(uint32_t overlapped);
+    // Friend codes (xsession.cpp). joinByCode asks the service for the code's session (waits for
+    // the answer) and hands it to the game as an invitation the player accepted.
+    bool joinByCode(const std::string& code);
+    void tellOfInvite();                  // sends the notification, once a listener for it exists
+    bool acceptedInvite(uint32_t info);   // XInviteGetAcceptedInfo's XINVITE_INFO
+    std::string friendCode();             // of the private session this game hosts, or empty
+    void onlineConnectionChanged(bool connected); // xam.cpp: tells the game, as the console does for LIVE
+
     // Patch variable and function-pointer import slots in the loaded image.
     void patchImports();
 
@@ -116,6 +137,11 @@ namespace kernel
     std::vector<GuestThread*> allThreads();
 
     void fillVideoMode(uint32_t guestMode);
+
+    // --game-log: print the game's own debug text, which its code still passes to a print function
+    // that was compiled to nothing (strings.cpp, scopes.cpp)
+    void setGameLog(bool on);
+    void printGameLog(PPCContext& ctx);
 
     void printTrace();
     void printTrace(uint32_t tid, size_t limit);

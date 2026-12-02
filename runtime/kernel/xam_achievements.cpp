@@ -361,6 +361,12 @@ GUEST_IMPORT(XMsgStartIORequest)
     uint32_t app = ctx.r3.u32, msg = ctx.r4.u32, overlapped = ctx.r5.u32, buf = ctx.r6.u32, length = ctx.r7.u32;
     uint32_t result = ERROR_SUCCESS;
     const char* what = nullptr;
+    // The session calls (xsession.cpp) complete the overlapped themselves, some of them later
+    if (app == kAppXgi && kernel::sessionMessage(msg, overlapped, buf, length, result))
+    {
+        ctx.r3.u64 = result;
+        return;
+    }
     if (app == kAppXgi && msg == kMsgWriteAchievements)
     {
         what = "XUserWriteAchievements";

@@ -97,3 +97,28 @@ GUEST_IMPORT(XexCheckExecutablePrivilege)
     uint32_t bit = ctx.r3.u32;
     ctx.r3.u64 = bit < 32 ? (flags >> bit) & 1 : 0;
 }
+
+// ---- Other modules ----
+// Only the game's own module exists. The XDK's code in the game asks for "xam.xex" to look up
+// system functions that are newer than its import list, by ordinal (the party calls at startup,
+// XamReadTileToTextureEx for another player's gamer picture), and takes the older way when the
+// module or the function is not there. So both calls fail and say so in what they write back: left
+// unimplemented they "succeeded" without writing anything, and the game went on to call whatever
+// its stack held as the function's address.
+
+// NTSTATUS XexLoadImage(const char* Name, u32 Flags, u32 MinVersion, HANDLE* Handle)
+GUEST_IMPORT(XexLoadImage)
+{
+    if (mem::span(ctx.r6.u32, 4)) write32(ctx.r6.u32, 0);
+    ctx.r3.u64 = STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+// NTSTATUS XexUnloadImage(HANDLE Handle)
+GUEST_IMPORT(XexUnloadImage) { ctx.r3.u64 = STATUS_SUCCESS; }
+
+// NTSTATUS XexGetProcedureAddress(HANDLE Module, u32 Ordinal, void** Address)
+GUEST_IMPORT(XexGetProcedureAddress)
+{
+    if (mem::span(ctx.r5.u32, 4)) write32(ctx.r5.u32, 0);
+    ctx.r3.u64 = 0xC0000138; // STATUS_ORDINAL_NOT_FOUND
+}

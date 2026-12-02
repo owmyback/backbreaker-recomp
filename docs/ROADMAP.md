@@ -10,7 +10,8 @@ stands in for the Xbox 360 kernel, GPU, audio and input.
 Work that can be picked up is tracked as GitHub issues and linked from each phase below; see
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) for how to take one.
 
-Last updated: 2026-12-01 (phase 12: the research is in, #108 and #109: the host decides the
+Last updated: 2026-12-02 (phase 12: the LAN proof, two copies play a match through a local session
+service, by Quick Match or by a friend code; no encryption yet and not in a release). Before that, 2026-12-01 (phase 12: the research is in, #108 and #109: the host decides the
 match and the other side sends only its controller, and the online menus get to the pregame lobby
 once the profile counts as signed in to LIVE). Before that, 2026-12-01 (phase 12: how online play will work is decided, #223: friend codes, quick
 match and a "who's hosting" list on one public service the project runs, with a relay that hides
@@ -109,7 +110,7 @@ timing hid (#129).
 | 9 | Gameplay correctness and performance | **In progress** (60 fps, #89; frame-rate dips fixed, #73; heavy scenes hold 60 at scale 2, #121; crashes fixed, #127, #129; Steam Deck CPU-bound in matches, geometry cache, #146) | `d92ef75`, `2d55d49`, `5cd6844`, `7e0b5c8` |
 | 10 | Packaging and launcher | **Started** (one-step setup script done, #4; portable build for Steam Deck and other distributions merged and play-tested on the Deck, #134: #136 and #137; docker path untested; installer #138: RecompLauncher as the front end; the runtime kit, the tools in C++ and the headless install done, the install tried on a Steam Deck; Add to Steam, #160, tried on the Deck; draft GitHub releases, #160) | `54f3038` |
 | 11 | Achievements (unlocks, pop-ups, achievements screen) | Done (database, unlocks, store: #97; overlay list and pop-up: #101; pop-ups take turns, with a sound: #105; the player's list without the 3 online ones, rescaled to 1000 G) | `d46b648`, `5d400ab`, `57278f3` |
-| 12 | Online multiplayer (session service, game browser) - last | Planned (research written, plan reviewed 2026-12-01: for the Title Update 2 build, security issues #210-#214 added, #210, #111, #212, #211, #112 and #113 done; `docs/multiplayer.md`) | - |
+| 12 | Online multiplayer (session service, game browser) - last | **Started** (research written, plan reviewed 2026-12-01: for the Title Update 2 build, security issues #210-#214 added, #210, #111, #212, #211, #112 and #113 done; the LAN proof 2026-12-02: two copies play a match through a local session service, unencrypted and unreleased; `docs/multiplayer.md`) | - |
 
 Naming note: in early discussion, phase 3 was called "Phase 1 (headless GPU)" and phase 4
 "Phase 2 (Vulkan renderer)". The numbering above replaces that.
@@ -1028,8 +1029,11 @@ Planned parts:
    guest path stays inside its mount's folder (#112), and imports check every guest buffer
    against the window (#113). Before internet play: a sandbox for the game process, on Linux
    and on Windows (#213), and fuzzing of the game's own packet handlers (#214).
-3. LAN proof: real sockets, XNADDR mapping, XSession calls answered by a local session service,
-   online sign-in. Goal: two instances reach a pregame lobby and kick off.
+3. LAN proof. Done 2026-12-02: two copies on one computer, started with `--online`, find each
+   other through a local session service (`tools/session_service.py`), by Quick Match or by a
+   friend code, and play from the pregame lobby to the kickoff and downs, every packet through
+   the service's relay under made-up addresses. No encryption yet, so it is not for the internet
+   and not in a release (`docs/multiplayer.md`, "The LAN proof"; `scripts/online_test.sh`).
 4. Internet play (#223; decided 2026-12-01): one public session service run by the project, and a
    relay all match traffic goes through, so that players never see each other's IP address and
    nothing has to be opened on a router. Encryption end to end between the players. Three ways

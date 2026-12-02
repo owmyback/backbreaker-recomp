@@ -29,7 +29,8 @@ jobs:
         run: |
           shellcheck scripts/setup.sh scripts/build_xma_decoder.sh packaging/installer/build_installer.sh \
             packaging/installer/notices.sh packaging/installer/sources.sh \
-            packaging/installer/build_installer_windows.sh packaging/installer/notices_windows.sh
+            packaging/installer/build_installer_windows.sh packaging/installer/notices_windows.sh \
+            scripts/online_test.sh
 
       - name: Build patched XenonRecomp
         run: |

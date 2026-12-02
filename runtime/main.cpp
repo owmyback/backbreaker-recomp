@@ -3,6 +3,7 @@
 #include <ppc_context.h>
 
 #include "kernel/kernel.h"
+#include "online/online.h"
 #include "kernel/objects.h"
 #include "gpu/gpu.h"
 #include "apu/apu.h"
@@ -394,6 +395,7 @@ int main(int argc, char** argv)
     std::string overlayPreview;
     bool overlayPreviewDetail = false, overlayPreviewKeyboard = false;
     std::string audioDump;
+    std::string onlineServer, onlineName, onlineJoin; // --online, --online-name, --online-join (roadmap phase 12)
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -410,6 +412,14 @@ int main(int argc, char** argv)
             pathOptions.dataDir = argv[++i]; // the game's files (disc/, extracted/); player files go to the per-user folders
         else if (a == "--user-dir" && i + 1 < argc)
             pathOptions.userDir = argv[++i]; // all of the player's files (settings, saves, screenshots, ...) in one directory
+        else if (a == "--online" && i + 1 < argc)
+            onlineServer = argv[++i]; // the session service, host or host:port: turns online play on
+        else if (a == "--online-name" && i + 1 < argc)
+            onlineName = argv[++i]; // the name other players see
+        else if (a == "--online-join" && i + 1 < argc)
+            onlineJoin = argv[++i]; // a friend code: join that session once the game is up
+        else if (a == "--game-log")
+            kernel::setGameLog(true); // the game's own debug text, in the log
         else if (a == "--fixed-seed")
             kernel::setFixedSeed(true); // the same random numbers in every test run (issue #71)
         else if (a == "--headless")
@@ -645,6 +655,21 @@ int main(int argc, char** argv)
         return overlay::writePreview(overlayPreview.c_str(), w, h, overlayPreviewDetail, overlayPreviewKeyboard) ? 0 : 1;
     }
     kernel::reportAchievementsToLauncher(); // RecompLauncher, if it started the game (#178)
+
+    // Online play (roadmap phase 12): off unless a session service is named. Connected before the
+    // game starts, so its first questions about the profile and the link get the answer that holds.
+    if (!onlineServer.empty())
+    {
+        if (!BB_EXE(false, true))
+            warn("[online] online play is for the game with Title Update 2 (docs/title-update.md); this is the disc's version: staying offline");
+        else if (!mem::guardedAfter())
+            warn("[online] no online play: the address space after the game's memory could not be kept inaccessible on this system (see the [mem] line above)");
+        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity" }))
+        {
+            online::onConnectionChange(kernel::onlineConnectionChanged);
+            if (!onlineJoin.empty()) kernel::joinByCode(onlineJoin);
+        }
+    }
 
     g_mainThread = kernel::createGuestThread(g_mainCtx, 0x100000);
     gpu::init();

@@ -106,6 +106,7 @@ file(GLOB RUNTIME_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/runtime/hid/*.cpp
     ${CMAKE_SOURCE_DIR}/runtime/video/*.cpp
     ${CMAKE_SOURCE_DIR}/runtime/debug/*.cpp
+    ${CMAKE_SOURCE_DIR}/runtime/online/*.cpp
     ${CMAKE_SOURCE_DIR}/runtime/generated/*.cpp)
 list(REMOVE_ITEM RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/generated/imports.cpp)
 # Windows has its own platform shims; the Linux-only guest thread sampler (signals) stays out and
@@ -212,6 +213,11 @@ else()
                     "Run scripts/build_xma_decoder.sh, then re-run cmake.")
 endif()
 if (WIN32)
+    # runtime/online: the socket to the session service (Winsock)
+    foreach (runtime IN LISTS RUNTIME_TARGETS)
+        target_link_libraries(${runtime} PUBLIC ws2_32)
+    endforeach()
+    list(APPEND KIT_LINK -lws2_32)
     # As the game below links on Windows: SDL3's own system libraries (from its static target, so a
     # new SDL brings its list along), everything linked in, and the manifest's resource object
     get_target_property(sdl_link SDL3::SDL3-static INTERFACE_LINK_LIBRARIES)

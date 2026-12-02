@@ -1,0 +1,117 @@
+#!/bin/bash
+# Two copies of the game play each other through a local session service (roadmap phase 12, the
+# LAN proof): the Xbox LIVE menu, the pregame lobby, team select, the coin toss and the kickoff.
+# Needs the Title Update 2 build and a saved profile; nothing leaves this computer.
+#
+#   scripts/online_test.sh [--code] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
+#
+# Without --code, by Quick Match: the first copy finds no session and hosts; the second starts 20
+# seconds later, finds it and joins. With --code, by friend code: the first copy creates a private
+# match, and the second is started with the code from the first one's log (--online-join), which
+# the game takes as an accepted invitation.
+#
+# Each copy gets its own user folder with a copy of game/saves (without a saved profile the menus
+# go to Training Camp first). Passes when both logs show the session joined and started and match
+# traffic going both ways through the relay; the screenshots show how far the match got.
+set -u
+cd "$(dirname "$0")/.." || exit 2
+by_code=0
+if [ "${1:-}" = --code ]; then by_code=1; shift; fi
+BUILD=${1:-build-tu2}
+OUT=${2:-$(mktemp -d /tmp/backbreaker-online-test.XXXXXX)}
+PLAY=${ONLINE_TEST_PLAY_SECONDS:-150} # from the second copy's side choice: enough for the kickoff and a few downs
+
+[ -x "$BUILD/backbreaker" ] || { echo "no $BUILD/backbreaker: build the Title Update 2 game first (docs/title-update.md)" >&2; exit 2; }
+[ -d game/saves ] || { echo "no game/saves: the route needs a saved profile (play once past the first Training Camp)" >&2; exit 2; }
+
+mkdir -p "$OUT/host" "$OUT/client"
+cp -r game/saves "$OUT/host/saves"
+cp -r game/saves "$OUT/client/saves"
+
+python3 tools/session_service.py --port 0 --verbose >"$OUT/service.log" 2>&1 &
+service=$!
+trap 'kill $service 2>/dev/null' EXIT
+port=
+for _ in $(seq 50); do
+    port=$(sed -n 's/.*listening on [^:]*:\([0-9]*\) .*/\1/p' "$OUT/service.log")
+    [ -n "$port" ] && break
+    sleep 0.1
+done
+[ -n "$port" ] || { echo "the session service did not start: $OUT/service.log" >&2; exit 2; }
+
+presses() { # first second, last second: A every five seconds (team select, ready, the toss, the play, the kick)
+    for t in $(seq "$1" 5 "$2"); do printf ',a@%s' "$t"; done
+}
+run() { # folder, name, presses, seconds, more flags
+    # Only the scripted pad: a real controller plugged in would steer the test
+    # shellcheck disable=SC2086  # $5 is a list of flags
+    SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x0001/0x0001 nice -n 15 "$BUILD/backbreaker" --headless --mute --fixed-seed \
+        --user-dir "$OUT/$1" --online "127.0.0.1:$port" --online-name "$2" --game-log $5 \
+        --press "$3" --timeout "$4" --screenshot-at "$(($4 - 80)),$(($4 - 5))" >"$OUT/$1.log" 2>&1
+    echo "$?" >"$OUT/$1.exit"
+}
+
+# Start, Xbox LIVE, Exhibition, Player Match
+menu="a@20,right@28,right@30,right@32,a@35,a@40,a@45"
+if [ $by_code = 0 ]; then
+    # Quick Match on both. The second copy is in the lobby 55 seconds after its start, 75 after the first's.
+    delay=20
+    total=$((delay + 70 + PLAY))
+    run host Hosty "$menu,a@50,left@85,a@88$(presses 93 $((total - 10)))" "$total" "" &
+    first=$!
+    sleep $delay
+    run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "" &
+    wait $first $!
+else
+    # Create Match, the stadium, its options, then Availability (the seventh match option): private
+    create="$menu,down@50,down@52,a@55,a@62,a@69,down@76,down@78,down@80,down@82,down@84,down@86,right@88,a@92"
+    total=$((140 + PLAY))
+    run host Hosty "$create,left@135,a@138$(presses 143 $((total - 10)))" "$total" "" &
+    first=$!
+    started=$SECONDS
+    code=
+    for _ in $(seq 240); do
+        code=$(sed -n 's/.*this session.s friend code: \([A-Z0-9]*\).*/\1/p' "$OUT/host.log" | head -1)
+        [ -n "$code" ] && break
+        sleep 0.5
+    done
+    if [ -z "$code" ]; then
+        echo "FAIL  the first copy's log has no friend code after two minutes ($OUT/host.log)"
+        wait $first
+        exit 1
+    fi
+    echo "ok    the first copy's private match has a friend code"
+    # Start is the second copy's only press before the lobby: the invitation takes it there
+    left=$((total - (SECONDS - started)))
+    run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "--online-join $code" &
+    wait $first $!
+fi
+
+failed=0
+check() { # file, pattern, what
+    if grep -Eq "$2" "$OUT/$1"; then echo "ok    $3"; else echo "FAIL  $3  ($OUT/$1 has no /$2/)"; failed=1; fi
+}
+check host.log '\[session\] hosting session' "the first copy hosts"
+if [ $by_code = 0 ]; then
+    check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"
+else
+    check host.log '\[session\] hosting session .* 0 public and 2 private' "its session is private"
+    check client.log '\[session\] friend code [A-Z0-9]+ is session' "the service resolves the code for the second copy"
+    check client.log '\[session\] search by ID: found' "the game takes the invitation and looks the session up"
+fi
+check client.log '\[session\] joined session' "the second copy joins"
+check host.log '\[session\] remote player joined' "the host has the second player in its session"
+check client.log '\[session\] remote player joined' "the second copy has the host in its session"
+check host.log '\[session\] session [0-9A-F]+ started' "the host starts the match"
+check client.log '\[session\] session [0-9A-F]+ started' "the second copy starts the match"
+check host.log 'WSARecvFrom: .*datagram 2048 from the relay' "the host hears the match's traffic"
+check client.log 'WSARecvFrom: .*datagram 2048 from the relay' "the second copy hears the match's traffic"
+for who in host client; do
+    # 124 is --timeout's exit: the game ran to the end of the test
+    if [ "$(cat "$OUT/$who.exit")" = 124 ]; then echo "ok    $who ran to the end"; else echo "FAIL  $who exited with $(cat "$OUT/$who.exit") ($OUT/$who.log)"; failed=1; fi
+done
+kill $service 2>/dev/null
+wait $service 2>/dev/null
+echo "the relay: $(sed -n 's/.*stopped (\(.*\))/\1/p' "$OUT/service.log")"
+echo "logs and screenshots: $OUT"
+exit $failed
