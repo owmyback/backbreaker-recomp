@@ -3,6 +3,7 @@
 
 #include "kernel/kernel.h"
 #include "log.h"
+#include "log_file.h"
 
 #include <atomic>
 #include <mutex>
@@ -598,6 +599,7 @@ namespace sandbox
                         // that thread, but there is no need to
                         g_askedToJoin = rules.ruleset;
                         rules.ruleset = -1;
+                        log_file::onEachRound(sandbox::joinIfAsked);
                         for (int i = 0; i < 50 && g_joined.load() < threads - 1; i++) usleep(10 * 1000);
                         if (g_joined.load() < threads - 1)
                             warn("[sandbox] %d of %d thread(s) started before the sandbox (%s) are outside the file rules: this "

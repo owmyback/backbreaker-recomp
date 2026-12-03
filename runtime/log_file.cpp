@@ -2,7 +2,6 @@
 #include "log_file.h"
 #include "platform.h"
 #include "log.h"
-#include "sandbox.h"
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +31,7 @@ namespace log_file
         std::atomic<off_t> g_copied{0};       // how much of the file the console has had
         std::atomic<int> g_copying{0};        // copies under way (drain() lets them finish first)
         std::atomic<bool> g_capped{false};
+        std::atomic<void (*)()> g_eachRound{nullptr}; // onEachRound
         static_assert(std::atomic<off_t>::is_always_lock_free && std::atomic<int>::is_always_lock_free,
                       "drain() runs in a signal handler");
 
@@ -116,7 +116,7 @@ namespace log_file
             {
                 copyNew();
                 capIfFull();
-                sandbox::joinIfAsked(); // this thread runs from the first line, before online play's sandbox
+                if (auto fn = g_eachRound.load()) fn();
                 nanosleep(&pause, nullptr);
             }
         }
@@ -132,6 +132,8 @@ namespace log_file
             }
         }
     }
+
+    void onEachRound(void (*fn)()) { g_eachRound.store(fn); }
 
     std::string start(const std::string& dir)
     {

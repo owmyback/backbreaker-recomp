@@ -22,4 +22,9 @@ namespace log_file
     // Copies to the console what it hasn't had yet. Async-signal-safe: the crash handler reaches it
     // (main.cpp, printExitSummary) before _exit. Does nothing without start().
     void drain();
+
+    // Something the copying thread runs on each of its rounds (every 20 ms). The sandbox
+    // (runtime/sandbox.h) sets it: that thread runs from the first line, before online play's sandbox,
+    // and on some kernels has to add itself. A hook rather than a call, so this file stands alone.
+    void onEachRound(void (*fn)());
 }
