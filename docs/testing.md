@@ -117,6 +117,16 @@ it needs the XenonRecomp clone):
     X=third_party/XenonRecomp
     mkdir -p build && clang++ -std=c++20 -O2 -march=x86-64-v3 -Wall -pthread -I runtime/sdk -I runtime -I $X/XenonUtils -I $X/thirdparty/simde tests/handle_type_test.cpp runtime/kernel/objects.cpp runtime/kernel/files.cpp runtime/kernel/pack_overlay.cpp runtime/memory.cpp -o build/handle_type_test && build/handle_type_test
 
+The list of notification listeners xam keeps (`runtime/kernel/listener_list.h`, #223): the handles of
+listeners the title closed leave it and the ones it still holds stay in order; a closed handle goes even
+while the listener lives on behind a second handle made by `kernel::duplicateHandle`, because the rule
+asks about the handle and not about the object; and a title that makes a listener, notifies and closes
+it in a loop, with the list touched at the create and at the notification, never holds more than the
+listeners still open. The object table is stand-in here, since the rule only asks whether a handle
+resolves:
+
+    mkdir -p build && clang++ -std=c++20 -Wall -Wextra -O2 tests/listener_list_test.cpp -o build/listener_list_test && build/listener_list_test
+
 What an indirect call goes through is tested with both executables' real layouts (`runtime/sdk` for
 the disc, `runtime/sdk/tu2` for Title Update 2) and `runtime/ppc_hooks.h` force-included as it is
 into the recompiled files:

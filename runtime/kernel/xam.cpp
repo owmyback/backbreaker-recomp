@@ -5,6 +5,7 @@
 // xam_notify.cc / xam_user.cc.
 #include "kernel.h"
 #include "objects.h"
+#include "listener_list.h"
 #include "import_support.h"
 #include "../log.h"
 #include "../online/online.h"
@@ -55,6 +56,19 @@ namespace
         l->signaled = true;
         kernel::signalObject(l);
     }
+
+    // A handle is a listener the title still holds when the object table resolves it: closing a handle
+    // erases it from the table, so a closed listener stops resolving and drops out of the list.
+    bool listenerHandleOpen(uint32_t handle) { return kernel::objectFromHandle(handle) != nullptr; }
+
+    // The listeners to notify now: the list first loses the ones the title has closed. Both ends of it
+    // are guest imports, so it is never allowed to keep every listener the title ever made (#223).
+    std::vector<uint32_t> openListenerHandles()
+    {
+        std::lock_guard guard(g_listenersLock);
+        kernel::pruneListenerHandles(g_listeners, listenerHandleOpen);
+        return g_listeners;
+    }
 }
 
 // HANDLE XamNotifyCreateListener(u64 Mask, u32 MaxVersion)
@@ -80,6 +94,7 @@ GUEST_IMPORT(XamNotifyCreateListener)
     }
     {
         std::lock_guard guard(g_listenersLock);
+        kernel::pruneListenerHandles(g_listeners, listenerHandleOpen); // pruned as it grows, not only when read
         g_listeners.push_back(handle);
     }
     kernel::tellOfInvite(); // a friend code given at launch: an invitation accepted before the game ran
@@ -119,11 +134,7 @@ namespace kernel
 {
     bool notify(uint32_t id, uint32_t param)
     {
-        std::vector<uint32_t> handles;
-        {
-            std::lock_guard guard(g_listenersLock);
-            handles = g_listeners;
-        }
+        const std::vector<uint32_t> handles = openListenerHandles();
         bool taken = false;
         for (uint32_t h : handles)
             if (auto* l = dynamic_cast<Listener*>(kernel::objectFromHandle(h)); l && (l->mask & kindBit(id)))
