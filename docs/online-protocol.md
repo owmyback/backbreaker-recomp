@@ -262,7 +262,8 @@ that packet and goes on.
 Each game's real address and port (it has to answer them), its public key and the XUID made from
 it, its name, the session it is in, and how much match traffic goes between whom, but not what
 is in it. It keeps them in memory while the game is connected and writes names, virtual
-addresses and session ids to its log; it never writes a real address or a key anywhere. Its own
+addresses, session ids and each game's identity (a hash of its public key, what a ban names:
+"Bans") to its log; it never writes a real address or a key anywhere. Its own
 secret key is in a file only its owner can read (`--key-file`; the service refuses a key file
 that others can read). Once a minute, when there was anything to count, it logs a line of
 numbers and no names: games and sessions, hellos, handshakes welcomed, refused and ignored,
@@ -358,7 +359,8 @@ A game built with `-DBB_ONLINE=ON` (no release is) uses it when started with `--
 
 Nothing here is running anywhere yet: where the project's service is hosted, who has access and
 what is published about the data it holds are still to be decided (#223). These are the files for
-the day it is, in `packaging/service`:
+the day it is, in `packaging/service` (docs/test-match.md puts them on a rented server for a test
+match between two players):
 
 - **`backbreaker-session.service`**, a systemd unit. The service runs as a user that exists only
   while it runs, with no privileges and no way to get any, sees the system read-only and nobody's
@@ -380,8 +382,13 @@ the day it is, in `packaging/service`:
 
 Tried: the unit file with `systemd-analyze verify`; the service under its system-call filter,
 memory rule and address-family rule as a user unit, with a whole handshake against it (16 MB of
-memory at rest); the firewall rules with `nft -c`. Not tried: the unit as a system service (its
-file-system rules and its own user need root), the firewall under a real flood, the Caddyfile.
+memory at rest); the firewall rules with `nft -c`; the unit as a system service on Ubuntu 24.04
+(systemd 255, Python 3.12, its `python3-cryptography` 41) in a container with systemd as its init,
+installed as docs/test-match.md says: it starts as its own user, a game connects, `ban.py` writes
+the list in the private state directory and the service reads it, and the drop-in that turns
+matchmaking on comes and goes (2026-12-03). The container had to be let make mount namespaces
+and use the host's message queues, which a virtual machine can. Not tried: the firewall under a
+real flood, the Caddyfile.
 
 What stays true whatever is configured: the service is one Python process, and a flood of
 packets large enough fills its one processor or the machine's line. That stops online play

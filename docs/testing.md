@@ -257,7 +257,14 @@ dropped before the game saw them and the match reached its kickoff all the same.
 It prints one line per check
 (hosted, found, joined, started, match traffic heard on both sides, both ran to the end) and leaves
 the logs, the game's own network trace (`--game-log`) and two screenshots of each copy in the folder it
-names.
+names. BUILD_DIR may also be the `bin` folder of a game an online test installer built
+(docs/test-match.md), which has no CMake cache: its program is checked for online play instead.
+
+A match between two people (docs/test-match.md) is read by `tools/online_test_check.py`, whose
+own test, `tests/test_online_test_check.py`, gives it made-up logs, a service log and recordings:
+a good match leaves nothing to look at, and each kind of trouble it knows (a `-dirty` build, sealed
+traffic that did not open, framing drops, a lost service, a crash, no session started, two game
+builds at the service, a long silence in a recording) is named.
 
 **Fuzzing the game's own code** (#214). The programs in `tests/fuzz` call the Title Update 2
 build's recompiled functions directly, without a window, audio or a GPU and on one guest thread

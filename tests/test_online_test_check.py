@@ -1,0 +1,122 @@
+"""tools/online_test_check.py: what it reads in a test match's files and what it flags.
+
+    python3 -m unittest discover -s tests -p test_online_test_check.py
+"""
+import contextlib
+import io
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
+import online_test_check as check  # noqa: E402
+
+GOOD_LOG = """\
+[rt] built from 0123abc (phase-12-lan-proof, built 2026-12-03)
+[rt] [online] connected to the session service at 203.0.113.10:31000 as "Hosty" (XUID 0009000000000001, address 10.1.2.3); encrypted, the service's key is 71b3917b...
+[rt] [online] recording the match datagrams this game receives in logs/online-record-20261203-150000.bin
+[rt] [session] hosting session AEA20F53945E6771 (flags 42F, 0 public and 2 private slots)
+[rt] [session] this session's friend code: 3J3BJZ
+[rt] [session] remote player joined: XUID 0009000000000002 (2 in the session)
+[rt] [session] session AEA20F53945E6771 started
+[rt] [online] match traffic with 10.4.5.6 is sealed between the two games (that player's key is 9de48675...)
+[rt] [session] session AEA20F53945E6771 ended
+[rt] [online] recorded 6557 match datagram(s) (0 dropped by the framing check) in logs/online-record-20261203-150000.bin
+"""
+
+SERVICE_LOG = """\
+[service] listening on 0.0.0.0:31000 (protocol 3)
+[service] matchmaking is off: friend codes only
+[service] Hosty connected as 10.1.2.3 (identity 00112233445566778899aabbccddeeff, game 2fe886456ed18b823139ded54274f3ef, revision 1, 1 online)
+[service] Friendy connected as 10.4.5.6 (identity ffeeddccbbaa99887766554433221100, game 2fe886456ed18b823139ded54274f3ef, revision 1, 2 online)
+[service] Friendy joined session aea20f53945e6771 (2 of 2)
+[service] session aea20f53945e6771 started
+[service] 2 online, 1 sessions (1 playing); in the last minute: 2 hellos, 2 welcomed, 0 refused, 0 handshakes ignored; 3000 packets relayed, 0 dropped, 0 strange, 0 requests over the rate
+[service] Hosty (10.1.2.3) is gone: it said goodbye
+"""
+
+
+def recording(records):
+    """A recording's bytes: records are (ms, peer, given, payload)."""
+    out = bytearray(b'BBONLREC' + struct.pack('>HHHH', 1, 3, 1, 0) + bytes(range(16)))
+    for ms, peer, given, payload in records:
+        out += struct.pack('>IIBBH', ms, peer, given, 0, len(payload)) + payload
+    return bytes(out)
+
+
+class CheckTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def write(self, name, data):
+        path = os.path.join(self.dir.name, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'wb') as f:
+            f.write(data.encode() if isinstance(data, str) else data)
+        return path
+
+    def run_check(self, *paths):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = check.main([*paths, '--datagram-check', ''])
+        return code, out.getvalue()
+
+    def test_a_good_match_has_nothing_to_look_at(self):
+        steady = [(i * 40, 0x0A040506, 1, b'\xab' * 20) for i in range(200)]
+        self.write('host/backbreaker.log', GOOD_LOG)
+        self.write('host/online-record-20261203-150000.bin', recording(steady))
+        self.write('service.log', SERVICE_LOG)
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 0, out)
+        self.assertIn('Nothing to look at', out)
+        self.assertIn('200 datagrams over 8 s', out)
+        self.assertIn('2 connection(s); 1 different game build(s), revision(s) 1', out)
+        self.assertIn('3000 packets relayed', out)
+
+    def test_what_goes_wrong_is_flagged(self):
+        bad = GOOD_LOG.replace('0123abc (', '0123abc-dirty (') + (
+            '[rt] WARNING: [online] 12 datagram(s) of match traffic did not open with the players\' key (changed on the way, '
+            'sent twice, or not from that player): dropped before the game saw them\n'
+            '[rt] WARNING: [net] dropped a 40-byte match datagram that is not in the game\'s framing\n'
+            '[rt] WARNING: [online] the session service has not answered for 10 s: not connected\n'
+            '\n==== exception 0xC0000005 ====\n')
+        self.write('a/backbreaker.log', bad)
+        self.write('b/backbreaker.log', GOOD_LOG.replace('[session] session AEA20F53945E6771 started\n', ''))
+        gap = [(0, 1, 1, b'x'), (100, 1, 0, b'y'), (5100, 1, 1, b'z')]
+        self.write('a/online-record-1.bin', recording(gap))
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 1)
+        look = out.split('== To look at', 1)[1]
+        for what in ('a/backbreaker.log: built from uncommitted changes', '12 datagram(s) of match traffic did not open',
+                     'the framing check dropped match datagrams', 'has not answered for 10 s', 'a run crashed: exception 0xC0000005',
+                     'b/backbreaker.log: no session started', '1 datagram(s) dropped by the framing check when it was recorded',
+                     '5.0 s without a datagram, at 0 s'):
+            self.assertIn(what, look)
+
+    def test_the_service_log_flags_two_builds_and_a_lost_game(self):
+        log = SERVICE_LOG.replace('game 2fe886456ed18b823139ded54274f3ef, revision 1, 2 online',
+                                  'game 99e886456ed18b823139ded54274f3ef, revision 1, 2 online')
+        log += '[service] Friendy (10.4.5.6) is gone: nothing heard for 30 s\n'
+        self.write('journal.txt', log)
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 1)
+        self.assertIn('2 different game builds', out)
+        self.assertIn('is gone: nothing heard for 30 s', out.split('== To look at', 1)[1])
+
+    def test_a_log_without_online_play_says_so(self):
+        self.write('backbreaker.log', '[rt] built from 0123abc (main, built 2026-12-03)\n[rt] [gpu] something\n')
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 1)
+        self.assertIn('no online play in this log', out)
+
+    def test_nothing_readable(self):
+        self.write('notes.txt', 'we played two matches\n')
+        code, _ = self.run_check(self.dir.name)
+        self.assertEqual(code, 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

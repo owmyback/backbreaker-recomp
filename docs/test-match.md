@@ -1,0 +1,207 @@
+# A test match between people
+
+Online play is in no release yet (docs/multiplayer.md). Before it is, people play it: two players,
+each with their own disc and Title Update 2, on Linux and Windows, through a session service
+somebody runs on a small rented server. What the tests on one computer can't show comes out
+there: real networks between two homes, the Windows build against the Linux one, a whole match
+to the final whistle, and what people do (quit in the middle, ask for a rematch, take a while in
+a menu). The games and the service log what happened, and each game can record every match
+datagram it receives, so the match comes back as data: `tools/online_test_check.py` reads it all
+(step 5).
+
+It takes two players, an hour or two, and a server for that time. Friend codes are all the
+service offers unless it is told otherwise (step 4 does, for a while).
+
+## 1. The test installers
+
+From a checkout with nothing uncommitted (the game's first log line names the commit, and a
+`-dirty` one can't be told apart from the next), on Linux:
+
+    packaging/installer/build_installer.sh --online-test
+    packaging/installer/build_installer_windows.sh --online-test
+
+They make `build-installer-online-test/Backbreaker-Recompiled-online-test-x86_64.AppImage` and
+`build-installer-windows-online-test/Backbreaker-Recompiled-online-test-windows-x86_64.zip`. Build
+both from the same commit. Like the release's installers they hold no game: each player's
+installer builds the game from that player's disc. Unlike them, the game they build has online
+play, which is not finished: they are for the people testing, and the release workflow never
+makes them.
+
+What the online test installer does differently:
+
+- It installs the game to `install-online-test` beside the normal game's `install`
+  (`~/.local/share/backbreaker-recomp/`, `%LOCALAPPDATA%\backbreaker-recomp\`), never over it,
+  and adds it to no menu and no Steam library. It says so when it starts.
+- It carries no `recomplauncher.json`: RecompLauncher can't take it for the game or an update.
+- It shares the rest with the normal game: the update folder (where Title Update 2's package
+  is), the saves, the settings, the logs, and the game's online identity (`online_identity`).
+
+## 2. The server
+
+Any Linux machine with a public IPv4 address will do; this is Amazon Lightsail, a few dollars a
+month billed by the hour, deleted afterwards. The service needs little: one processor, 512 MB,
+one UDP port.
+
+**The instance.** In the Lightsail console: Create instance, a region between the two players
+(the relay carries every packet, so each player's round trip is to the server and back), Linux,
+"OS Only", Ubuntu 24.04 LTS, and the smallest plan that has a public IPv4 address (an IPv6-only
+plan won't do: the service and the games speak IPv4). Name it, create it.
+
+**A static IP.** Networking, Create static IP, attach it to the instance. Without one the address
+changes whenever the instance is stopped, and the players' launch files (step 3) would need the
+new one. An attached static IP costs nothing; one left unattached does, so release it when the
+instance is deleted (step 6).
+
+**Its firewall.** The instance's Networking tab, IPv4 Firewall. Add a rule: Custom, UDP, port
+31000, restricted to the two players' home addresses (what https://checkip.amazonaws.com says
+on each player's network) so nobody else reaches the service. Delete the HTTP rule: there is no
+page for this test. Restrict SSH to your own address, keeping "Allow Lightsail browser SSH" if you
+use the console's browser terminal.
+
+**The service.** From the checkout, the three files and the two service files to the instance
+(Lightsail's default key from Account, SSH keys; the user is `ubuntu`):
+
+    scp -i LightsailDefaultKey.pem tools/session_service.py tools/online_noise.py tools/ban.py \
+        packaging/service/backbreaker-session.service packaging/service/nftables.conf ubuntu@SERVER_IP:
+
+Then on the instance (`ssh -i LightsailDefaultKey.pem ubuntu@SERVER_IP`, or the browser terminal):
+
+    sudo apt update && sudo apt install -y python3-cryptography
+    sudo install -d /opt/backbreaker-session
+    sudo install -m 644 session_service.py online_noise.py /opt/backbreaker-session/
+    sudo install -m 755 ban.py /opt/backbreaker-session/
+    sudo install -m 644 backbreaker-session.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now backbreaker-session
+    systemctl status backbreaker-session
+    sudo journalctl -u backbreaker-session -o cat | grep 'public key'
+
+The last line prints the service's public key, 64 hexadecimal characters: the players need it,
+with the server's address. The service makes its key the first time and keeps it in
+`/var/lib/backbreaker-session`; the same key on every start is what the games check. If the
+service doesn't start, `sudo journalctl -u backbreaker-session -e` says why. These steps were
+tried on Ubuntu 24.04 in a container, not yet on a server of its own (docs/online-protocol.md,
+"A public instance"): what the first one says is worth keeping.
+
+**The machine's own firewall**, optional, behind Lightsail's: `sudo nft -f nftables.conf` loads
+the rules of `packaging/service/nftables.conf` until the next reboot. They keep SSH open (six new
+connections a minute) and the session you're in, but read the file first; if anything goes wrong,
+reboot the instance from the console and they are gone.
+
+## 3. Each player
+
+**Install.** On Linux:
+
+    chmod +x Backbreaker-Recompiled-online-test-x86_64.AppImage
+    ./Backbreaker-Recompiled-online-test-x86_64.AppImage install /path/to/Backbreaker.iso
+
+On Windows, unzip `Backbreaker-Recompiled-online-test-windows-x86_64.zip`, then drag the disc
+image onto `Backbreaker-Recompiled.exe` in that folder (or double-click it and choose the image).
+
+Title Update 2: if the normal game already plays with it, its package is in the update folder
+the two share and the install builds with it. If not, give it the package (on Windows from a
+Command Prompt in the unzipped folder):
+
+    ./Backbreaker-Recompiled-online-test-x86_64.AppImage title-update /path/to/TU_134U1UQ_0000008000000.00000000000G2
+    Backbreaker-Recompiled.exe title-update C:\path\to\TU_134U1UQ_0000008000000.00000000000G2
+
+Both players need the same disc release and the same update: the service matches games by a
+hash of the two, and a friend code for a game that differs says which one does. Nothing may be
+in the mods folder (`mods` beside `saves`): a game with mods stays offline and its log says so.
+Move them away for the test.
+
+**A launch file.** The online settings go on the game's command line, in a file beside the
+installer, not in `settings.ini`: the released game rewrites that file without the online lines
+whenever it saves its settings, so a run of the normal game between two test sessions would
+take them away. With the server's address, the service's key from step 2, and a name of up to 15
+characters for the other player to see, on Linux `play-online-test.sh` (then `chmod +x` it):
+
+    #!/bin/sh
+    exec "$(dirname "$0")/Backbreaker-Recompiled-online-test-x86_64.AppImage" play -- \
+        --online SERVER_IP:31000 --online-key SERVICE_KEY --online-name "Name" --online-record
+
+On Windows `play-online-test.bat`, in the unzipped folder:
+
+    @echo off
+    "%~dp0Backbreaker-Recompiled.exe" play -- --online SERVER_IP:31000 --online-key SERVICE_KEY --online-name "Name" --online-record
+    pause
+
+Start the game with that file. `--online-record` writes the match recording to the logs folder
+(an `online-record-*.bin` per run, about 7 MB a match). On Windows leave the console window
+open: it is the game's.
+
+**Is it online?** The log (`backbreaker.log` in `~/.local/share/backbreaker-recomp/logs` or
+`%LOCALAPPDATA%\backbreaker-recomp\logs`) has `[online] connected to the session service at
+SERVER_IP:31000 as "Name" ...; encrypted` near the top, and the game's Xbox LIVE menu opens. A
+line with "no online play" says why not.
+
+## 4. What to play
+
+Three pairings: Linux with Linux, Windows with Windows, Linux with Windows. For each, in this
+order, and a note of the time and what was on screen whenever something looks wrong (a freeze, a
+stutter, a message, a player who is somewhere else):
+
+1. **Friend code.** One player hosts a private match and presses Invite Friends (X) in the lobby:
+   the code shows at the top of the picture. The other presses F2 (or Y in the Guide's list, or
+   the Guide) at the main menu, types the code, and joins.
+2. **A whole match** to the final whistle, with the shortest quarters the game offers. This is
+   the one that matters most: no test so far has left the first quarter.
+3. **Again**: a rematch, or back to the lobby and a second kickoff in the same session.
+4. **Host and guest swapped**: the other player hosts, by friend code again.
+5. **A player leaves**: in a match, one player closes the game. What does the other's game do?
+   Then both start again and meet by friend code once more.
+6. **Quick Match**, once, Linux with Windows is enough. Turn matchmaking on at the server:
+
+       sudo systemctl edit backbreaker-session
+
+   and put in the space it opens:
+
+       [Service]
+       ExecStart=
+       ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py --bind 0.0.0.0 --port 31000 --key-file /var/lib/backbreaker-session/session_service.key --ban-file /var/lib/backbreaker-session/bans --list-file /run/backbreaker-session/hosting.json
+
+   then `sudo systemctl restart backbreaker-session` (games already connected notice within ten
+   seconds and connect again). Both players choose Quick Match: the first finds nothing and
+   hosts, the second finds that match. Afterwards `sudo systemctl revert backbreaker-session`
+   and restart: friend codes only again. The firewall rule keeps strangers out meanwhile.
+7. **A ban**, optional, while matchmaking is on. The service's log has each game's identity in
+   its "connected" line (`Name connected as 10.x.x.x (identity 0123...ef, ...)`), which is what
+   a ban names (docs/online-protocol.md, "Bans"):
+
+       sudo journalctl -u backbreaker-session -o cat | grep 'connected as'
+       sudo /opt/backbreaker-session/ban.py /var/lib/backbreaker-session/bans add IDENTITY --reason test --days 1 --strangers
+
+   Within a minute that player's log says the service keeps the game out of matches with
+   strangers; Quick Match no longer pairs them, and a friend code still does. Then `... remove
+   IDENTITY`, and the line in the log says it is lifted.
+
+After each pairing, collect the logs (step 5) before playing on: the game keeps only its last
+three logs (`backbreaker.log`, `.1.log`, `.2.log`), and each start makes a new one.
+
+## 5. What comes back
+
+From each player, after each pairing: the logs folder's `backbreaker*.log` and
+`online-record-*.bin` files, in a zip named by the player and the pairing. The recordings hold the
+match as that game received it, both players' names among it: they go to the maintainer
+privately, not into an issue.
+
+From the server, after the session:
+
+    sudo journalctl -u backbreaker-session -o cat --since today > service.log
+
+Then, in the checkout:
+
+    tools/online_test_check.py player1-linux/ player2-windows/ service.log
+
+It tells the files apart by what is in them, says per file what happened (connections, sessions,
+round trips, sealed traffic, what the framing check dropped, how each run ended; per recording,
+datagrams, rate and the longest silence), runs the framing check as it is now over the
+recordings when `build/datagram_check_test` is built (docs/testing.md, "A match's datagrams"),
+and ends with what to look at, or "Nothing to look at". The players' notes say what the logs
+can't: what was on the screen.
+
+## 6. Afterwards
+
+Delete the instance in the Lightsail console, then release the static IP (Networking): an
+unattached one is billed. Each player can delete the test game's folder, `install-online-test`;
+the launch file goes with it. `online_identity` stays: the normal game does nothing with it.

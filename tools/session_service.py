@@ -605,8 +605,9 @@ class Service:
         self.by_where[where] = c
         self.by_static[c.static] = c
         self.by_vaddr[c.vaddr] = c
-        self.log(f'{c.name} connected as {vaddr_text(c.vaddr)} (game {c.game.hex()}, revision {c.revision}, '
-                 f'{len(self.by_index)} online)')
+        # The identity is what a ban names (ban.py), so a moderator can go from this line to one
+        self.log(f'{c.name} connected as {vaddr_text(c.vaddr)} (identity {c.identity}, game {c.game.hex()}, '
+                 f'revision {c.revision}, {len(self.by_index)} online)')
         return c
 
     def send(self, c, kind, body=b''):
