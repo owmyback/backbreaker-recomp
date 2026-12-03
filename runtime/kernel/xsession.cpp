@@ -20,6 +20,7 @@
 #include "../online/guest.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <functional>
@@ -785,6 +786,24 @@ GUEST_IMPORT(XamShowGamerCardUIForXUID)
     if (!online::connected()) return;
     info("[session] View Gamer Card: there are none");
     kernel::postNotice({ "NO GAMER CARD", "Players here have a name and nothing else to show.", {} });
+}
+
+// u32 XamUserCreateStatsEnumerator(u32 TitleId, u32 Kind, u64 Pivot, u32 Rows, u32 SpecCount,
+// const XUSER_STATS_SPEC* Specs, u32* BufferSize, HANDLE* Enum): Xbox LIVE's Leaderboards (the
+// XDK's XUserCreateStatsEnumeratorBy*, which pass their own arguments on behind Kind). There are
+// none: online play here keeps no stats (a match's are accepted and dropped: XSessionWriteStats).
+// It fails, and the game says so itself ("Failed to retrieve statistics", then back with B).
+// Without it the success every import nobody wrote answers sent the game on with a handle and a
+// size it was never given, and the game crashed soon after (a player's run, 2026-12-03).
+GUEST_IMPORT(XamUserCreateStatsEnumerator)
+{
+    const uint32_t pSize = ctx.r9.u32, pHandle = ctx.r10.u32;
+    if (span(pSize, 4)) write32(pSize, 0);
+    if (span(pHandle, 4)) write32(pHandle, 0xFFFFFFFF); // INVALID_HANDLE_VALUE
+    static std::atomic<uint64_t> asked{0};
+    if (asked.fetch_add(1) < 3)
+        info("[session] Leaderboards: there are none (online play here keeps no stats)");
+    ctx.r3.u64 = ERROR_FUNCTION_FAILED;
 }
 
 GUEST_IMPORT(XamSessionCreateHandle)
