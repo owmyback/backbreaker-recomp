@@ -132,8 +132,9 @@ The runtime's source is the same for both. Where it knows the game by address,
 `runtime/guest_exe.h` picks the right one:
 
 - **Hooked functions** keep the name they have on the disc (`sub_8241A410`). For the update,
-  `runtime/sdk/tu2/guest_names.h` defines each of those names as the same function's new address.
-  It is generated: `tools/match_functions.py` pairs the two executables' functions up (25,825 of
+  `runtime/sdk/tu2/guest_names.h` defines each of those names as the same function's new address
+  (the names in the runtime's code; code for the update only, under `#if BB_TU2`, uses the update's
+  own addresses). It is generated: `tools/match_functions.py` pairs the two executables' functions up (25,825 of
   the disc's 28,927 are instruction for instruction the same once addresses are masked).
 - **Everything else** (a global's address, a return address inside a function, an offset in a
   structure that grew) is written `BB_EXE(disc, tu2)` where it is used.
