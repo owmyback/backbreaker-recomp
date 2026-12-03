@@ -6,6 +6,7 @@
 #include "online/capture.h"
 #include "online/game_tag.h"
 #include "online/online.h"
+#include "online/playback.h"
 #include "online/record.h"
 #include "kernel/objects.h"
 #include "gpu/gpu.h"
@@ -446,6 +447,8 @@ int main(int argc, char** argv)
             onlineKey = argv[++i]; // the session service's public key, as it prints it
         else if (a == "--online-join" && i + 1 < argc)
             onlineJoin = argv[++i]; // a friend code: join that session once the game is up
+        else if (a == "--online-catch-up" && i + 1 < argc && (std::string(argv[i + 1]) == "0" || std::string(argv[i + 1]) == "1"))
+            online::playback::setCatchUp(argv[++i][0] == '1'); // 0: the joining game keeps the game's own rule (#223)
         else if (a == "--online-record")
             onlineRecord = true; // the match datagrams this game receives, to a file in the logs folder (#214)
         else if (a == "--no-sandbox")

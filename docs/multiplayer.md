@@ -151,13 +151,25 @@ so: `[game] 30 fps while in an online session`. Both at 60 might work, but it is
 machine that can't keep it would fall behind the same way, and players at either rate can play
 each other this way.
 
-The client's rule also keeps it behind the host on purpose: the count of frames waiting is the
-word at `0x82B7E514`, and with two or three waiting it still plays only one. On one machine with
-no network between the two games, two wait at nearly every step, so the client plays a frame
-1/30 s after it arrived; over the relay between two homes the joining player said the match felt
-slow (its game kept 30 fps at full speed, and the host was 42 ms away). The runtime counts it
-(`runtime/online/playback.cpp`): every 30 seconds of a match the joining game's log has `[online]
-the host's frames waiting at each step` and how far behind that left it on average.
+The client's rule also keeps it behind the host on purpose: the count of frames waiting is the word
+at `0x82B7E514`, and with two or three waiting it still plays only one. Once a hiccup has left two
+or more waiting, the client stays one or two frames (33 or 67 ms) behind for the rest of the match.
+On one machine with no network between the two games, two waited at every step, so the client
+played each frame 1/30 s after it arrived; over the relay between two homes the joining player said
+the match felt slow (its game kept 30 fps at full speed, and the host was 42 ms away). So the
+joining game takes two steps while two or three wait as well, and settles at none behind
+(`runtime/online/playback.cpp`). What that costs: a frame of the host's that comes late holds the
+match for a step, which a frame in reserve would have hidden, and the next step catches up. Two
+games on one PC, both at 60, held a step up to once a second that way. So after a step that found
+nothing waiting the joining game keeps one frame in reserve (the game's rule keeps up to two), and
+tries none again after 30 seconds without a late frame: at most one held step every 30 seconds, and
+never more than a frame behind (in the same test, a late frame about every 30 seconds kept the
+reserve on, and the client 25 to 32 ms behind). `--online-catch-up 0` keeps the game's own rule.
+The game's step can't simply be told to take more: its loop pops a frame for each step whether one
+is there or not, and the pop ends the game (a write to address 0) when the count goes below none.
+So the runtime calls the step a second time, and each call takes its steps from the count as it is
+then. Every 30 seconds of a match the joining game's log has `[online] the host's frames waiting at
+each step` and how far behind that left it on average.
 
 ## The game's packets
 
