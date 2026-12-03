@@ -788,6 +788,16 @@ GUEST_IMPORT(XamShowGamerCardUIForXUID)
     kernel::postNotice({ "NO GAMER CARD", "Players here have a name and nothing else to show.", {} });
 }
 
+// u32 XamShowPlayerReviewUI(u32 UserIndex, XUID Player): Player Review, the console's way to rate
+// or report someone after a match. Nothing here keeps reviews, so there is none to open.
+GUEST_IMPORT(XamShowPlayerReviewUI)
+{
+    ctx.r3.u64 = 0;
+    if (!online::connected()) return;
+    info("[session] Player Review: there is none");
+    kernel::postNotice({ "NO PLAYER REVIEW", "Players can't be rated here.", {} });
+}
+
 // u32 XamUserCreateStatsEnumerator(u32 TitleId, u32 Kind, u64 Pivot, u32 Rows, u32 SpecCount,
 // const XUSER_STATS_SPEC* Specs, u32* BufferSize, HANDLE* Enum): Xbox LIVE's Leaderboards (the
 // XDK's XUserCreateStatsEnumeratorBy*, which pass their own arguments on behind Kind). There are

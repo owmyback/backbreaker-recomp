@@ -318,6 +318,17 @@ GUEST_IMPORT(XamUserReadProfileSettings)
 }
 
 // ---- Users ----
+// u32 XamShowSigninUI(u32 Panes, u32 Flags): the Guide's sign-in screen. User 0 is always signed in
+// here (XamUserGetSigninState), so the game has no reason to ask. If it does, the answer must be
+// ERROR_SUCCESS, as it was before this was written: for anything but that and ERROR_ACCESS_DENIED
+// the game writes to address 0 on purpose (TU2 sub_82655AE8). Logged, so a run that gets here says so.
+GUEST_IMPORT(XamShowSigninUI)
+{
+    warn("[xam] the game asked for the sign-in screen (%u pane(s), flags %X): user 0 is signed in already",
+         ctx.r3.u32, ctx.r4.u32);
+    ctx.r3.u64 = 0;
+}
+
 // u32 XamUserGetSigninState(u32 UserIndex): 0 = not signed in, 1 = local, 2 = LIVE
 GUEST_IMPORT(XamUserGetSigninState) { ctx.r3.u64 = ctx.r3.u32 == 0 ? (online::connected() ? 2 : 1) : 0; }
 

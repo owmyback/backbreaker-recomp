@@ -44,12 +44,14 @@ namespace
     std::atomic<bool> g_noticePosted{false};
     constexpr size_t kNoticeLimit = 8; // waiting; the oldest goes first
 
+    // A guest's UTF-16 text, up to 1024 characters; it ends early where guest memory does (#113)
     std::u16string guestString(uint32_t p)
     {
         std::u16string s;
         if (!p) return s;
         for (uint32_t i = 0; i < 1024; i++)
         {
+            if (!span(p + i * 2, 2)) break;
             const uint16_t c = read16(p + i * 2);
             if (!c) break;
             s.push_back(char16_t(c));
@@ -157,6 +159,21 @@ namespace kernel
         g_stage = Stage::Idle;
         g_finished.notify_all();
     }
+}
+
+// u32 XamShowMessageBoxUIEx(u32 UserIndex, wchar* Title, wchar* Text, u32 ButtonCount, wchar** Buttons,
+//                           u32 FocusButton, u32 Flags, u32, MESSAGEBOX_RESULT* Result,
+//                           XOVERLAPPED* Overlapped): a message box of the system's. The game's one
+// call (an error it reports, TU2 0x8240D5xx) waits for the box only when the answer is
+// ERROR_IO_PENDING, so ERROR_SUCCESS, which it had before this was written, lets it go on without
+// one; what changes is that the text it wanted shown is in the log and on the screen.
+GUEST_IMPORT(XamShowMessageBoxUIEx)
+{
+    const std::u16string title = guestString(ctx.r4.u32), text = guestString(ctx.r5.u32);
+    warn("[xam] the game asked for a message box: \"%s\" \"%s\" (flags %X)", plain(title).c_str(), plain(text).c_str(),
+         ctx.r9.u32);
+    kernel::postNotice({ title.empty() ? "MESSAGE" : plain(title), plain(text), {} });
+    ctx.r3.u64 = 0;
 }
 
 // u32 XamShowKeyboardUI(u32 UserIndex, u32 Flags, wchar* DefaultText, wchar* Title, wchar* Description,
