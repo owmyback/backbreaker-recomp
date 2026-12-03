@@ -137,6 +137,16 @@ def check_game_log(path, text, report):
     if not any('[online] recording the match' in l for l in recorded):
         report.flag(path, 'no match recording (online_record=1 in settings.ini)')
 
+    # A system call the runtime has no answer for (it answers success and nothing more: Leaderboards
+    # crashed the game that way), and the system screens it has none for
+    for name in sorted({m.group(1) for l in lines if (m := re.search(r'\bunimplemented (\w+)\(', l))}):
+        say(f'unimplemented call: {name}')
+        report.flag(path, f'the game called {name}, which the runtime does not implement')
+    for l in lines:
+        if '[xam] the game asked for' in l:
+            say('  ' + strip(l))
+            report.flag(path, strip(l).replace('WARNING: ', ''))
+
     # How each run ended
     banners = [l.strip('= ').strip() for l in lines if l.startswith('==== ') and l.endswith(' ====')]
     for b in banners:

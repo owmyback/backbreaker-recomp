@@ -58,13 +58,27 @@ on each player's network) so nobody else reaches the service. Delete the HTTP ru
 page for this test. Restrict SSH to your own address, keeping "Allow Lightsail browser SSH" if you
 use the console's browser terminal.
 
-**The service.** From the checkout, the three files and the two service files to the instance
-(Lightsail's default key from Account, SSH keys; the user is `ubuntu`):
+**The service.** Three files of the service and two for the machine go to the instance. They are
+on the branch the test installers were built from (`phase-12-lan-proof` until online play is
+merged), so copy them from that branch's checkout: a checkout of `main` doesn't have them yet. The key is the one the instance was made with: Lightsail's
+default key (Account, SSH keys; `LightsailDefaultKey-REGION.pem`) or one you made, whatever its
+file is called. Keep it out of the checkout, in `~/.ssh`, readable by you alone, or ssh refuses it:
 
-    scp -i LightsailDefaultKey.pem tools/session_service.py tools/online_noise.py tools/ban.py \
+    mv ~/Downloads/KEY.pem ~/.ssh/ && chmod 600 ~/.ssh/KEY.pem
+    cd /path/to/the/branch/checkout
+    scp -i ~/.ssh/KEY.pem tools/session_service.py tools/online_noise.py tools/ban.py \
         packaging/service/backbreaker-session.service packaging/service/nftables.conf ubuntu@SERVER_IP:
 
-Then on the instance (`ssh -i LightsailDefaultKey.pem ubuntu@SERVER_IP`, or the browser terminal):
+The user is `ubuntu`, and the colon at the end means its home folder. The first connection asks
+whether to trust the instance's key; the browser terminal's `ssh-keygen -lf
+/etc/ssh/ssh_host_ed25519_key.pub` prints the fingerprint to compare. Or, without scp and the key
+file, fetch them on the instance itself (the repository is public), in the browser terminal:
+
+    git clone --depth 1 --branch BRANCH https://github.com/owmyback/backbreaker-recomp.git
+    cp backbreaker-recomp/tools/{session_service,online_noise,ban}.py \
+        backbreaker-recomp/packaging/service/{backbreaker-session.service,nftables.conf} ~/
+
+Then on the instance (`ssh -i ~/.ssh/KEY.pem ubuntu@SERVER_IP`, or the browser terminal):
 
     sudo apt update && sudo apt install -y python3-cryptography
     sudo install -d /opt/backbreaker-session
@@ -80,8 +94,8 @@ The last line prints the service's public key, 64 hexadecimal characters: the pl
 with the server's address. The service makes its key the first time and keeps it in
 `/var/lib/backbreaker-session`; the same key on every start is what the games check. If the
 service doesn't start, `sudo journalctl -u backbreaker-session -e` says why. These steps were
-tried on Ubuntu 24.04 in a container, not yet on a server of its own (docs/online-protocol.md,
-"A public instance"): what the first one says is worth keeping.
+tried on Ubuntu 24.04 in a container, then on the first test match's Lightsail instance
+(2026-12-03).
 
 **The machine's own firewall**, optional, behind Lightsail's: `sudo nft -f nftables.conf` loads
 the rules of `packaging/service/nftables.conf` until the next reboot. They keep SSH open (six new

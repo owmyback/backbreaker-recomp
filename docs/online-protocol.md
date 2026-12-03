@@ -387,8 +387,9 @@ memory at rest); the firewall rules with `nft -c`; the unit as a system service 
 installed as docs/test-match.md says: it starts as its own user, a game connects, `ban.py` writes
 the list in the private state directory and the service reads it, and the drop-in that turns
 matchmaking on comes and goes (2026-12-03). The container had to be let make mount namespaces
-and use the host's message queues, which a virtual machine can. Not tried: the firewall under a
-real flood, the Caddyfile.
+and use the host's message queues, which a virtual machine can. The same day it ran on a Lightsail
+instance for the first test match between two players (docs/test-match.md), games connecting to
+it over the internet. Not tried: the firewall under a real flood, the Caddyfile.
 
 What stays true whatever is configured: the service is one Python process, and a flood of
 packets large enough fills its one processor or the machine's line. That stops online play
