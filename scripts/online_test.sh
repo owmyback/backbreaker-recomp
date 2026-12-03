@@ -21,6 +21,8 @@
 # The service needs Python's `cryptography` package; ONLINE_TEST_PYTHON names another python3
 # than the system's (one in a virtual environment that has it).
 #
+# Each copy records the match datagrams it receives (--online-record, in OUT/host/logs and
+# OUT/client/logs): tests/fuzz/datagram_check_test.cpp reads those files.
 # ONLINE_TEST_CAPTURE=DIR: each copy also writes DIR/host.capture or DIR/client.capture 40 seconds
 # before its end, in the match, and the datagrams it is given after that to .seeds/ beside it
 # (--fuzz-capture, for tests/fuzz; #214). A capture holds the game's memory: keep it in .local/.
@@ -78,7 +80,7 @@ run() { # folder, name, presses, seconds, more flags
     # Only the scripted pad: a real controller plugged in would steer the test
     # shellcheck disable=SC2086  # $5 and $capture are lists of flags
     SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x0001/0x0001 nice -n 15 "$BUILD/backbreaker" --headless --mute --fixed-seed \
-        --user-dir "$OUT/$1" --online "127.0.0.1:$port" --online-key "$key" --online-name "$2" --game-log $5 $capture \
+        --user-dir "$OUT/$1" --online "127.0.0.1:$port" --online-key "$key" --online-name "$2" --game-log --online-record $5 $capture \
         --press "$3" --timeout "$4" --screenshot-at "$(($4 - 80)),$(($4 - 5))" >"$OUT/$1.log" 2>&1
     echo "$?" >"$OUT/$1.exit"
 }
@@ -196,6 +198,8 @@ check host.log '\[session\] session [0-9A-F]+ started' "the host starts the matc
 check client.log '\[session\] session [0-9A-F]+ started' "the second copy starts the match"
 check host.log 'WSARecvFrom: .*datagram 2048 from the relay' "the host hears the match's traffic"
 check client.log 'WSARecvFrom: .*datagram 2048 from the relay' "the second copy hears the match's traffic"
+check host.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the host recorded what it heard, and the check dropped none of it"
+check client.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the second copy too"
 for who in host client; do
     # 124 is --timeout's exit: the game ran to the end of the test
     if [ "$(cat "$OUT/$who.exit")" = 124 ]; then echo "ok    $who ran to the end"; else echo "FAIL  $who exited with $(cat "$OUT/$who.exit") ($OUT/$who.log)"; failed=1; fi

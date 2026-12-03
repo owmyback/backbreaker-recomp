@@ -6,6 +6,7 @@
 #include "online/capture.h"
 #include "online/game_tag.h"
 #include "online/online.h"
+#include "online/record.h"
 #include "kernel/objects.h"
 #include "gpu/gpu.h"
 #include "apu/apu.h"
@@ -63,6 +64,7 @@ namespace
     void printExitSummary()
     {
         online::goodbye(); // first: the other player's game hears of it while this one still prints
+        online::record::stop();
         kernel::printSummary();
         apu::printAudioSummary();
         vkctx::logValidationSummary();
@@ -409,6 +411,7 @@ int main(int argc, char** argv)
     bool overlayPreviewDetail = false, overlayPreviewKeyboard = false, overlayPreviewFriendCode = false;
     std::string audioDump;
     std::string onlineServer, onlineName, onlineJoin, onlineKey; // --online, --online-name, --online-join, --online-key (roadmap phase 12)
+    bool onlineRecord = false; // --online-record
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -433,6 +436,8 @@ int main(int argc, char** argv)
             onlineKey = argv[++i]; // the session service's public key, as it prints it
         else if (a == "--online-join" && i + 1 < argc)
             onlineJoin = argv[++i]; // a friend code: join that session once the game is up
+        else if (a == "--online-record")
+            onlineRecord = true; // the match datagrams this game receives, to a file in the logs folder (#214)
         else if (a == "--fuzz-capture" && i + 1 < argc)
             online::capture::arm(argv[++i]); // FILE[@SECONDS]: a copy of the game in a session, for tests/fuzz (#214)
         else if (a == "--game-log")
@@ -716,6 +721,8 @@ int main(int argc, char** argv)
         else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game }))
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
+            if (onlineRecord || file.onlineRecord)
+                online::record::start(paths::logs(), game.data());
             if (const size_t at = onlineJoin.find('@'); at != std::string::npos)
             {
                 // CODE@SECONDS: as a player does who types the code with the game already running

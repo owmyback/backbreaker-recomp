@@ -1650,8 +1650,12 @@ In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
 does, and `online_name=` what `--online-name` does. `online` is 0 unless the player sets it, because 1 means every start of the game contacts
 that server, and `online_server` has no default: the project runs no service yet. An IPv6
 address goes in brackets (`[2001:db8::7]:31000`). `runtime/settings.cpp` drops a name, a server
-or a key with any other character in it. The launcher's settings page and the Windows README
-don't list the four yet: they will when online play is in a release.
+or a key with any other character in it. `online_record=1` (or `--online-record` for one run)
+writes every match datagram the game receives from the other player to a file in the logs
+folder, `online-record-YYYYMMDD-HHMMSS.bin` (UTC; on Linux readable by its owner only): for a test match
+between people, whose traffic is then checked offline (docs/testing.md, "A match's datagrams").
+The launcher's settings page and the Windows README don't list these keys yet: they will when
+online play is in a release.
 The disc's build refuses `--online` with a message, and so does a system where the address space
 after the guest's window could not be kept inaccessible (#212).
 

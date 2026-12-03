@@ -139,6 +139,12 @@ namespace settings
                 if (text == "0" || text == "1") s.online = text == "1";
                 else warn("%s: online=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.online));
             }
+            else if (key == "online_record")
+            {
+                std::string text = trim(eq + 1);
+                if (text == "0" || text == "1") s.onlineRecord = text == "1";
+                else warn("%s: online_record=%s is not 0 or 1 - using %d", path.c_str(), text.c_str(), int(s.onlineRecord));
+            }
             else if (key == "online_name")
             {
                 std::string text = trim(eq + 1);
@@ -183,9 +189,9 @@ namespace settings
                      s.width, s.height, s.x, s.y, int(s.fullscreen), s.resolutionScale, s.fps, s.anisotropy, int(s.native720p),
                      int(s.skipIntro), int(s.showFps), int(s.showAchievements), int(s.timingReports), name(s.memoryExport));
         // A value that was never valid is not written: the file's lines are read back as settings
-        std::fprintf(f, "online=%d\nonline_name=%s\nonline_server=%s\nonline_server_key=%s\n", int(s.online),
+        std::fprintf(f, "online=%d\nonline_name=%s\nonline_server=%s\nonline_server_key=%s\nonline_record=%d\n", int(s.online),
                      validOnlineName(s.onlineName) ? s.onlineName.c_str() : "", validOnlineServer(s.onlineServer) ? s.onlineServer.c_str() : "",
-                     validOnlineServerKey(s.onlineServerKey) ? s.onlineServerKey.c_str() : "");
+                     validOnlineServerKey(s.onlineServerKey) ? s.onlineServerKey.c_str() : "", int(s.onlineRecord));
         std::fclose(f);
         return true;
     }

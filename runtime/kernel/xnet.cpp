@@ -20,6 +20,7 @@
 #include "../online/datagram_check.h"
 #include "../online/guest.h"
 #include "../online/qos_payload.h"
+#include "../online/record.h"
 
 #include <algorithm>
 #include <chrono>
@@ -482,7 +483,9 @@ GUEST_IMPORT(NetDll_WSARecvFrom)
             return;
         }
         size = std::min(size, sizeof data);
-        if (!online::checkDatagram(data, size))
+        const bool framed = online::checkDatagram(data, size);
+        online::record::datagram(peer, data, size, framed); // online_record: a test match comes back as data (#214)
+        if (!framed)
         {
             // Not the game's framing: drop it, so the game reads it as nothing arriving this frame
             if (uint64_t n; shouldLog("WSARecvFrom framing", n))

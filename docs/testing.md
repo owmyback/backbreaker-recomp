@@ -345,6 +345,32 @@ runs where the captures are, not in CI:
     build/datagram_check_test .local/fuzz/captures/client.capture.seeds \
         --reject .local/fuzz/findings/receive-*
 
+### A match's datagrams
+
+A game started with `--online-record` (or `online_record=1` in its settings) writes every match
+datagram it receives from the other player to `<user>/logs/online-record-YYYYMMDD-HHMMSS.bin`,
+whether the framing check handed it to the game or dropped it (`runtime/online/record.h`).
+`scripts/online_test.sh` records in every run and fails if either copy's check dropped anything.
+For a test match between two people, each player's recording holds the other's half of the
+match, so the two together are all of it. The format, every number big-endian:
+
+| Where | What |
+|---|---|
+| 0 | `BBONLREC` |
+| 8 | u16 the format's version (1), u16 the protocol, u16 the runtime's online revision, u16 0 |
+| 16 | 16 bytes the game tag (docs/online-protocol.md) |
+| 32 | records to the end: u32 milliseconds since the recording began, u32 the sender's virtual address, u8 1 if the game was handed the datagram and 0 if the check dropped it, u8 0, u16 the datagram's size, then the datagram |
+
+A game that stops in the middle of a record leaves it short: readers stop at the last whole one.
+A recording stops at 256 MB (a match is about 7). It holds the match as the game saw it, both
+players' names among it, so on Linux it is readable by its owner only (on Windows the logs folder
+is in the player's own profile); a player who sends one sends that.
+`datagram_check_test` takes recordings where it takes seeds, checks every datagram in them with
+the check as it is now (whatever the recording game's said), and with `--export DIR` writes each
+different datagram once to DIR, as inputs for the fuzzer:
+
+    build/datagram_check_test host.bin client.bin --export .local/fuzz/match-seeds
+
 To test against a recompile of the real game, replace `-I tests/ppc_config_stub` with `-I ppc`.
 
 `scripts/setup.sh` is linted as well, with shellcheck (same CI file; `apt-get install shellcheck`

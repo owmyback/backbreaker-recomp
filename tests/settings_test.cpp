@@ -17,7 +17,8 @@
 //   - memory_export: auto, import or staging, default auto; anything else the default
 //   - online: 0 or 1, default 0; online_name: 1 to 15 printable ASCII characters or none;
 //     online_server: a host name or address with an optional port or none; anything else is
-//     dropped, and none of the three can smuggle a second line into the file when it is saved
+//     dropped, and none of the three can smuggle a second line into the file when it is saved;
+//     online_record: 0 or 1, default 0; anything else the default
 //   - a file that can't be written: save returns false
 //
 // No game files. Build and run: docs/testing.md / .github/workflows/ci.yml
@@ -221,6 +222,12 @@ int main()
         ok(load(write("keyword.ini", ("online_server_key=" + std::string(64, 'g') + "\n").c_str())).onlineServerKey.empty(), "a server key that is not hexadecimal -> none");
         b.onlineServerKey = key;
         ok(settings::save(b, path) && load(path).onlineServerKey == key, "round trip: the server key kept");
+        ok(!d.onlineRecord && !b.onlineRecord, "online_record: 0 without the key");
+        ok(load(write("record1.ini", " online_record = 1 \r\n")).onlineRecord, "online_record=1 with spaces and CRLF");
+        ok(!load(write("recordword.ini", "online_record=yes\n")).onlineRecord, "online_record=yes -> the default (0)");
+        b.onlineRecord = true;
+        ok(settings::save(b, path) && load(path).onlineRecord, "round trip: online_record kept");
+        b.onlineRecord = false;
         b.onlineServerKey = "k\nonline=1";
         b.online = false;
         ok(settings::save(b, path) && !load(path).online && load(path).onlineServerKey.empty(), "a key with a line break is not written");

@@ -70,6 +70,10 @@ namespace settings
         // when it starts: the game believes nobody at online_server's address who doesn't hold
         // its secret half. No online play without it. --online-key overrides it for one run.
         std::string onlineServerKey;
+        // online_record: every match datagram the game receives goes to a file in the logs
+        // folder (online/record.h), for a test match between people (#214). Off unless set;
+        // --online-record turns it on for one run.
+        bool onlineRecord = false;
     };
 
     constexpr size_t kMaxOnlineName = 15, kMaxOnlineServer = 100;
