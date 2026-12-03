@@ -44,6 +44,12 @@ namespace online
         constexpr size_t kPacketHeader = 8;
         constexpr uint32_t kFlagsMask = 0xFE000000;
         constexpr uint32_t kFlagsValue = 0xAA000000;
+        // A packet's payload prefix ((flags >> 3) & 0x7FF) only ever rides the 0xAB side of the
+        // family, never the 0xAA side: this bit is set whenever the prefix is non-zero. Fitted to
+        // the traffic seen (the capture's 512 datagrams and the 124,115 of a friend-code match,
+        // 2026-12-03, none of it past the first quarter): should a real game ever send otherwise,
+        // its datagram is dropped like any other this check refuses, and the log says so.
+        constexpr uint32_t kFlagsPrefixBit = 0x01000000;
     }
 
     // True when `data` (size bytes) is a datagram the game's framing allows, i.e. one the runtime
@@ -86,7 +92,10 @@ namespace online
                                    data[at + 7];
             if ((flags & kFlagsMask) != kFlagsValue)
                 return false; // the game drops the datagram itself on this
-            at += kPacketHeader + ((flags >> 3) & 0x7FF) + ((flags & 7) << 2);
+            const uint32_t prefix = (flags >> 3) & 0x7FF;
+            if (prefix != 0 && (flags & kFlagsPrefixBit) == 0)
+                return false; // a payload prefix rides only the 0xAB family
+            at += kPacketHeader + prefix + ((flags & 7) << 2);
             if (at > size)
                 return false; // the packet runs past the datagram
         }
