@@ -325,12 +325,14 @@ namespace
                          SYS_finit_module, SYS_delete_module, SYS_kexec_load, SYS_kexec_file_load, SYS_reboot, SYS_swapon,
                          SYS_swapoff, SYS_acct, SYS_iopl, SYS_ioperm, SYS_userfaultfd, SYS_io_uring_setup,
                          SYS_io_uring_enter, SYS_io_uring_register, SYS_listen, SYS_accept, SYS_accept4, SYS_tkill,
-                         SYS_pidfd_send_signal })
+                         SYS_pidfd_send_signal, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo })
             f.call(nr, kRefuse);
         // Signals, and a handle on a process, for this process only, on any kernel (Landlock's own rule
-        // for signals is from version 6): raise(), abort() and pthread_kill() name it
+        // for signals is from version 6): raise(), abort() and pthread_kill() name it. Not the two
+        // above whose sender writes the signal's details: a made-up fault, to itself, would reach the
+        // crash handler looking like a real one
         const uint32_t self = uint32_t(getpid());
-        for (long nr : { SYS_kill, SYS_tgkill, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo, SYS_pidfd_open })
+        for (long nr : { SYS_kill, SYS_tgkill, SYS_pidfd_open })
         {
             f.loadNr();
             f.jump(BPF_JMP | BPF_JEQ | BPF_K, uint32_t(nr), 0, 4);
@@ -528,6 +530,16 @@ namespace
             const int err = errno;
             report("signal another process (the one that started the game)", r == 0, err);
         }
+        {
+            // A signal to itself whose details the sender writes, as a made-up fault would be; signal
+            // 0 again, so nothing is delivered if it isn't refused
+            siginfo_t si{};
+            si.si_signo = 0;
+            si.si_code = SI_QUEUE;
+            const long r = syscall(SYS_rt_sigqueueinfo, getpid(), 0, &si);
+            const int err = errno;
+            report("signal itself with made-up details (rt_sigqueueinfo)", r == 0, err);
+        }
         info("[sandbox] check: done");
     }
 }
@@ -676,9 +688,9 @@ namespace sandbox
 
         // ---- seccomp ----
         std::string why;
-        if (firstFilter().install(why))
+        if (Filter filter = firstFilter(); filter.install(why))
             info("[sandbox] system calls: no programs, no new internet sockets, no sending to other addresses, "
-                 "no debugging or signalling other processes (seccomp, all threads)");
+                 "no debugging or signalling other processes (seccomp, %zu instructions, all threads)", filter.code.size());
         else missing.push_back("the system call filter (" + why + ")");
 
         g_active = missing.empty() || g_abi > 0;

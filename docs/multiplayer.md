@@ -714,10 +714,12 @@ game, Steam or the Steam Deck. Two steps:
      address the game's socket was connected to. Offline there is no socket, and none can be made.
    - **System calls** (seccomp, every thread): no starting a program (`execve`, `fork`, a `clone`
      that isn't a thread), no new internet sockets nor local datagram ones, no `sendto` to an
-     address, no debugging or reading another process, no signals but to itself (`kill`, `tgkill`
-     and `pidfd_open` name its own process), no listening socket, no mounts, namespaces, kernel
-     modules, BPF, `io_uring` or `userfaultfd`. A refused call fails with `EPERM` (not a signal: libraries make
-     some calls with every signal blocked, and a blocked signal from the filter ends the process).
+     address, no debugging or reading another process, no handle on one (`pidfd_open`), no
+     signals but plain ones to itself (`kill` and `tgkill` name its own process; none whose details
+     the sender writes, `rt_sigqueueinfo`, which could pass for a fault), no listening socket, no
+     mounts, namespaces, kernel modules, BPF, `io_uring` or `userfaultfd`. A refused call fails
+     with `EPERM` (not a signal: libraries make some calls with every signal blocked, and a
+     blocked signal from the filter ends the process).
    - **D-Bus**: the game is pointed at no bus. The session bus can start programs outside any
      sandbox (the service manager is on it), so SDL goes without it: the screen saver is no longer
      held off that way (Wayland's own way still works).
@@ -765,9 +767,10 @@ What it does not cover:
   address, with `sendmsg` or by connecting it again, whose addresses a system call filter can't
   read. Before version 4, TCP to anywhere the same way, over that socket's copy.
 - Before step 2, connections to local sockets: by path from Landlock version 9 only to the window,
-  audio and launcher, before that to any; in the abstract namespace to any, on every kernel. An X
-  server may listen on nothing else (gamescope's), and the X library doesn't fall back to the path
-  when the abstract one is refused, so the window would not open. No match traffic arrives before
+  audio and launcher, before that to any (the buses among them); in the abstract namespace to any,
+  on every kernel, and no file permission guards a name there. An X server may listen on nothing
+  else (gamescope's), and the X library (every released libxcb) tries the abstract name first and
+  doesn't fall back to the path when it is refused, so the window would not open. No match traffic arrives before
   step 2 (a session is joined through the menus); what is read before it is the game's own files
   and the caches (the pipeline cache is handed to the GPU's driver as the game starts).
 - Harmless, as far as is known: a pair of connected local sockets (`socketpair`), a name in the
