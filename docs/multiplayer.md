@@ -151,6 +151,14 @@ so: `[game] 30 fps while in an online session`. Both at 60 might work, but it is
 machine that can't keep it would fall behind the same way, and players at either rate can play
 each other this way.
 
+The client's rule also keeps it behind the host on purpose: the count of frames waiting is the
+word at `0x82B7E514`, and with two or three waiting it still plays only one. On one machine with
+no network between the two games, two wait at nearly every step, so the client plays a frame
+1/30 s after it arrived; over the relay between two homes the joining player said the match felt
+slow (its game kept 30 fps at full speed, and the host was 42 ms away). The runtime counts it
+(`runtime/online/playback.cpp`): every 30 seconds of a match the joining game's log has `[online]
+the host's frames waiting at each step` and how far behind that left it on average.
+
 ## The game's packets
 
 All match traffic is one UDP socket (below). A datagram is the console's VDP layout: a 16-bit

@@ -92,6 +92,15 @@ def check_game_log(path, text, report):
             say('  ' + strip(l))
             report.flag(path, strip(l).replace('WARNING: ', ''))
 
+    # The joining game's reserve of the host's frames: how far behind the host it played (#223)
+    reserve = [l for l in lines if "[online] the host's frames waiting at each step" in l]
+    for l in reserve:
+        say(strip(l))
+    if reserve:
+        ms = [float(m.group(1)) for m in (re.search(r'\((\d+) ms behind the host\)', l) for l in reserve) if m]
+        if ms:
+            say(f'  behind the host on average over the match: {sum(ms) / len(ms):.0f} ms (1/30 s a frame)')
+
     # Refusals, bans, losing the service
     for l in lines:
         if ('WARNING' in l or 'ERROR' in l) and ('[online]' in l or '[session]' in l or '[net]' in l):
