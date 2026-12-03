@@ -1101,6 +1101,11 @@ Measured over the Exhibition route at 60: 60 PhysX steps a second of 1/60 s each
 1/60 s) gets two steps, so a dip below 60 fps keeps the game's speed. Below 30 fps the clamp
 slows the game, as on the console.
 
+**Online sessions run at 30** on both machines, whatever the setting: from the moment one is made
+or joined until it is deleted, the swap gets the game's own interval again and the game object's
+tick is set back to 1/30 s, and both return to 60 after. Both are read every frame, so the change
+takes effect at the next one. Why: docs/multiplayer.md, "How a match is played over the network".
+
 Code that counts ticks rather than time runs twice as fast at 60. Tackle Alley's between-attempts
 sequence raced a time-based fade that way and never finished (#139, fixed: "Fixes to the game's own
 code"). Not covered yet: other code with its own idea of 30 Hz. The constant 1/30 (0x8200E744) is used in

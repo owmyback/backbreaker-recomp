@@ -23,6 +23,8 @@
 #
 # Each copy records the match datagrams it receives (--online-record, in OUT/host/logs and
 # OUT/client/logs): tests/fuzz/datagram_check_test.cpp reads those files.
+# ONLINE_TEST_HOST_FPS=60: the first copy starts at 60 frames a second (--fps), and must play the
+# session at 30 like the second (runtime/frame_rate.cpp).
 # ONLINE_TEST_CAPTURE=DIR: each copy also writes DIR/host.capture or DIR/client.capture 40 seconds
 # before its end, in the match, and the datagrams it is given after that to .seeds/ beside it
 # (--fuzz-capture, for tests/fuzz; #214). A capture holds the game's memory: keep it in .local/.
@@ -61,6 +63,8 @@ cp -r game/saves "$OUT/host/saves"
 cp -r game/saves "$OUT/client/saves"
 
 PYTHON=${ONLINE_TEST_PYTHON:-python3}
+hostflags=""
+[ -n "${ONLINE_TEST_HOST_FPS:-}" ] && hostflags="--fps $ONLINE_TEST_HOST_FPS"
 "$PYTHON" -c 'import cryptography' 2>/dev/null ||
     { echo "$PYTHON has no 'cryptography' package, which the session service needs (pip install cryptography, or set ONLINE_TEST_PYTHON)" >&2; exit 2; }
 service_script=tools/session_service.py
@@ -98,7 +102,7 @@ if [ $mode = quick ] || [ $mode = tamper ]; then
     # Quick Match on both. The second copy is in the lobby 55 seconds after its start, 75 after the first's.
     delay=20
     total=$((delay + 70 + PLAY))
-    run host Hosty "$menu,a@50,left@85,a@88$(presses 93 $((total - 10)))" "$total" "" &
+    run host Hosty "$menu,a@50,left@85,a@88$(presses 93 $((total - 10)))" "$total" "$hostflags" &
     first=$!
     sleep $delay
     run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "" &
@@ -115,7 +119,7 @@ else
     lobby=135
     [ $mode = list ] && lobby=165
     total=$((lobby + 5 + PLAY))
-    run host Hosty "$host,left@$lobby,a@$((lobby + 3))$(presses $((lobby + 8)) $((total - 10)))" "$total" "" &
+    run host Hosty "$host,left@$lobby,a@$((lobby + 3))$(presses $((lobby + 8)) $((total - 10)))" "$total" "$hostflags" &
     first=$!
     started=$SECONDS
     if [ $mode = list ]; then
@@ -181,6 +185,9 @@ else
     echo "ok    all the match traffic opened with the players' key"
 fi
 check host.log '\[session\] hosting session' "the first copy hosts"
+if [ "${ONLINE_TEST_HOST_FPS:-}" = 60 ]; then
+    check host.log '\[game\] 30 fps while in an online session' "the first copy, started at 60 fps, plays the session at 30"
+fi
 if [ $mode = quick ] || [ $mode = tamper ]; then
     check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"
 elif [ $mode = list ]; then

@@ -140,6 +140,17 @@ build, or two releases of this project, can play each other. Not yet tried with 
 each player's own update and its physics from the host's state, so the two screens can differ in
 detail (how a body falls, say) without the match diverging.
 
+They do have to take their steps at the same rate, which on the console was always 30 a second:
+the host sends a frame for each step and the client plays one back for each of its own. In the
+first match between two people (a PC at 60 fps hosting a Steam Deck at 30) the client fell behind
+and then caught up in jumps, as the rules above for frames that wait say it would. So online
+sessions run at 30 frames a second on both machines whatever the players chose: from the moment a
+session is made or joined (the lobby, then the match) until it is deleted, the runtime holds the
+game at 30, and the player's own rate comes back after (`runtime/frame_rate.cpp`). The log says
+so: `[game] 30 fps while in an online session`. Both at 60 might work, but it is untested, a
+machine that can't keep it would fall behind the same way, and players at either rate can play
+each other this way.
+
 ## The game's packets
 
 All match traffic is one UDP socket (below). A datagram is the console's VDP layout: a 16-bit

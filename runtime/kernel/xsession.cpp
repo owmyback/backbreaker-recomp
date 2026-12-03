@@ -15,6 +15,7 @@
 #include "kernel.h"
 #include "objects.h"
 #include "import_support.h"
+#include "../frame_rate.h"
 #include "../log.h"
 #include "../online/game_tag.h"
 #include "../online/guest.h"
@@ -68,6 +69,11 @@ namespace
         State state = State::Lobby;
         std::vector<Member> members;
         Session() : Object(Type::Session) {}
+        // A session the game lets go of without deleting it: the frame rate is its own again
+        ~Session() override
+        {
+            if (created) frame_rate::onlineSession(false);
+        }
         static bool isType(Object::Type t) { return t == Object::Type::Session; }
     };
 
@@ -303,8 +309,10 @@ namespace
                 }
                 std::random_device rd;
                 const uint64_t nonce = uint64_t(rd()) << 32 | rd();
+                bool was;
                 {
                     std::lock_guard guard(g_lock);
+                    was = s->created;
                     memcpy(s->id, r, 8);
                     memcpy(s->key, r + 8, 16);
                     s->hostAddress = online::address();
@@ -314,6 +322,7 @@ namespace
                     memcpy(g_currentId, r, 8);
                     g_haveCurrent = true;
                 }
+                if (!was) frame_rate::onlineSession(true); // 30 fps from here: the lobby, then the match
                 copyIn(infoPtr, r, 8);
                 online::writeXnAddr(infoPtr + 8, online::address());
                 copyIn(infoPtr + 44, r + 8, 16);
@@ -348,8 +357,10 @@ namespace
             }
             const uint32_t hostAddress = online::get32(r + 24);
             online::addPeer(hostAddress);
+            bool was;
             {
                 std::lock_guard guard(g_lock);
+                was = s->created;
                 memcpy(s->id, r, 8);
                 memcpy(s->key, r + 8, 16);
                 s->hostAddress = hostAddress;
@@ -359,6 +370,7 @@ namespace
                 g_haveCurrent = true;
             }
             info("[session] joined session %s", hex(r, 8).c_str());
+            if (!was) frame_rate::onlineSession(true); // the host's rate, which is 30 in a session
             return ERROR_SUCCESS;
         });
     }
@@ -394,6 +406,7 @@ namespace
             }
         }
         info("[session] session %s %s", hex(body.data(), 8).c_str(), what);
+        if (op == online::kLeave) frame_rate::onlineSession(false);
         // The game's side of these is done whatever the service says: a session that is gone
         // there is deleted here all the same
         return ask(overlapped, op, std::move(body), [](uint8_t, const uint8_t*, size_t) { return ERROR_SUCCESS; });
