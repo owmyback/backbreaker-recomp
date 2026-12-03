@@ -264,7 +264,7 @@ namespace
             sigaction(sig, &sa, nullptr);
     }
 
-    // Started once online play has its sandbox (sandbox.h): a thread that exists before it would be
+    // Started once the game has its sandbox (sandbox.h): a thread that exists before it would be
     // outside its file rules on kernels that can't add running threads. Until then a Ctrl+C or a
     // kill waits, blocked, and is taken when the watcher starts.
     void startEndSignalWatcher() { std::thread(endSignalWatcher).detach(); }
@@ -417,6 +417,7 @@ int main(int argc, char** argv)
     std::string overlayPreview;
     bool overlayPreviewDetail = false, overlayPreviewKeyboard = false, overlayPreviewFriendCode = false;
     std::string audioDump;
+    std::string fuzzCapture; // --fuzz-capture's FILE[@SECONDS]
     std::string onlineServer, onlineName, onlineJoin, onlineKey; // --online, --online-name, --online-join, --online-key (roadmap phase 12)
     bool onlineRecord = false; // --online-record
     bool sandboxOff = false, sandboxCheck = false; // --no-sandbox, --sandbox-check (#213)
@@ -454,7 +455,10 @@ int main(int argc, char** argv)
         else if (a == "--sandbox-abi" && i + 1 < argc)
             sandboxAbi = std::atoi(argv[++i]); // use no newer Landlock than this: an older kernel's sandbox, for tests (#213)
         else if (a == "--fuzz-capture" && i + 1 < argc)
-            online::capture::arm(argv[++i]); // FILE[@SECONDS]: a copy of the game in a session, for tests/fuzz (#214)
+        {
+            fuzzCapture = argv[++i];
+            online::capture::arm(fuzzCapture); // FILE[@SECONDS]: a copy of the game in a session, for tests/fuzz (#214)
+        }
         else if (a == "--game-log")
             kernel::setGameLog(true); // the game's own debug text, in the log
         else if (a == "--fixed-seed")
@@ -717,6 +721,45 @@ int main(int argc, char** argv)
         onlineName = file.onlineName;
     if (onlineKey.empty())
         onlineKey = file.onlineServerKey;
+
+    // The sandbox (#213, sandbox.h): every start, once, at the online socket's opening when online
+    // play starts, otherwise just after the online block. socket: online play's, or -1
+    bool sandboxDone = false;
+    auto lockSandbox = [&](int64_t socket) {
+        if (sandboxDone) return;
+        sandboxDone = true;
+        if (sandboxOff)
+        {
+            warn("[sandbox] off (--no-sandbox): if the game were taken over, it could do what you can");
+            return;
+        }
+        sandbox::Plan plan;
+        plan.read.push_back(paths::data());
+        std::error_code ec;
+        if (const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec); !ec) plan.read.push_back(exe.parent_path().string());
+        if (const char* appDir = std::getenv("APPDIR"); appDir && *appDir) plan.read.push_back(appDir);
+        // The player's folder is read only as a whole and written only where the game writes: it
+        // holds the installed program (install/), and a file in mods/ replaces the disc's at every later start
+        plan.read.push_back(paths::user());
+        for (const char* sub : { "/saves", "/cache", "/logs", "/achievements" }) plan.write.push_back(paths::user() + sub);
+        plan.write.push_back(paths::screenshots());
+        plan.write.push_back(paths::captures());
+        const std::filesystem::path settingsFile(paths::settingsFile());
+        if (std::filesystem::equivalent(settingsFile.parent_path(), paths::user(), ec))
+            plan.writeFiles.push_back(settingsFile.string()); // Windows, --user-dir: written in place
+        else
+            plan.write.push_back(settingsFile.parent_path().string()); // ~/.config/backbreaker-recomp
+        plan.write.push_back(gpu::render::shaderCacheFolder());
+        if (!audioDump.empty() && std::ofstream(audioDump, std::ios::app)) // made now, so the file alone can be allowed
+            plan.writeFiles.push_back(audioDump);
+        if (!fuzzCapture.empty()) plan.outputs.push_back(fuzzCapture.substr(0, fuzzCapture.rfind('@')));
+        if (const char* s = std::getenv("RL_SESSION"); s && *s) plan.launcherSocket = s;
+        plan.onlineSocket = socket;
+        plan.mods = paths::mods();
+        plan.abiLimit = sandboxAbi;
+        plan.check = sandboxCheck;
+        sandbox::lockDown(plan);
+    };
     if (!onlineServer.empty())
     {
         if (!BB_EXE(false, true))
@@ -732,40 +775,8 @@ int main(int argc, char** argv)
                                                         paths::data() + "/extracted/tu2/PatchPackedOutputX360.pkd" }))
             warn("[online] no online play: the game's executable or the update's archive (%s/extracted/tu2/PatchPackedOutputX360.pkh, .pkd) "
                  "could not be read to say which game this is", paths::data().c_str());
-        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game, [&] {
-                     // The sandbox (#213), once the socket is open and before a packet is read
-                     if (sandboxOff)
-                     {
-                         warn("[sandbox] off (--no-sandbox): if a packet took over the game, it could do what you can");
-                         return;
-                     }
-                     sandbox::Plan plan;
-                     plan.read.push_back(paths::data());
-                     std::error_code ec;
-                     if (const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec); !ec)
-                         plan.read.push_back(exe.parent_path().string());
-                     if (const char* appDir = std::getenv("APPDIR"); appDir && *appDir) plan.read.push_back(appDir);
-                     // The player's folder is read only as a whole and written only where the game
-                     // writes: a file in mods/ replaces the disc's at the next start, which is offline
-                     // (online play refuses mods) and so outside the sandbox
-                     plan.read.push_back(paths::user());
-                     for (const char* sub : { "/saves", "/cache", "/logs", "/achievements" })
-                         plan.write.push_back(paths::user() + sub);
-                     plan.write.push_back(paths::screenshots());
-                     plan.write.push_back(paths::captures());
-                     const std::filesystem::path settingsFile(paths::settingsFile());
-                     if (std::filesystem::equivalent(settingsFile.parent_path(), paths::user(), ec))
-                         plan.writeFiles.push_back(settingsFile.string()); // Windows, --user-dir: written in place
-                     else
-                         plan.write.push_back(settingsFile.parent_path().string()); // ~/.config/backbreaker-recomp
-                     plan.write.push_back(gpu::render::shaderCacheFolder());
-                     if (const char* s = std::getenv("RL_SESSION"); s && *s) plan.launcherSocket = s;
-                     plan.onlineSocket = online::socketHandle();
-                     plan.mods = paths::mods();
-                     plan.abiLimit = sandboxAbi;
-                     plan.check = sandboxCheck;
-                     sandbox::lockDown(plan);
-                 } }))
+        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game,
+                                 [&] { lockSandbox(online::socketHandle()); } })) // once the socket is open, before a packet is read
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
             if (onlineRecord || file.onlineRecord)
@@ -785,7 +796,8 @@ int main(int argc, char** argv)
         }
     }
 
-    // The runtime's own threads, after the sandbox when online play is on (startEndSignalWatcher)
+    lockSandbox(-1); // offline, or online play didn't start: the sandbox all the same
+    // The runtime's own threads, after the sandbox (startEndSignalWatcher)
     startEndSignalWatcher();
     kernel::startTimeStampThread(); // keeps KeTimeStampBundle current while the game runs
     g_mainThread = kernel::createGuestThread(g_mainCtx, 0x100000);

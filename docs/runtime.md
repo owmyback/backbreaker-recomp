@@ -406,6 +406,14 @@ just before the process ends, so the console still shows the whole log. A consol
 closed pipe) no longer ends the game: SIGPIPE is ignored once the file is open. At 256 MB the file
 stops growing and the rest goes to the console only. The checkout layout writes no file.
 
+**Sandbox** (#213, docs/multiplayer.md, "The sandbox"): at every start the game locks itself out of
+what it doesn't need, so a game taken over by a bad packet can't reach the rest of the computer. It
+writes only in `saves/`, `cache/`, `achievements/`, `logs/`, `screenshots/`, `captures/`, the
+settings file and the shader cache; `install/`, `mods/` and the rest of the player's folder are
+read only, and the rest of the home folder is out of reach (on Windows for writing only, so far).
+It starts no other program. `--no-sandbox` leaves it out for a run, to find out whether it is what breaks
+something; the log's `[sandbox]` lines say what it covers on that system.
+
 **Mods folder:** `mods/` in the player's directory (`game/mods` in the checkout layout) overlays the
 disc. A file there replaces the disc's file at the same path, matched without regard to case like
 the disc itself, from the next launch, with no rebuild: `mods/media/Movies/Xbox360/505.wmv` replaces

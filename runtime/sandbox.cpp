@@ -1,4 +1,4 @@
-// The sandbox an online game runs in, on Linux (#213): see sandbox.h.
+// The sandbox the game runs in, on Linux (#213): see sandbox.h.
 #include "sandbox.h"
 
 #include "kernel/kernel.h"
@@ -25,6 +25,7 @@
 #include <regex>
 #include <spawn.h>
 #include <sys/prctl.h>
+#include <csignal>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -90,7 +91,7 @@ namespace
     std::mutex g_lock;
     int g_abi = 0;
     bool g_check = false;
-    int g_onlineSocket = -1;
+    int g_onlineSocket = -1; // -1: offline
     std::string g_mods; // Plan::mods
     std::string g_home;
 
@@ -323,8 +324,21 @@ namespace
                          SYS_bpf, SYS_perf_event_open, SYS_keyctl, SYS_add_key, SYS_request_key, SYS_init_module,
                          SYS_finit_module, SYS_delete_module, SYS_kexec_load, SYS_kexec_file_load, SYS_reboot, SYS_swapon,
                          SYS_swapoff, SYS_acct, SYS_iopl, SYS_ioperm, SYS_userfaultfd, SYS_io_uring_setup,
-                         SYS_io_uring_enter, SYS_io_uring_register, SYS_listen, SYS_accept, SYS_accept4 })
+                         SYS_io_uring_enter, SYS_io_uring_register, SYS_listen, SYS_accept, SYS_accept4, SYS_tkill,
+                         SYS_pidfd_send_signal })
             f.call(nr, kRefuse);
+        // Signals, and a handle on a process, for this process only, on any kernel (Landlock's own rule
+        // for signals is from version 6): raise(), abort() and pthread_kill() name it
+        const uint32_t self = uint32_t(getpid());
+        for (long nr : { SYS_kill, SYS_tgkill, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo, SYS_pidfd_open })
+        {
+            f.loadNr();
+            f.jump(BPF_JMP | BPF_JEQ | BPF_K, uint32_t(nr), 0, 4);
+            f.loadArg(0);
+            f.jump(BPF_JMP | BPF_JEQ | BPF_K, self, 0, 1);
+            f.op(BPF_RET | BPF_K, kAllow);
+            f.op(BPF_RET | BPF_K, kRefuse);
+        }
         // clone3: "not here", so the C library makes its threads with clone, whose flags a filter can read
         f.call(SYS_clone3, SECCOMP_RET_ERRNO | ENOSYS);
         // clone: threads only (CLONE_THREAD), not a new process
@@ -334,13 +348,20 @@ namespace
         f.jump(BPF_JMP | BPF_JSET | BPF_K, 0x00010000 /* CLONE_THREAD */, 0, 1);
         f.op(BPF_RET | BPF_K, kAllow);
         f.op(BPF_RET | BPF_K, kRefuse);
-        // socket: local ones (the window, the audio) and the kernel's device notices (controllers
-        // plugged in), nothing else: the one internet socket the game needs is open already
+        // socket: local streams (the window, the audio) and the kernel's device notices (controllers
+        // plugged in), nothing else: the one internet socket the game needs is open already. Not a
+        // local datagram socket: once the window is up no connection can be made, but one of those
+        // could still send to any local address with sendmsg, whose address a filter can't read
         f.loadNr();
-        f.jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 8);
+        f.jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 13);
         f.loadArg(0);
-        f.jump(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 0, 1);
+        f.jump(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 0, 5);
+        f.loadArg(1);
+        f.op(BPF_ALU | BPF_AND | BPF_K, 0xf); // the type, without SOCK_CLOEXEC and SOCK_NONBLOCK
+        f.jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_DGRAM, 0, 1);
+        f.op(BPF_RET | BPF_K, kRefuse);
         f.op(BPF_RET | BPF_K, kAllow);
+        f.loadArg(0);
         f.jump(BPF_JMP | BPF_JEQ | BPF_K, AF_NETLINK, 0, 3);
         f.loadArg(2);
         f.jump(BPF_JMP | BPF_JEQ | BPF_K, 15 /* NETLINK_KOBJECT_UEVENT */, 0, 1);
@@ -427,8 +448,8 @@ namespace
         }
         if (!g_mods.empty())
         {
-            // A mod is read at the next start, which is offline (online play refuses mods) and so
-            // outside the sandbox: the folder, or a file in it, must not be made
+            // A file there replaces the disc's at every later start: the folder, or a file in it,
+            // must not be made
             struct stat st;
             const bool there = stat(g_mods.c_str(), &st) == 0;
             const std::string file = g_mods + "/backbreaker-sandbox-check.txt";
@@ -501,6 +522,12 @@ namespace
             }
             report(("connect to the D-Bus session bus (" + bus + ")").c_str(), done, err);
         }
+        {
+            // Signal 0: delivers nothing, only asks whether it may
+            const int r = kill(getppid(), 0);
+            const int err = errno;
+            report("signal another process (the one that started the game)", r == 0, err);
+        }
         info("[sandbox] check: done");
     }
 }
@@ -556,10 +583,22 @@ namespace sandbox
                     rules.allow(p, write);
                 }
                 for (const std::string& p : plan.writeFiles) rules.allow(p, write); // a file's rights only; never created
+                for (const std::string& p : plan.outputs)
+                {
+                    std::error_code ec;
+                    const auto folder = std::filesystem::weakly_canonical(std::filesystem::absolute(std::filesystem::path(p)).parent_path(), ec);
+                    const auto mods = std::filesystem::weakly_canonical(std::filesystem::absolute(std::filesystem::path(plan.mods)), ec);
+                    if (!plan.mods.empty() && mods.string().rfind(folder.string() + "/", 0) == 0)
+                        warn("[sandbox] %s can't be written: its folder holds the player's mods folder, which the game may not write in", p.c_str());
+                    else
+                        rules.allow(folder.string(), write);
+                }
                 // The system's libraries, drivers and their settings; the devices the hardware
                 // needs. Not /dev as a whole: /dev/uinput would let a program type into other windows
+                // /proc/driver: NVIDIA's driver reads its parameters there when Vulkan starts, which is after this
                 for (const char* p : { "/usr", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/sys", "/run/udev", "/proc/cpuinfo",
-                                       "/proc/meminfo", "/proc/stat", "/proc/sys", "/proc/filesystems", "/dev/urandom", "/dev/random" })
+                                       "/proc/meminfo", "/proc/stat", "/proc/sys", "/proc/filesystems", "/proc/driver", "/dev/urandom",
+                                       "/dev/random" })
                     rules.allow(p, read);
                 // Where other systems keep theirs (NixOS, Guix, Flatpak, Steam's runtime): only real
                 // folders, since on some systems these are links elsewhere (Fedora's /run/host is /)
@@ -584,6 +623,9 @@ namespace sandbox
                 if (std::string x = env("XAUTHORITY"); !x.empty()) rules.allow(x, read);
                 else rules.allow(homeDir() + "/.Xauthority", read);
                 rules.allow(configDir() + "/pulse", read);
+                // PulseAudio's library opens its runtime folder to check it is the user's before it
+                // connects to the socket in it; without this it tries a system-wide server instead
+                if (const std::string run = env("XDG_RUNTIME_DIR"); !run.empty()) rules.allow(run + "/pulse", read);
                 allowVulkanLayers(rules, read);
                 allowDriverCaches(rules, write);
                 if (abi >= 9) allowSockets(rules, plan.launcherSocket);
@@ -593,8 +635,8 @@ namespace sandbox
                 // which is all of them when nothing else has started yet
                 std::string others;
                 const int threads = threadCount(&others);
-                // --sandbox-abi stands in for an older kernel: those can't add running threads either
-                tsync = plan.abiLimit <= 0 && syscall(kRestrictSelf, rules.ruleset, kRestrictTsync) == 0;
+                // --sandbox-abi stands in for an older kernel: below version 8 those can't add running threads
+                tsync = (plan.abiLimit <= 0 || plan.abiLimit >= 8) && syscall(kRestrictSelf, rules.ruleset, kRestrictTsync) == 0;
                 if (!tsync && syscall(kRestrictSelf, rules.ruleset, 0) != 0)
                     missing.push_back(std::string("file rules (") + std::strerror(errno) + ")");
                 else
@@ -617,9 +659,10 @@ namespace sandbox
                     info("[sandbox] files: Landlock version %d%s, %d rules (%d paths not on this system); network: %s; "
                          "local sockets: %s; %s",
                          abi, abi < kernelAbi ? " (held back by --sandbox-abi)" : "", rules.added, rules.missing,
-                         abi >= 10   ? "no TCP, and UDP only to the session service"
-                         : abi >= 4  ? "no TCP (UDP: the system call filter only; Landlock version 10 adds rules for it)"
-                                     : "the system call filter only (Landlock version 4 adds rules for TCP)",
+                         g_onlineSocket < 0 ? "none (offline: the system call filter refuses internet sockets)"
+                         : abi >= 10        ? "no TCP, and UDP only to the session service"
+                         : abi >= 4         ? "no TCP (UDP: the system call filter only; Landlock version 10 adds rules for it)"
+                                            : "the system call filter only (Landlock version 4 adds rules for TCP)",
                          abi >= 9 ? "by path, the window, audio and launcher only, until the window is up; then none"
                                   : "not limited by path until the window is up; then none",
                          tsync                               ? "all threads"
@@ -635,7 +678,7 @@ namespace sandbox
         std::string why;
         if (firstFilter().install(why))
             info("[sandbox] system calls: no programs, no new internet sockets, no sending to other addresses, "
-                 "no debugging other processes (seccomp, all threads)");
+                 "no debugging or signalling other processes (seccomp, all threads)");
         else missing.push_back("the system call filter (" + why + ")");
 
         g_active = missing.empty() || g_abi > 0;
@@ -643,9 +686,11 @@ namespace sandbox
         {
             std::string list;
             for (const std::string& m : missing) list += (list.empty() ? "" : "; ") + m;
-            warn("[sandbox] online play goes on without part of its sandbox: %s. If a packet took over the game, "
-                 "it could do more than it should (#213)", list.c_str());
-            kernel::postNotice({ "ONLINE PLAY IS NOT FULLY SANDBOXED", "This system lacks part of what the sandbox needs: see the log.", {} });
+            warn("[sandbox] %s goes on without part of its sandbox: %s. If the game were taken over, it could do more than "
+                 "it should (#213)", g_onlineSocket >= 0 ? "online play" : "the game", list.c_str());
+            // On the screen only online, where packets from others arrive: offline the log says it
+            if (g_onlineSocket >= 0)
+                kernel::postNotice({ "ONLINE PLAY IS NOT FULLY SANDBOXED", "This system lacks part of what the sandbox needs: see the log.", {} });
         }
         return missing.empty();
     }

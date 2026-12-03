@@ -149,8 +149,9 @@ open: it is the game's.
 SERVER_IP:31000 as "Name" ...; encrypted` near the top, and the game's Xbox LIVE menu opens. A
 line with "no online play" says why not. Just before it, on Linux, `[sandbox]` lines say what the
 game has locked itself out of (docs/multiplayer.md, "The sandbox"); on Windows a `[sandbox]
-Windows:` line, and once the first frame is up one that says the game is at low integrity. If something works offline but not online (no sound, a controller
-or an overlay missing), add `--no-sandbox` to the launch file once and note whether that changes it.
+Windows:` line, and once the first frame is up one that says the game is at low integrity. If
+something doesn't work that did before (no sound, a controller or an overlay missing), add
+`--no-sandbox` to the launch file once and note whether that changes it.
 
 ## 4. What to play
 

@@ -1,4 +1,4 @@
-// The sandbox an online game runs in, on Windows (#213): see sandbox.h. Applied by the game to
+// The sandbox the game runs in, on Windows (#213): see sandbox.h. Applied by the game to
 // itself, with no second process and nothing that needs an administrator:
 //
 // 1. lockDown(), before the first packet: a job object the game puts itself in, which starts no
@@ -10,7 +10,7 @@
 //    anywhere but the game's own folders (which it labels Low first), the user's registry, opening
 //    other programs' processes, and sending their windows input. The folders labelled Low are the
 //    ones the game writes in, never the player's folder as a whole: a file in mods/ replaces the
-//    disc's at the next start, which is offline and so outside the sandbox.
+//    disc's at every later start.
 //
 // What it doesn't limit: reading the user's files, and the network. Those need the game started
 // again inside an AppContainer (docs/multiplayer.md, "The sandbox").
@@ -40,6 +40,7 @@ namespace sandbox
         bool g_active = false;   // lockDown() ran
         bool g_windowUp = false; // windowUp() ran
         bool g_check = false;
+        bool g_online = false;                  // Plan::onlineSocket >= 0
         std::string g_mods;                     // Plan::mods, for the check
         std::vector<std::string> g_lowFolders; // Plan::write: labelled Low at step 2
         std::vector<std::string> g_lowFiles;   // Plan::writeFiles
@@ -198,6 +199,16 @@ namespace sandbox
             return ok;
         }
 
+        // Part of the sandbox that could not be set up: the log, and online the screen too
+        void missingPart(const std::string& what)
+        {
+            warn("[sandbox] %s goes on without part of its sandbox: %s. If the game were taken over, it could do more than it "
+                 "should (#213)",
+                 g_online ? "online play" : "the game", what.c_str());
+            if (g_online)
+                kernel::postNotice({ "ONLINE PLAY IS NOT FULLY SANDBOXED", "Part of the sandbox could not be set up: the log says what.", {} });
+        }
+
         void report(const std::string& what, bool done, DWORD error, const char* by)
         {
             if (done)
@@ -331,10 +342,13 @@ namespace sandbox
                 }
             }
             {
+                WSADATA wsa{}; // offline nothing has started Windows' sockets yet
+                const bool started = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
                 SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
                 const DWORD e = DWORD(WSAGetLastError());
                 notCovered("open an internet socket", s != INVALID_SOCKET, e);
                 if (s != INVALID_SOCKET) closesocket(s);
+                if (started) WSACleanup();
             }
             info("[sandbox] check: done");
         }
@@ -344,6 +358,7 @@ namespace sandbox
     {
         std::lock_guard guard(g_lock);
         g_check = plan.check;
+        g_online = plan.onlineSocket >= 0;
         g_mods = plan.mods;
         g_lowFolders = plan.write;
         g_lowFiles = plan.writeFiles;
@@ -363,10 +378,7 @@ namespace sandbox
         {
             std::string list;
             for (const std::string& m : missing) list += (list.empty() ? "" : "; ") + m;
-            warn("[sandbox] online play goes on without part of its sandbox: %s. If a packet took over the game, it could do more "
-                 "than it should (#213)",
-                 list.c_str());
-            kernel::postNotice({ "ONLINE PLAY IS NOT FULLY SANDBOXED", "Part of the sandbox could not be set up: the log says what.", {} });
+            missingPart(list);
         }
         return missing.empty();
     }
@@ -404,15 +416,11 @@ namespace sandbox
                     std::string list;
                     for (const std::string& m : failed) list += (list.empty() ? "" : ", ") + m;
                     // Lowered, the game could no longer write there: saves would fail. It stays as it is
-                    warn("[sandbox] online play goes on without part of its sandbox: the game stays at its integrity level, since "
-                         "it could not label the folders it writes in: %s (#213)",
-                         list.c_str());
-                    kernel::postNotice({ "ONLINE PLAY IS NOT FULLY SANDBOXED", "Part of the sandbox could not be set up: the log says what.", {} });
+                    missingPart("low integrity: the game stays at its level, since it could not label the folders it writes in: " + list);
                 }
                 else if (!lowerToLow(why))
                 {
-                    warn("[sandbox] online play goes on without part of its sandbox: low integrity (%s) (#213)", why.c_str());
-                    kernel::postNotice({ "ONLINE PLAY IS NOT FULLY SANDBOXED", "Part of the sandbox could not be set up: the log says what.", {} });
+                    missingPart("low integrity (" + why + ")");
                 }
                 else
                     info("[sandbox] window, audio and controllers are up: the game is at low integrity from here on");

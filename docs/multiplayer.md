@@ -687,9 +687,11 @@ takeover can't read the rest of the home folder, start a program or reach other 
 
 #### The sandbox (#213)
 
-Only while online play is on: offline there are no packets from anyone else, and nothing the
-sandbox could break should break offline play. Where it can't be set up, online play goes on with a
-warning in the log and on the screen (the maintainer, 2026-12-03). `runtime/sandbox.cpp` (Linux),
+Every start, offline too: what a game taken over online writes (saves, settings, the caches) is
+read by the next start, and an offline start outside the sandbox would undo it (the maintainer,
+2026-12-03; it was online only before). Where it can't be set up, the game goes on with a warning in
+the log, and online on the screen too. Offline the steps come at the same point of the start, and
+the network rules are simply that there is none. `runtime/sandbox.cpp` (Linux),
 `runtime/sandbox_windows.cpp`.
 
 **Linux**, applied by the game to itself, so it works the same from the AppImage, an installed
@@ -701,19 +703,20 @@ game, Steam or the Steam Deck. Two steps:
      their settings (`/usr`, `/etc`, `/sys`, ...) and the libraries the installed Vulkan layers name
      (the Steam overlay's, MangoHud), each file alone, and the player's folder. Read and write only
      where the game writes: saves, logs, achievements, screenshots, captures, the settings file, the
-     game's shader cache and the drivers' own. Not `mods`, nor a new folder beside it: a file there
-     replaces the disc's at the next start, which is offline (online play refuses mods) and so
-     outside the sandbox.
+     game's shader cache and the drivers' own. Not `install` (the installer puts the program and
+     the game's files there) nor `mods` (a file there replaces the disc's at every later start), nor
+     a new folder beside them. `--audio-dump`'s file is allowed alone.
      Devices: the GPU, sound, `/dev/input` and the controllers plugged in at start (`hidraw`); not
      `/dev` as a whole, since `/dev/uinput` would let a program type into other windows. The rest of
      the home folder can't be read, listed or written. No rule is given for anything that holds the
      home folder, whatever a link leads to (Fedora's `/run/host` is `/`).
    - **Network** (Landlock): no TCP from version 4 of Landlock; from version 10, UDP only to the
-     address the game's socket was connected to.
+     address the game's socket was connected to. Offline there is no socket, and none can be made.
    - **System calls** (seccomp, every thread): no starting a program (`execve`, `fork`, a `clone`
-     that isn't a thread), no new internet sockets, no `sendto` to an address, no debugging or
-     reading another process, no listening socket, no mounts, namespaces, kernel modules, BPF,
-     `io_uring` or `userfaultfd`. A refused call fails with `EPERM` (not a signal: libraries make
+     that isn't a thread), no new internet sockets nor local datagram ones, no `sendto` to an
+     address, no debugging or reading another process, no signals but to itself (`kill`, `tgkill`
+     and `pidfd_open` name its own process), no listening socket, no mounts, namespaces, kernel
+     modules, BPF, `io_uring` or `userfaultfd`. A refused call fails with `EPERM` (not a signal: libraries make
      some calls with every signal blocked, and a blocked signal from the filter ends the process).
    - **D-Bus**: the game is pointed at no bus. The session bus can start programs outside any
      sandbox (the service manager is on it), so SDL goes without it: the screen saver is no longer
@@ -731,7 +734,8 @@ line, adds itself. What each kernel has, and what the log says, is in the `[sand
 | 2, 3 | 5.19, 6.2 | renames between folders, truncating |
 | 4 | 6.7 | TCP |
 | 5 | 6.10 | devices' controls (`ioctl`) |
-| 6 | 6.12 | no signals to other processes |
+| 6 | 6.12 | no signals to other processes (the system call filter refuses them on any kernel) |
+| 8 | later | adding the threads already running |
 | 9 | later | local sockets by path (until step 2) |
 | 10 | later | UDP |
 
@@ -744,7 +748,7 @@ line, adds itself. What each kernel has, and what the log says, is in the `[sand
    Low, so after step 2 not from one the game wrote.
 2. Once the first frame is on the screen: the game labels the folders it writes in Low (saves,
    logs, achievements, screenshots, captures, the shader cache, `settings.ini`; not the player's
-   folder as a whole, nor `mods`) and lowers its own integrity level to Low. Windows then refuses
+   folder as a whole, which holds `install` and `mods`) and lowers its own integrity level to Low. Windows then refuses
    it writing anywhere else, the user's registry, opening other programs' processes and sending
    their windows messages or input. If a folder can't be labelled, the game stays as it is (saves
    would fail otherwise) and warns. The pipeline cache (`pipelines.bin`) moved into the `spirv`
@@ -758,14 +762,25 @@ What it does not cover:
   it sends to needs an administrator either way. The labelled folders stay Low, so other
   low-integrity programs can write in them too.
 - Before Landlock version 10, UDP: a game taken over can still send over its one socket to any
-  address with `sendmsg`, whose address a system call filter can't read.
-- Before step 2, connections to local sockets (by path only from Landlock version 9). No match
-  traffic arrives before then: a session is joined through the menus.
+  address, with `sendmsg` or by connecting it again, whose addresses a system call filter can't
+  read. Before version 4, TCP to anywhere the same way, over that socket's copy.
+- Before step 2, connections to local sockets: by path from Landlock version 9 only to the window,
+  audio and launcher, before that to any; in the abstract namespace to any, on every kernel. An X
+  server may listen on nothing else (gamescope's), and the X library doesn't fall back to the path
+  when the abstract one is refused, so the window would not open. No match traffic arrives before
+  step 2 (a session is joined through the menus); what is read before it is the game's own files
+  and the caches (the pipeline cache is handed to the GPU's driver as the game starts).
+- Harmless, as far as is known: a pair of connected local sockets (`socketpair`), a name in the
+  abstract namespace bound but not listened on, and a socket for the kernel's device notices, which
+  only the kernel can send on.
 - What the game is already connected to: the window system (on an X11 desktop, a program with a
   connection to it can type into other windows; Wayland doesn't let it), the audio server (it can
   record) and RecompLauncher.
-- What it is allowed: saves, settings and the caches can be changed, and the next start reads
-  them, offline without a sandbox; the system's files that anyone can read.
+- What it is allowed: saves, settings and the caches can be changed, and the next start reads them
+  (inside the sandbox too); the system's files that anyone can read.
+- Without D-Bus, on any start: the screen saver isn't held off that way (Wayland's own way and
+  gamescope still work), and input methods that run over D-Bus (IBus, Fcitx) don't reach the game's
+  text entry; typing plain letters works.
 
 `--sandbox-check` makes the game act as one taken over would and log what stopped each step;
 `--no-sandbox` turns it off, to find out whether it is what breaks something (docs/testing.md).
