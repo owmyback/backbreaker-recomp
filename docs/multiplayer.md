@@ -144,10 +144,12 @@ They do have to take their steps at the same rate, which on the console was alwa
 the host sends a frame for each step and the client plays one back for each of its own. In the
 first match between two people (a PC at 60 fps hosting a Steam Deck at 30) the client fell behind
 and then caught up in jumps, as the rules above for frames that wait say it would. So online
-sessions run at 30 frames a second on both machines whatever the players chose: from the moment a
-session is made or joined (the lobby, then the match) until it is deleted, the runtime holds the
-game at 30, and the player's own rate comes back after (`runtime/frame_rate.cpp`). The log says
-so: `[game] 30 fps while in an online session`. Both at 60 might work, but it is untested, a
+sessions take 30 gameplay steps a second on both machines whatever the players chose: from the
+moment a session is made or joined (the lobby, then the match) until it is deleted, the runtime
+sets the game's tick to 1/30 s, and the player's own comes back after (`runtime/frame_rate.cpp`).
+The screen keeps the player's rate: at 60 every other frame takes a step, at full speed, and the
+menus, the lobby and what the player does are drawn at 60. The log says so: `[game] gameplay steps
+at 30 a second while in an online session`. Both stepping at 60 might work, but it is untested, a
 machine that can't keep it would fall behind the same way, and players at either rate can play
 each other this way.
 

@@ -264,11 +264,21 @@ service is `tests/tampering_service.py`, whose relay sends every match packet tw
 in seven and adds packets of its own: the run passes when both games' logs count those as
 dropped before the game saw them and the match reached its kickoff all the same.
 `ONLINE_TEST_PYTHON` names a Python that has the `cryptography` package when the system's doesn't.
+`ONLINE_TEST_HOST_FPS=60` and `ONLINE_TEST_CLIENT_FPS=60` start either copy at 60 frames a second
+(both must still step at 30 in the session), and `ONLINE_TEST_CLIENT_FLAGS` gives the second copy
+more options (`--online-catch-up 0` for the game's own catch-up rule).
 It prints one line per check
 (hosted, found, joined, started, match traffic heard on both sides, both ran to the end) and leaves
 the logs, the game's own network trace (`--game-log`) and two screenshots of each copy in the folder it
 names. BUILD_DIR may also be the `bin` folder of a game an online test installer built
 (docs/test-match.md), which has no CMake cache: its program is checked for online play instead.
+
+**A slow machine.** `BB_TEST_PRESENT_INTERVAL=3` (or `4`) holds every frame for three (four)
+vblanks of the guest's 60 Hz, so the game makes 20 (15) frames a second on any machine. Every ten
+seconds the log then says how many gameplay steps the game took, from its own count (the game
+object's +164): `[game] test: 300 gameplay steps in 10.0 s of 1/30 s each: 100% speed`. Run once
+as it is and once with `--console-frame-clamp` to see what the game clock's 1/15 s does
+(docs/runtime.md, "Frame rate").
 
 **The sandbox** the game runs in at every start (#213, docs/multiplayer.md, "The sandbox"): each
 copy in `scripts/online_test.sh` is in it, and the script checks that both logs say so. `--sandbox-check`

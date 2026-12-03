@@ -145,9 +145,9 @@ Start the game with that file; options after its name go to the game too (`./pla
 (an `online-record-*.bin` per run, about 7 MB a match). On Windows leave the console window
 open: it is the game's.
 
-**The frame rate.** Both games must run a match at the same rate, and the game now holds online
-sessions at 30 frames a second by itself. Test installers built before that (be78a51 and e12b9df
-among them) don't: a game at 60 (the default in a window) hosting or joining one at 30 falls
+**The frame rate.** Both games must take a match's steps at the same rate, and the game now
+takes 30 a second in online sessions by itself (the screen keeps its 60). Test installers built
+before that (be78a51 and e12b9df among them) don't: a game at 60 (the default in a window) hosting or joining one at 30 falls
 behind and catches up in jumps. With one of those, add `--fps 30` to the end of the launch file's
 command on every player's machine (or after the file's name, with the `"$@"` or `%*` above).
 

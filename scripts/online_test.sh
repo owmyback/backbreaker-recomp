@@ -23,8 +23,9 @@
 #
 # Each copy records the match datagrams it receives (--online-record, in OUT/host/logs and
 # OUT/client/logs): tests/fuzz/datagram_check_test.cpp reads those files.
-# ONLINE_TEST_HOST_FPS=60: the first copy starts at 60 frames a second (--fps), and must play the
-# session at 30 like the second (runtime/frame_rate.cpp).
+# ONLINE_TEST_HOST_FPS=60: the first copy starts at 60 frames a second (--fps), and must step at 30
+# in the session like the second (runtime/frame_rate.cpp). ONLINE_TEST_CLIENT_FPS=60: the second
+# does. ONLINE_TEST_CLIENT_FLAGS: more options for the second copy (--online-catch-up 0, say).
 # ONLINE_TEST_CAPTURE=DIR: each copy also writes DIR/host.capture or DIR/client.capture 40 seconds
 # before its end, in the match, and the datagrams it is given after that to .seeds/ beside it
 # (--fuzz-capture, for tests/fuzz; #214). A capture holds the game's memory: keep it in .local/.
@@ -65,6 +66,8 @@ cp -r game/saves "$OUT/client/saves"
 PYTHON=${ONLINE_TEST_PYTHON:-python3}
 hostflags=""
 [ -n "${ONLINE_TEST_HOST_FPS:-}" ] && hostflags="--fps $ONLINE_TEST_HOST_FPS"
+clientflags="${ONLINE_TEST_CLIENT_FLAGS:-}"
+[ -n "${ONLINE_TEST_CLIENT_FPS:-}" ] && clientflags="$clientflags --fps $ONLINE_TEST_CLIENT_FPS"
 "$PYTHON" -c 'import cryptography' 2>/dev/null ||
     { echo "$PYTHON has no 'cryptography' package, which the session service needs (pip install cryptography, or set ONLINE_TEST_PYTHON)" >&2; exit 2; }
 service_script=tools/session_service.py
@@ -105,7 +108,7 @@ if [ $mode = quick ] || [ $mode = tamper ]; then
     run host Hosty "$menu,a@50,left@85,a@88$(presses 93 $((total - 10)))" "$total" "$hostflags" &
     first=$!
     sleep $delay
-    run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "" &
+    run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "$clientflags" &
     wait $first $!
 else
     if [ $mode = private ]; then
@@ -137,7 +140,7 @@ else
         echo "ok    the service's list names the first copy's match"
         left=$((total - (SECONDS - started)))
         # Custom Match, Search, then Join on the one match in the Hosted Games table
-        run client Clienty "$menu,down@50,a@53,a@60,a@68,right@82,a@85$(presses 90 $((left - 10)))" "$left" "" &
+        run client Clienty "$menu,down@50,a@53,a@60,a@68,right@82,a@85$(presses 90 $((left - 10)))" "$left" "$clientflags" &
     else
         code=
         for _ in $(seq 240); do
@@ -154,9 +157,9 @@ else
         # Start is the second copy's only press before the lobby: the invitation takes it there
         left=$((total - (SECONDS - started)))
         if [ $mode = late ]; then
-            run client Friendy "a@20,right@52,a@55$(presses 60 $((left - 10)))" "$left" "--online-join $code@30" &
+            run client Friendy "a@20,right@52,a@55$(presses 60 $((left - 10)))" "$left" "$clientflags --online-join $code@30" &
         else
-            run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "--online-join $code" &
+            run client Friendy "a@20,right@40,a@43$(presses 48 $((left - 10)))" "$left" "$clientflags --online-join $code" &
         fi
     fi
     wait $first $!
@@ -186,7 +189,10 @@ else
 fi
 check host.log '\[session\] hosting session' "the first copy hosts"
 if [ "${ONLINE_TEST_HOST_FPS:-}" = 60 ]; then
-    check host.log '\[game\] 30 fps while in an online session' "the first copy, started at 60 fps, plays the session at 30"
+    check host.log '\[game\] gameplay steps at 30 a second while in an online session' "the first copy, started at 60 fps, steps at 30 in the session"
+fi
+if [ "${ONLINE_TEST_CLIENT_FPS:-}" = 60 ]; then
+    check client.log '\[game\] gameplay steps at 30 a second while in an online session' "the second copy, started at 60 fps, steps at 30 in the session"
 fi
 if [ $mode = quick ] || [ $mode = tamper ]; then
     check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"

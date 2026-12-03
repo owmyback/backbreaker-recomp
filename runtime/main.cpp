@@ -494,6 +494,8 @@ int main(int argc, char** argv)
             gpu::render::disable();
         else if (a == "--resolution-scale" && i + 1 < argc)
             scaleArg = std::atoi(argv[++i]);
+        else if (a == "--console-frame-clamp")
+            frame_rate::consoleFrameClamp(); // a slow frame counts as 1/30 s, as on the console: slow motion below 30 fps
         else if (a == "--fps" && i + 1 < argc)
         {
             fpsArg = std::atoi(argv[++i]);

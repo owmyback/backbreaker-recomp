@@ -13,6 +13,8 @@
 #define __imp__sub_8215B710 __imp__sub_8215B778
 #define sub_8223E118 sub_8223EAB0 // same; saved_audibles.cpp
 #define __imp__sub_8223E118 __imp__sub_8223EAB0
+#define sub_82258A90 sub_8225A5C8 // same; frame_rate.cpp
+#define __imp__sub_82258A90 __imp__sub_8225A5C8
 #define sub_82274628 sub_82275FA0 // same; frame_rate.cpp
 #define __imp__sub_82274628 __imp__sub_82275FA0
 #define sub_82292AF8 sub_82294CF0 // same; saved_audibles.cpp
@@ -27,6 +29,8 @@
 #define __imp__sub_8237E7F8 __imp__sub_82385BF0
 #define sub_823A9FC0 sub_823B3DD0 // same; saved_audibles.cpp
 #define __imp__sub_823A9FC0 __imp__sub_823B3DD0
+#define sub_823F8F68 sub_824041F8 // same; frame_rate.cpp
+#define __imp__sub_823F8F68 __imp__sub_824041F8
 #define sub_8240F1B8 sub_8241A458 // same; debug/thread_times.cpp
 #define __imp__sub_8240F1B8 __imp__sub_8241A458
 #define sub_8241A410 sub_824256B0 // same; frame_rate.cpp

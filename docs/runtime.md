@@ -1098,18 +1098,36 @@ now counts as what it took, up to the clamp.
 
 Measured over the Exhibition route at 60: 60 PhysX steps a second of 1/60 s each, adding up to
 1.000 s of game time per second, as at 30. A frame that runs late (the game clock's time above
-1/60 s) gets two steps, so a dip below 60 fps keeps the game's speed. Below 30 fps the clamp
-slows the game, as on the console.
+1/60 s) gets two steps, so a dip below 60 fps keeps the game's speed.
 
-**Online sessions run at 30** on both machines, whatever the setting: from the moment one is made
-or joined until it is deleted, the swap gets the game's own interval again and the game object's
-tick is set back to 1/30 s, and both return to 60 after. Both are read every frame, so the change
-takes effect at the next one. Why: docs/multiplayer.md, "How a match is played over the network".
+**Below 30 fps.** The game clock's advance (sub_823F8F68, once a frame) counts a frame as at most
+1/30 s. On the console that kept a slow frame to one step, and the game ran in slow motion below
+30 fps: the Deck at 26 fps played at 87% speed (#146). Online, a slow host slowed the match for
+both players. Now a frame counts its own time up to 1/15 s, so a frame that took two steps' time
+gets two (four at 60), and the game keeps its speed down to 15 fps. 1/15 s keeps a slow frame to
+two steps, so a machine slow because of the steps themselves doesn't fall further behind with each
+frame. A step still sees the tick as its time: before each one the match update (sub_82277110)
+sets the clock's delta to the tick, and puts the frame's back after the last. Code outside the
+steps (the camera, animation, the menus) reads the frame's time from the clock (sub_823F8EC0,
+called from 430 places), so it keeps the same speed. The clock's advance also smooths a value
+toward a target by the frame's time (the floats at 0x829DD62C), and that is worked out again with
+the frame's own time. The log says so the first time: `[game] a frame took 48.2 ms: the game
+clock counts it as 48.2 ms, not the console's 33.3`. `--console-frame-clamp` keeps the console's
+way. A test can make every frame slow with `BB_TEST_PRESENT_INTERVAL=3` (20 fps) or `4` (15).
+
+**Online sessions step at 30** on both machines, whatever the setting: from the moment one is made
+or joined until it is deleted, the game object's tick is set back to 1/30 s, and to 1/60 s after.
+The tick is read every frame, so the change takes effect at the next one. The swap keeps the
+player's interval: the simulation runs on the game clock, not on the swaps, so at 60 frames a
+second every other frame takes a step and the game keeps its speed (two games on one PC, both at
+60, in a match: 60 frames a second, and by the game's own count 300 steps in each 10 seconds of
+play). Why: docs/multiplayer.md, "How a match is played over the network".
 
 Code that counts ticks rather than time runs twice as fast at 60. Tackle Alley's between-attempts
 sequence raced a time-based fade that way and never finished (#139, fixed: "Fixes to the game's own
-code"). Not covered yet: other code with its own idea of 30 Hz. The constant 1/30 (0x8200E744) is used in
-about 50 functions, mostly as a clamp on a frame's time. One forces 1/30 into an update in
+code"). Not covered yet: other code with its own idea of 30 Hz. The constant 1/30 (0x8200E744) is
+read in 33 functions: the clock's clamp, the game object's tick, defaults and rates. Apart from
+the clock's, none was found clamping the frame's time. One forces 1/30 into an update in
 sub_82277110 while the byte 0x82C75097 is set. The code only ever clears that byte and nothing
 points at it, so it looks unused, and it was 0 throughout the route and a play-test. Above 60
 fps would need a faster guest vblank (`runtime/gpu/`, 60 Hz) and a matching tick.
