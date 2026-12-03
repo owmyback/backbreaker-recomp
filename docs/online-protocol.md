@@ -1,4 +1,4 @@
-# The session service's protocol, version 2
+# The session service's protocol, version 3
 
 What a game says to the session service and what it hears back (roadmap phase 12, #223;
 docs/multiplayer.md has the design and the reasons). The runtime's side is `runtime/online/`, the
@@ -6,7 +6,8 @@ service is `tools/session_service.py` with `tools/online_noise.py`, and `tests/`
 (docs/testing.md).
 
 Version 1, the LAN proof, had no encryption. In version 2 a game and the service make a handshake
-and everything after it is sealed. What it gives:
+and everything after it is sealed. Version 3 adds bans: a refusal that says so, and a welcome
+that says what the game is kept from ("Bans"). What it gives:
 
 - **The game knows it talks to the service.** It is given the service's public key beforehand (a
   setting), and believes nobody who doesn't hold the secret half.
@@ -76,9 +77,11 @@ with random keys, and the two-copy test, where two games really connect.
   characters).
 - **The answer's payload**: a first byte 0 (welcome), then u32 the index the game's packets must
   carry, u32 the game's virtual address, u64 its XUID as the service computed it (the game
-  compares it with its own); or a first byte that says why not: 2 the service is full, 3 the name,
-  4 the game's online code is older than the service takes, then u16 the revision it wants, 5 too
-  many games are connected from the game's address.
+  compares it with its own), u8 limits and u16 days: limits bit 0 set means the game is kept
+  out of matches with strangers, for that many more days (0xFFFF: for good). Or a first byte
+  that says why not: 2 the service is full, 3 the name, 4 the game's online code is older than
+  the service takes, then u16 the revision it wants, 5 too many games are connected from the
+  game's address, 6 the game is banned, then u16 the days left (0xFFFF: for good).
   Refusals are encrypted like a welcome: only the service can refuse a game.
 - **A game is a client from its first packet**, not from the answer. Someone who recorded a
   handshake can send it again and get an answer, but can't read it; only the game that made the
@@ -264,7 +267,49 @@ secret key is in a file only its owner can read (`--key-file`; the service refus
 that others can read). Once a minute, when there was anything to count, it logs a line of
 numbers and no names: games and sessions, hellos, handshakes welcomed, refused and ignored,
 packets relayed and dropped, packets that named no game or did not open, and requests over a
-game's rate. That line is where a flood shows.
+game's rate. That line is where a flood shows. The ban list, if there is one, is the only other
+file it reads ("Bans").
+
+## Bans
+
+Who is banned is decided by a person (docs/multiplayer.md, "Moderation"); the service enforces
+it. With `--ban-file FILE` it reads the list at the start, and again within a second whenever
+the file changes. The format, one ban to a line (`#` begins a comment):
+
+    # identity                       scope     added      until      reason
+    3f0c9d2a51e7b6480d1f2c3b4a596877 strangers 2026-12-03 2027-01-03 framing
+    a1b2c3d4e5f60718293a4b5c6d7e8f90 all       2026-12-03 never      conduct
+
+- **identity**: 16 bytes of BLAKE2b over `bb-online identity` and the game's public key, as
+  32 lowercase hexadecimal digits. Not the XUID: 48 bits are few enough that someone could make
+  a key with another player's XUID, and a ban for what they did would hit that player too.
+- **scope**: `strangers` keeps the game out of Quick Match and the list both ways: its searches
+  find nothing, nobody's search finds its sessions, and none of them is listed. Friend codes
+  still work, to and from it. `all`: the service doesn't take the game at all (refusal 6).
+- **added**, **until**: days, UTC. The ban ends as `until` begins; `never` for one without an end.
+  A game is told how many days are left, the last one counted.
+- **reason**: one word (lowercase letters, digits, `-`). Nothing else goes in the file: no
+  names, addresses or notes.
+
+A change reaches the games already connected: one banned altogether is dropped (it is refused
+with the reason when it tries again), and a ban from strangers starts or ends at once. Once a
+minute the service also checks again for bans that ended.
+
+A ban never lapses because the file went wrong: if it is gone, can't be read, can be written by
+others than its owner, or has a line that is not a ban, the service keeps the list it had and
+says so in its log. At the start, such a file stops the service.
+
+`tools/ban.py` is the way to change it:
+
+    tools/ban.py FILE add GAME --reason WORD (--days N | --for-good) [--strangers]
+    tools/ban.py FILE remove GAME
+    tools/ban.py FILE list [--all]
+    tools/ban.py FILE prune
+
+`GAME` is the identity, or the game's public key (64 hexadecimal digits). `--days N` runs to the
+end of the Nth day after today. The tool takes a lock (`FILE.lock`), writes the file whole or not
+at all, keeps it readable by the service and writable by its owner only, and refuses to touch a
+file with a line that is not a ban.
 
 ## The "who's hosting" list
 
@@ -273,7 +318,7 @@ seconds, as JSON, whole or not at all (it writes `FILE.part` and renames it). It
 the service gives to anyone who is not a game with a handshake behind it, and the service still
 listens to nothing but its UDP socket: a web server serves the file.
 
-    {"updated":1796235794,"protocol":2,"matchmaking":true,"online":1,"playing":0,
+    {"updated":1796235794,"protocol":3,"matchmaking":true,"online":1,"playing":0,
      "matches":[{"host":"Hosty","ranked":false,"players":1,"slots":2,"minutes":0,"code":"DAMMGP"}]}
 
 - `updated` is the time it was written (Unix seconds): a reader that sees an old one knows the
@@ -298,7 +343,7 @@ says so when the list is more than a minute old.
     pip install cryptography          # or the system's python3-cryptography
     tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N]
                              [--list-file FILE] [--no-matchmaking] [--max-games N]
-                             [--max-per-address N] [--verbose]
+                             [--max-per-address N] [--ban-file FILE] [--verbose]
 
 It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
 (`session_service.key` in the current folder) and prints the public half:
@@ -318,11 +363,14 @@ the day it is, in `packaging/service`:
 - **`backbreaker-session.service`**, a systemd unit. The service runs as a user that exists only
   while it runs, with no privileges and no way to get any, sees the system read-only and nobody's
   home, writes to two directories (its key in `/var/lib/backbreaker-session`, the list in
-  `/run/backbreaker-session`), may open IPv4 sockets only and bind its one UDP port only, is
+  `/run/backbreaker-session`), reads its ban list from the first (root writes it with
+  `ban.py`), may open IPv4 sockets only and bind its one UDP port only, is
   limited to 512 MB, 16 tasks and one processor, and may not make memory that is both writable
   and executable. `systemd-analyze security` rates it 1.2 ("OK"). It needs
-  `session_service.py` and `online_noise.py` in `/opt/backbreaker-session` and Python's
-  `cryptography` package. The service itself refuses to start as root.
+  `session_service.py`, `online_noise.py` and `ban.py` in `/opt/backbreaker-session` and
+  Python's `cryptography` package. The service itself refuses to start as root. It runs with
+  `--no-matchmaking` (friend codes only) until Quick Match may open (docs/multiplayer.md,
+  "Moderation").
 - **`nftables.conf`**: everything closed but the game's port, the page and SSH, and at most 400
   packets a second from one address to the game's port; an address over that is dropped for a
   minute before its packets reach the service.
@@ -343,5 +391,5 @@ loop in a compiled language, is the answer if that ever happens in practice, and
 doesn't change for either.
 
 To update a running instance: stop it (connected games notice within ten seconds, try again by
-themselves and, when the new one answers, have to make their sessions anew), replace the two
+themselves and, when the new one answers, have to make their sessions anew), replace the three
 files, start it. The key file stays; a new key would be a new service to every game.

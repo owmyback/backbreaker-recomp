@@ -57,7 +57,11 @@ namespace
     enum : uint8_t { kRequest = 2, kData = 3, kPing = 4, kBye = 5, kEcho = 6 };
     enum : uint8_t { kReply = 1, kDataIn = 2, kPong = 3 };
     // The first byte of a handshake's answer; kRefusedProtocol is the unencrypted refusal's reason
-    enum : uint8_t { kWelcome = 0, kRefusedProtocol = 1, kRefusedFull = 2, kRefusedName = 3, kRefusedUpdate = 4, kRefusedAddress = 5, kRefusedIdentity = 0xFE };
+    enum : uint8_t { kWelcome = 0, kRefusedProtocol = 1, kRefusedFull = 2, kRefusedName = 3, kRefusedUpdate = 4, kRefusedAddress = 5,
+                     kRefusedBanned = 6, kRefusedIdentity = 0xFE };
+    // What a welcome's limits byte can say: kept out of matches with strangers (a ban of that scope)
+    constexpr uint8_t kLimitStrangers = 0x01;
+    constexpr uint16_t kForGood = 0xFFFF; // the days left of a ban without an end
 
     constexpr size_t kHelloSize = 32, kCookieSize = 16;
     constexpr size_t kHeaderOut = 13; // type, u32 index, u64 counter: what the game sends
@@ -122,6 +126,7 @@ namespace
     uint8_t g_receiveKey[32];
     noise::ReplayWindow g_window;
     bool g_toldRefusal = false;
+    uint8_t g_limits = 0; // the latest welcome's (socket thread only)
 
     std::mutex g_sendLock; // what seals this game's packets: any thread sends
     uint8_t g_sendKey[32];
@@ -157,7 +162,7 @@ namespace
     std::set<uint32_t> g_peers;
     uint32_t g_nextSeq = 1;
     uint8_t g_refused = 0;
-    uint16_t g_minRevision = 0;
+    uint16_t g_refusedDetail = 0; // after an update refusal the revision wanted, after a ban the days left
     uint64_t g_dropped = 0;
     std::function<void(bool)> g_onChange;
 
@@ -464,12 +469,17 @@ namespace
         g_init.clear();
     }
 
-    void refuse(uint8_t reason, uint16_t minRevision = 0)
+    void refuse(uint8_t reason, uint16_t detail = 0)
     {
         std::lock_guard guard(g_lock);
         g_refused = reason;
-        g_minRevision = minRevision;
+        g_refusedDetail = detail;
         g_changed.notify_all();
+    }
+
+    std::string banLength(uint16_t days)
+    {
+        return days == kForGood ? "for good" : "for " + std::to_string(days) + (days == 1 ? " more day" : " more days");
     }
 
     void handle(const uint8_t* p, size_t n, Clock::time_point now)
@@ -515,7 +525,7 @@ namespace
                 std::vector<uint8_t> payload;
                 noise::Keys keys;
                 if (!g_handshake->read(p + 1, n - 1, payload, keys)) break; // not from the holder of the service's key
-                if (payload.size() == 17 && payload[0] == kWelcome) // u32 index, u32 address, u64 XUID
+                if (payload.size() == 20 && payload[0] == kWelcome) // u32 index, u32 address, u64 XUID, u8 limits, u16 days
                 {
                     if (get64(payload.data() + 9) != g_xuid)
                     {
@@ -536,6 +546,16 @@ namespace
                     forgetPairs();
                     g_window = noise::ReplayWindow();
                     g_address = get32(payload.data() + 5);
+                    if (const uint8_t limits = payload[17]; limits != g_limits)
+                    {
+                        // Said when it changes: at the first connection, or when a ban began or ended
+                        if (limits & kLimitStrangers)
+                            warn("[online] the session service keeps this game out of matches with strangers (Quick Match, the hosting list) %s, "
+                                 "by its moderators' decision; friend codes still work", banLength(get16(payload.data() + 18)).c_str());
+                        else
+                            info("[online] the session service no longer keeps this game out of matches with strangers");
+                        g_limits = limits;
+                    }
                     beginAgain(Link::Up);
                     g_toldRefusal = false;
                     g_lastHeard = now;
@@ -612,17 +632,24 @@ namespace
             }
             if (g_link != Link::Up)
             {
-                bool refused;
+                uint8_t reason;
+                uint16_t detail;
                 {
                     std::lock_guard guard(g_lock);
-                    refused = g_refused != 0;
+                    reason = g_refused;
+                    detail = g_refusedDetail;
                 }
+                const bool refused = reason != 0;
                 // A refusal after the first connection (the service now wants a newer game, or is
                 // full): say it once, and ask again only now and then
                 if (refused && g_wasUp && !g_toldRefusal)
                 {
                     g_toldRefusal = true;
-                    warn("[online] the session service does not take this game back (reason %u): not connected", unsigned(g_refused));
+                    if (reason == kRefusedBanned)
+                        warn("[online] the session service has banned this game %s, by its moderators' decision: not connected",
+                             banLength(detail).c_str());
+                    else
+                        warn("[online] the session service does not take this game back (reason %u): not connected", unsigned(reason));
                 }
                 if (now - lastKnock >= (refused ? kSilence : kHelloEvery))
                 {
@@ -754,7 +781,7 @@ bool start(const Config& config)
     std::unique_lock lock(g_lock);
     g_changed.wait_until(lock, deadline, [] { return g_address.load() != 0 || g_refused != 0; });
     const uint8_t refused = g_refused;
-    const uint16_t minRevision = g_minRevision;
+    const uint16_t detail = g_refusedDetail;
     lock.unlock();
     if (const uint32_t a = g_address.load(); a && !refused)
     {
@@ -770,7 +797,10 @@ bool start(const Config& config)
              "Update the game.", config.server.c_str(), kProtocol);
     else if (refused == kRefusedUpdate)
         warn("[online] the session service at %s takes only a newer game than this one (its online code is revision %u, the service wants %u): "
-             "no online play. Update the game.", config.server.c_str(), kRevision, minRevision);
+             "no online play. Update the game.", config.server.c_str(), kRevision, detail);
+    else if (refused == kRefusedBanned)
+        warn("[online] the session service at %s has banned this game %s, by its moderators' decision: no online play", config.server.c_str(),
+             banLength(detail).c_str());
     else if (refused == kRefusedIdentity)
         warn("[online] no online play: the handshake with the session service at %s could not be made (the service's key, or this game's identity)",
              config.server.c_str());

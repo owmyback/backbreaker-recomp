@@ -88,7 +88,7 @@ class Player:
         payload, self.key_out, self.key_in = init.read(got[0][1:])
         self.test.plain.append(payload)
         if payload[0] == ss.A_WELCOME:
-            _, self.index, self.vaddr, xuid = struct.unpack('>BIIQ', payload)
+            _, self.index, self.vaddr, xuid, self.limits, self.days = struct.unpack('>BIIQBH', payload)
             self.test.assertEqual(xuid, self.xuid)
             self.sent, self.window = 0, noise.ReplayWindow()
             if confirm:
@@ -1094,6 +1094,214 @@ class ServiceTest(unittest.TestCase):
             for packet in kept:
                 self.assertNotIn(address, packet)
                 self.assertNotIn(address[::-1], packet)
+
+
+    # ---- bans ----
+    def ban_file(self, *lines, mode=0o644):
+        """The service reads a ban file holding these lines; the wall clock is 2026-12-03 12:00 UTC."""
+        if not hasattr(self, 'ban_path'):
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            self.ban_path = os.path.join(folder.name, 'bans')
+            self.ban_stamp = 10 ** 18
+            self.service.bans = ss.BanList(self.ban_path, self.service.log)
+            self.service.wall = lambda: self.wall
+            self.wall = DEC_3 + 12 * 3600
+        with open(self.ban_path, 'w') as f:
+            f.write(''.join(line + '\n' for line in lines))
+        os.chmod(self.ban_path, mode)
+        self.ban_stamp += 10 ** 9  # a new time for each version, however fine the file system's clock
+        os.utime(self.ban_path, ns=(self.ban_stamp, self.ban_stamp))
+        self.service.check_bans()
+
+    def test_a_banned_game_is_refused_and_told_for_how_long(self):
+        p, forever, free = (self.player(n, hello=False) for n in ('Banned', 'Gone', 'Free'))
+        self.ban_file(ban_line(p, 'all', '2026-12-13'), ban_line(forever, 'all', 'never'))
+        self.assertEqual(p.hello(), struct.pack('>BH', ss.A_BANNED, 10))
+        self.assertEqual(forever.hello(), struct.pack('>BH', ss.A_BANNED, ss.FOR_GOOD))
+        self.assertEqual((len(self.service.by_index), len(self.service.pending)), (0, 0))
+        self.assertEqual(self.service.stats['refused'], 2)
+        free.hello()
+        self.assertEqual((free.limits, free.days), (0, 0))
+        self.wall += 9 * ss.DAY
+        self.assertEqual(p.hello(), struct.pack('>BH', ss.A_BANNED, 1), 'the last day counts')
+        self.wall += 12 * 3600
+        self.assertEqual(p.hello()[0], ss.A_WELCOME, 'the ban ends as its day begins')
+
+    def test_a_ban_names_the_whole_key_not_the_xuid(self):
+        p = self.player('Banned', hello=False)
+        self.ban_file(ban_line(p, 'all', 'never'))
+        other = self.player('Other', hello=False)
+        self.assertEqual(other.hello()[0], ss.A_WELCOME)
+        self.assertEqual(len(ss.identity_of(noise.public_bytes(p.key))), 32)
+
+    def test_a_ban_from_strangers_keeps_its_game_out_of_search_and_the_list_but_not_codes(self):
+        kept = self.player('Kept', hello=False)
+        self.ban_file(ban_line(kept, 'strangers', '2026-12-10'))
+        self.assertEqual(kept.hello()[0], ss.A_WELCOME)
+        self.assertEqual((kept.limits, kept.days), (ss.LIMIT_STRANGERS, 7))
+        host = self.player('Hosty')
+        host_sid = host.create()
+        self.assertEqual(kept.search(), [], 'it finds no stranger')
+        kept_sid = kept.create()
+        looker = self.player('Looker')
+        self.assertEqual([r['id'] for r in looker.search()], [host_sid], 'and no stranger finds it')
+        self.assertEqual([m['host'] for m in self.service.listing(0)['matches']], ['Hosty'])
+        # A friend who has its code still plays it, and it still plays a friend
+        code = kept.request(ss.OP_CODE, kept_sid)[1]
+        status, reply = looker.request(ss.OP_RESOLVE, code)
+        self.assertEqual((status, parse_results(reply, 1)[0]['id']), (ss.OK, kept_sid))
+        self.assertEqual(looker.request(ss.OP_JOIN, kept_sid)[0], ss.OK)
+        kept.request(ss.OP_LEAVE, kept_sid)
+        code = host.request(ss.OP_CODE, host_sid)[1]
+        self.assertEqual(kept.request(ss.OP_RESOLVE, code)[0], ss.OK)
+        self.assertEqual(kept.request(ss.OP_JOIN, host_sid)[0], ss.OK)
+
+    def test_a_changed_ban_file_reaches_the_games_already_connected(self):
+        host, guest, sid = self.pair()
+        quiet = self.player('Quiet')
+        self.ban_file()
+        self.assertEqual(len(quiet.search()), 0)  # the session is full
+        self.ban_file(ban_line(host, 'all', 'never'))
+        self.assertNotIn(host.index, self.service.by_index, 'dropped')
+        self.assertNotIn(sid, self.service.sessions, 'and its session with it')
+        self.assertEqual(host.hello(), struct.pack('>BH', ss.A_BANNED, ss.FOR_GOOD), 'told why when it tries again')
+        open_sid = guest.create()
+        self.ban_file(ban_line(host, 'all', 'never'), ban_line(quiet, 'strangers', '2026-12-31'))
+        self.assertEqual(quiet.search(), [])
+        self.ban_file(ban_line(host, 'all', 'never'))
+        self.assertEqual([r['id'] for r in quiet.search()], [open_sid], 'a lifted ban counts at once')
+
+    def test_a_ban_that_ends_lets_a_connected_game_back_to_strangers(self):
+        kept = self.player('Kept', hello=False)
+        self.ban_file(ban_line(kept, 'strangers', '2026-12-04'))
+        kept.hello()
+        host = self.player('Hosty')
+        sid = host.create()
+        self.assertEqual(kept.search(), [])
+        self.wall += ss.DAY
+        self.now += 61
+        host.ping(), kept.ping()  # neither expires meanwhile
+        self.service.check_bans()
+        self.assertEqual([r['id'] for r in kept.search()], [sid])
+
+    def test_a_ban_file_that_went_wrong_leaves_the_bans_as_they_were(self):
+        p = self.player('Banned', hello=False)
+        self.ban_file(ban_line(p, 'all', 'never'))
+        self.ban_file('', mode=0o666)  # others could write it: not read
+        self.assertEqual(p.hello()[0], ss.A_BANNED)
+        os.chmod(self.ban_path, 0o644)  # put right, and nothing else changed
+        self.service.check_bans()
+        self.assertEqual(p.hello()[0], ss.A_WELCOME, 'read once it is put right')
+        self.ban_file(ban_line(p, 'all', 'never'))
+        self.ban_file(ban_line(p, 'all', 'nevermore'))  # a garbled line: the whole file waits
+        self.assertEqual(p.hello()[0], ss.A_BANNED)
+        os.unlink(self.ban_path)
+        self.service.check_bans()
+        self.assertEqual(p.hello()[0], ss.A_BANNED, 'gone: the bans read before stay')
+        self.ban_file('# nobody')
+        self.assertEqual(p.hello()[0], ss.A_WELCOME, 'a good file that lifts it does')
+
+    def test_the_ban_file_format(self):
+        a, b = '0' * 32, 'f' * 32
+        bans, bad = ss.parse_bans('\n'.join([
+            '# a comment',
+            '',
+            f'{a} all 2026-12-01 never framing',
+            f'{b} strangers 2026-12-01 2027-01-01 name',
+            f'{b} all 2026-12-02 2027-02-01 conduct',  # the later line counts
+            f'{a[:31]} all 2026-12-01 never framing',  # too short
+            f'{"AB" * 16} all 2026-12-01 never framing',  # lowercase only
+            f'{a} everything 2026-12-01 never framing',  # no such scope
+            f'{a} all 2026-13-01 never framing',  # no such day
+            f'{a} all 2026-12-01 never two words',
+            f'{a} all 2026-12-01 never Framing',
+            f'{a} all 2026-12-01 never',
+        ]))
+        self.assertEqual(bad, list(range(6, 13)))
+        self.assertEqual((bans[a].scope, bans[a].until, bans[a].reason), ('all', None, 'framing'))
+        self.assertEqual((bans[b].scope, bans[b].until, bans[b].reason), ('all', ss.parse_day('2027-02-01'), 'conduct'))
+        self.assertEqual(bans[b].line(), f'{b} all 2026-12-02 2027-02-01 conduct')
+
+
+def ban_line(player, scope, until, reason='framing'):
+    return f'{ss.identity_of(noise.public_bytes(player.key))} {scope} 2026-12-01 {until} {reason}'
+
+
+DEC_3 = 1796256000  # 2026-12-03 00:00 UTC
+
+
+@unittest.skipIf(ss is None, 'needs the cryptography package')
+class BanToolTest(unittest.TestCase):
+    """tools/ban.py, the one way the ban file is written."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
+        import ban
+        self.ban = ban
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, 'bans')
+        self.wall = DEC_3 + 12 * 3600
+
+    def run_tool(self, *args):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.ban.main([self.path, *args], wall=self.wall)
+        return code, out.getvalue()
+
+    def test_add_list_remove_prune(self):
+        key = noise.public_bytes(noise.secret_key())
+        a, b, c = ss.identity_of(key), '1' * 32, '2' * 32
+        self.assertEqual(self.run_tool('add', key.hex(), '--reason', 'framing', '--days', '30')[0], 0)
+        self.run_tool('add', b, '--reason', 'name', '--for-good', '--strangers')
+        self.run_tool('add', c, '--reason', 'conduct', '--days', '1')
+        out = self.run_tool('list')[1].splitlines()
+        self.assertEqual(sorted(out), sorted([
+            f'{a} all 2026-12-03 2027-01-03 framing  (31 day(s) left)',  # the public key, as its identity
+            f'{b} strangers 2026-12-03 never name  (for good)',
+            f'{c} all 2026-12-03 2026-12-05 conduct  (2 day(s) left)',
+        ]))
+        self.assertEqual(out, sorted(out), 'by the day added, then the identity')
+        # What the tool wrote is what the service reads
+        bans = ss.BanList(self.path, lambda text: None)
+        self.assertTrue(bans.refresh())
+        self.assertEqual(bans.lookup(a, self.wall).scope, 'all')
+        self.assertEqual(bans.lookup(b, self.wall).scope, 'strangers')
+        self.assertFalse(os.stat(self.path).st_mode & 0o022)
+        self.assertFalse(os.path.exists(self.path + '.part'))
+        # Changed, not doubled
+        self.run_tool('add', a, '--reason', 'conduct', '--days', '2', '--strangers')
+        self.assertEqual(sum(a in line for line in self.run_tool('list')[1].splitlines()), 1)
+        self.assertEqual(self.run_tool('remove', b), (0, f'removed: {b}\n'))
+        self.assertEqual(self.run_tool('remove', b)[0], 1)
+        self.wall += 3 * ss.DAY
+        self.assertEqual(self.run_tool('list')[1], '', 'both have ended')
+        self.assertEqual(len(self.run_tool('list', '--all')[1].splitlines()), 2)
+        self.assertEqual(self.run_tool('prune')[1], '2 ended ban(s) taken out, 0 left\n')
+        self.assertEqual(self.run_tool('list', '--all')[1], '')
+
+    def test_a_file_with_a_line_that_is_not_a_ban_is_left_alone(self):
+        with open(self.path, 'w') as f:
+            f.write('this is not a ban\n')
+        with self.assertRaises(SystemExit):
+            self.run_tool('add', '3' * 32, '--reason', 'framing', '--days', '1')
+        with open(self.path) as f:
+            self.assertEqual(f.read(), 'this is not a ban\n')
+
+    def test_what_it_refuses(self):
+        import contextlib
+        import io
+        for args in (['add', 'xyz', '--reason', 'framing', '--days', '1'],     # no identity
+                     ['add', '4' * 32, '--reason', 'Two words', '--days', '1'],  # no reason
+                     ['add', '4' * 32, '--reason', 'framing'],                   # how long?
+                     ['add', '4' * 32, '--reason', 'framing', '--days', '0'],
+                     ['add', '4' * 32, '--reason', 'framing', '--days', '1', '--for-good']):
+            with self.assertRaises(SystemExit, msg=args), contextlib.redirect_stderr(io.StringIO()):
+                self.run_tool(*args)
+        self.assertFalse(os.path.exists(self.path))
 
 
 @unittest.skipIf(ss is None, 'needs the cryptography package')

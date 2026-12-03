@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The session service and relay for online play, as a local instance (roadmap phase 12, #223).
 
-    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--verbose]
+    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--ban-file FILE] [--verbose]
 
 One UDP socket. A game proves its address, then the two do a Noise handshake (tools/online_noise.py):
 the game knows this service's public key beforehand, and the service learns the game's. Everything
@@ -17,11 +17,13 @@ This is the instance the tests run and a group's own server. It is not yet what 
 needs (docs/multiplayer.md, "Security").
 """
 import argparse
+import calendar
 import collections
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -33,7 +35,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # its other file, also under python -I
 import online_noise as noise  # noqa: E402
 
-PROTOCOL = 2
+PROTOCOL = 3
 PROLOGUE = b'backbreaker-recomp online' + struct.pack('>H', PROTOCOL)  # both sides hash it into the handshake
 
 # game -> service, outside the encryption
@@ -45,7 +47,10 @@ REQUEST, DATA, PING, BYE, ECHO = 2, 3, 4, 5, 6
 # inside a packet to a game
 REPLY, DATA_IN, PONG = 1, 2, 3
 # the first byte of a handshake's answer
-A_WELCOME, A_FULL, A_NAME, A_UPDATE, A_ADDRESS = 0, 2, 3, 4, 5
+A_WELCOME, A_FULL, A_NAME, A_UPDATE, A_ADDRESS, A_BANNED = 0, 2, 3, 4, 5, 6
+# what a welcome's limits byte can say
+LIMIT_STRANGERS = 0x01    # kept out of matches with strangers: no search finds anything for it or its sessions
+FOR_GOOD = 0xFFFF         # the days left of a ban without an end
 
 # requests
 OP_CREATE, OP_JOIN, OP_LEAVE, OP_SEARCH, OP_SEARCH_ID, OP_QOS_SET, OP_QOS_GET = 1, 2, 3, 4, 5, 6, 7
@@ -169,6 +174,119 @@ def xuid_of(static):
     return 0x0009000000000000 | int.from_bytes(hashlib.blake2b(b'bb-online xuid' + static, digest_size=6).digest(), 'big')
 
 
+def identity_of(static):
+    """What a ban names a game by: 16 bytes of a hash of its public key, as 32 hexadecimal digits.
+    Not the XUID: 48 bits are few enough that someone could make a key whose XUID is another
+    player's, and then a ban for what they did would be that player's too."""
+    return hashlib.blake2b(b'bb-online identity' + static, digest_size=16).hexdigest()
+
+
+# ---- the ban list (--ban-file; tools/ban.py writes it) ----
+BAN_SCOPES = ('strangers', 'all')  # out of matches with strangers; or not taken by the service at all
+BAN_REASON = re.compile(r'[a-z][a-z0-9-]{0,23}$')
+BAN_IDENTITY = re.compile(r'[0-9a-f]{32}$')
+DAY = 86400
+
+
+class Ban:
+    def __init__(self, identity, scope, added, until, reason):
+        self.identity, self.scope, self.added, self.until, self.reason = identity, scope, added, until, reason
+
+    def days_left(self, wall):
+        """Whole days until it ends, the day it ends counted, or FOR_GOOD; 0 once it has ended."""
+        if self.until is None:
+            return FOR_GOOD
+        return max(0, min(FOR_GOOD - 1, -int((wall - self.until) // DAY)))
+
+    def line(self):
+        return ' '.join((self.identity, self.scope, day_text(self.added),
+                         'never' if self.until is None else day_text(self.until), self.reason))
+
+
+def day_text(t):
+    return time.strftime('%Y-%m-%d', time.gmtime(t))
+
+
+def parse_day(text):
+    """A day as YYYY-MM-DD, as the Unix time of its start in UTC."""
+    return calendar.timegm(time.strptime(text, '%Y-%m-%d'))
+
+
+def parse_bans(text):
+    """The ban file's lines: `IDENTITY SCOPE ADDED UNTIL REASON`, where IDENTITY is identity_of()
+    of the game's key, SCOPE is strangers or all, ADDED and UNTIL are days (UTC; the ban ends as
+    UNTIL begins, or UNTIL is `never`) and REASON one short word. `#` begins a comment line.
+    Nothing else: no names, addresses or notes, so the file holds no more about anyone than it
+    needs. Returns ({identity: Ban}, [numbers of the lines that are not a ban]); for an identity
+    named twice, the later line counts."""
+    bans, bad = {}, []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        fields = line.split()
+        try:
+            identity, scope, added, until, reason = fields
+            if not BAN_IDENTITY.match(identity) or scope not in BAN_SCOPES or not BAN_REASON.match(reason):
+                raise ValueError
+            bans[identity] = Ban(identity, scope, parse_day(added), None if until == 'never' else parse_day(until), reason)
+        except ValueError:
+            bad.append(n)
+    return bans, bad
+
+
+class BanList:
+    """The ban file, read again when it changes (checked every second). A file that is gone, can't
+    be read, has a line that is not a ban, or that others than its owner can write leaves the list
+    as it was: a ban never lapses because the file went wrong."""
+
+    def __init__(self, path, log):
+        self.path, self.log = path, log
+        self.bans = {}
+        self.seen = None  # how the file looked when last read: see refresh()
+
+    def refresh(self):
+        """Reads the file if it changed. True when the list did."""
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            if self.seen != 'missing':
+                if self.seen is not None:
+                    self.log('the ban file is gone: the bans read from it before stay')
+                self.seen = 'missing'
+            return False
+        except OSError as e:
+            self.log(f'the ban file can not be looked at ({e.strerror}): the bans stay as they were')
+            return False
+        # The change time and mode too: a chmod that puts the file right changes nothing else
+        stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+        if stamp == self.seen:
+            return False
+        self.seen = stamp
+        if os.name == 'posix' and st.st_mode & 0o022:
+            self.log('others can write the ban file (chmod go-w): it is not read, the bans stay as they were')
+            return False
+        try:
+            with open(self.path, encoding='ascii') as f:
+                bans, bad = parse_bans(f.read())
+        except (OSError, UnicodeDecodeError) as e:
+            self.log(f'the ban file can not be read ({e}): the bans stay as they were')
+            return False
+        if bad:
+            # Taking the rest would lift whatever ban the bad line was: the whole file waits
+            self.log(f'line(s) {", ".join(map(str, bad[:10]))} of the ban file are not a ban: '
+                     'the file is not taken until they are put right, the bans stay as they were')
+            return False
+        self.bans = bans
+        self.log(f'{len(bans)} ban(s) read')
+        return True
+
+    def lookup(self, identity, wall):
+        """The ban in force for an identity, or None."""
+        b = self.bans.get(identity)
+        return b if b and b.days_left(wall) > 0 else None
+
+
 class Pending:
     """A handshake this service answered. It becomes a client with the first packet that its key opens."""
 
@@ -176,6 +294,7 @@ class Pending:
         self.where, self.vaddr, self.static, self.match_key = where, vaddr, static, match_key
         self.name, self.game, self.revision = name, game, revision
         self.key_in, self.key_out, self.at = key_in, key_out, now
+        self.kept = False         # out of matches with strangers (a ban, scope strangers)
 
 
 class Client:
@@ -200,6 +319,8 @@ class Client:
         self.requests = Bucket(REQUEST_RATE, REQUEST_BURST, now)
         self.probe = None         # (token, when): what the latest pong carried, until its echo comes
         self.rtt = collections.deque(maxlen=RTT_SAMPLES)  # ms, the service to this game and back
+        self.identity = identity_of(p.static)
+        self.kept = p.kept        # out of matches with strangers: it finds nobody, and nobody finds its sessions
 
 
 class Session:
@@ -236,8 +357,11 @@ class Session:
 
 class Service:
     def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None,
-                 max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS):
+                 max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS, bans=None, wall=time.time):
         self.sock, self.verbose, self.clock = sock, verbose, clock
+        self.wall = wall     # days, for the bans: the other clock only measures time
+        self.bans = bans     # BanList, or None for none
+        self.bans_at = None  # when the connected games were last held up against the list
         self.max_games, self.max_per_address = max_games, max_per_address
         # Off: no search finds anything and the list is empty, so nobody meets a stranger. Friend
         # codes go on working. The switch for the day a hole in the game's own network code is
@@ -261,7 +385,7 @@ class Service:
         self.stats = {'relayed': 0, 'dropped': 0, 'bytes': 0, 'largest': 0,
                       'hellos': 0,     # cookies given
                       'welcomed': 0,   # handshakes answered with a welcome
-                      'refused': 0,    # handshakes answered with a refusal (full, name, update, address)
+                      'refused': 0,    # handshakes answered with a refusal (full, name, update, address, banned)
                       'ignored': 0,    # handshakes not answered: over a rate or a limit
                       'strange': 0,    # packets that named no game, did not open, or came twice
                       'limited': 0}    # requests over a game's rate
@@ -308,7 +432,7 @@ class Service:
             op, oq, fp, fq = s.open_slots()
             if s.started:
                 playing += 1
-            elif self.matchmaking and op > 0 and len(matches) < MAX_LISTED:
+            elif self.matchmaking and not s.host.kept and op > 0 and len(matches) < MAX_LISTED:
                 matches.append({'host': s.host.name, 'ranked': s.kind == 0, 'players': fp + fq, 'slots': s.public + s.private,
                                 'minutes': int((now - s.created) // 60), 'code': s.code or ''})
         return {'updated': int(wall), 'protocol': PROTOCOL, 'matchmaking': self.matchmaking, 'online': len(self.by_index),
@@ -354,6 +478,28 @@ class Service:
             del self.hellos[a]
         for a in [a for a, g in self.guessers.items() if now - g[2] > CODE_FORGET]:
             del self.guessers[a]
+
+    def check_bans(self):
+        """Reads the ban file again if it changed, and holds the connected games up against the
+        list when it did, and once a minute anyway (a ban that ended lets its game back to
+        strangers). A game banned altogether is dropped: when it tries again it is told why."""
+        if not self.bans:
+            return
+        now = self.clock()
+        if not self.bans.refresh() and self.bans_at is not None and now - self.bans_at < 60:
+            return
+        self.bans_at = now
+        wall = self.wall()
+        for c in list(self.by_index.values()):
+            ban = self.bans.lookup(c.identity, wall)
+            if ban and ban.scope == 'all':
+                self.drop_client(c, 'banned')
+            else:
+                c.kept = bool(ban)
+        for i, p in list(self.pending.items()):
+            ban = self.bans.lookup(identity_of(p.static), wall)
+            if (ban and ban.scope == 'all') or bool(ban) != p.kept:
+                del self.pending[i]  # its welcome said otherwise: when it tries again it is told this
 
     def wrong_code(self, address, now):
         g = self.guessers.get(address)
@@ -540,9 +686,12 @@ class Service:
         revision, game, match_key, n = struct.unpack_from('>H', payload)[0], payload[2:18], payload[18:50], payload[50]
         name = payload[51:]
         static = responder.remote_static
+        ban = self.bans.lookup(identity_of(static), self.wall()) if self.bans else None
         refusal = None
         if len(name) != n or n == 0 or n > MAX_NAME or not all(0x20 <= ch < 0x7F for ch in name):
             refusal = bytes([A_NAME])
+        elif ban and ban.scope == 'all':
+            refusal = struct.pack('>BH', A_BANNED, ban.days_left(self.wall()))
         elif revision < self.min_revision:
             refusal = struct.pack('>BH', A_UPDATE, self.min_revision)
         elif static not in self.by_static and len(self.by_index) >= self.max_games:
@@ -555,8 +704,12 @@ class Service:
             self.sock.sendto(bytes([ANSWER]) + responder.write(refusal)[0], where)
             return
         index, vaddr = self.new_index(), self.new_vaddr()
-        answer, key_in, key_out = responder.write(struct.pack('>BIIQ', A_WELCOME, index, vaddr, xuid_of(static)))
+        # The welcome ends with what the game is kept from and for how many more days, so that
+        # its player is told
+        limits, days = (LIMIT_STRANGERS, ban.days_left(self.wall())) if ban else (0, 0)
+        answer, key_in, key_out = responder.write(struct.pack('>BIIQBH', A_WELCOME, index, vaddr, xuid_of(static), limits, days))
         self.pending[index] = Pending(where, vaddr, static, match_key, name.decode(), game, revision, key_in, key_out, now)
+        self.pending[index].kept = bool(ban)
         self.stats['welcomed'] += 1
         self.sock.sendto(bytes([ANSWER]) + answer, where)
 
@@ -661,7 +814,8 @@ class Service:
         if op == OP_SEARCH:
             mode, kind, limit = struct.unpack_from('>IIB', body)
             found = [s for s in self.sessions.values()
-                     if self.matchmaking and s.mode == mode and s.kind == kind and s.host.game == c.game and not s.started
+                     if self.matchmaking and not c.kept and not s.host.kept
+                     and s.mode == mode and s.kind == kind and s.host.game == c.game and not s.started
                      and s.open_slots()[0] > 0 and c.vaddr not in s.members]
             found.sort(key=lambda s: s.created)
             results = []
@@ -799,6 +953,8 @@ def main(service_class=None):
                     help=f'games connected at once (default: {MAX_CLIENTS})')
     ap.add_argument('--max-per-address', type=int, default=MAX_PER_ADDRESS, metavar='N',
                     help=f'of them from one address (default: {MAX_PER_ADDRESS})')
+    ap.add_argument('--ban-file', metavar='FILE',
+                    help='the ban list, written with tools/ban.py; read again when it changes')
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
     if not 0 <= args.min_revision <= 0xFFFF:
@@ -812,6 +968,14 @@ def main(service_class=None):
     except (OSError, ValueError) as e:
         ap.error(f'{args.key_file} is not a key file this service can use: {e}')
 
+    bans = None
+    if args.ban_file:
+        bans = BanList(args.ban_file, lambda text: print(f'[service] {text}', flush=True))
+        if not os.path.exists(args.ban_file):
+            bans.log(f'no ban file at {args.ban_file} yet: no bans until there is')
+        elif not bans.refresh():
+            ap.error(f'{args.ban_file} is not a ban file this service can use (see the line above)')
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:  # room for a burst while one packet is worked on; the system may give less
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
@@ -821,7 +985,7 @@ def main(service_class=None):
     sock.settimeout(1.0)
     service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision,
                                          matchmaking=not args.no_matchmaking, list_file=args.list_file,
-                                         max_games=args.max_games, max_per_address=args.max_per_address)
+                                         max_games=args.max_games, max_per_address=args.max_per_address, bans=bans)
     if args.no_matchmaking:
         service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
@@ -850,6 +1014,7 @@ def main(service_class=None):
                 last_expiry = now
                 try:
                     service.expire()
+                    service.check_bans()
                     service.publish()
                     service.report()
                 except Exception:  # pylint: disable=broad-except

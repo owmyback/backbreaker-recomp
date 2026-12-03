@@ -234,8 +234,11 @@ without a game's keys, recorded packets, a game that changes address, who gets a
 search finds, what the "who's hosting" list holds and leaves out, the round trip the service measures, its
 limits per address and for everyone together, three runs of made-up packets (a stranger's, a
 handshake's insides, a connected game's) that must leave it standing and its tables whole, who may change a session, friend codes and the wait that wrong ones earn an
-address, who is given a player's key, and the relay's rules (a packet passes only between two members of one session; nothing the
-service sends holds a player's real address).
+address, who is given a player's key, the relay's rules (a packet passes only between two members of one session; nothing the
+service sends holds a player's real address), and bans: the refusal and the days it tells, a ban
+from strangers in search and the list both ways while friend codes go on working, a changed file
+reaching the games already connected, a file that went wrong leaving the bans as they were, the
+file's format, and `tools/ban.py`.
 
 With game files and the Title Update 2 build configured with `-DBB_ONLINE=ON` (online play is
 left out of a build without it: docs/runtime.md), `scripts/online_test.sh` starts that service and two

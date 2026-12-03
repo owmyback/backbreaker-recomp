@@ -768,8 +768,8 @@ assumes a hostile peer; these are the additions (agreed 2026-12-02, not yet buil
   imports a hijacked game could call and of the runtime's own online code, before strangers can
   meet. Fuzzing covers the imports and the online client as well as the game's handlers.
 - **Strangers last.** Friend codes come first: a player then only meets someone they gave a code
-  to. Quick match and the list stay switched off at the service until the sandbox (#213), the
-  fuzzing (#214) and the validator are done.
+  to. Quick match and the list stay switched off at the service until the sandbox (#213) is done
+  and the ban list and the reports the service can check work (decided 2026-12-03; see 10).
 - **A minimum version at the service.** A game says which release it is, and the service refuses
   one with a known hole, with a message to update. A modified game can lie; an honest player with
   an old one is kept out of reach. The service can also switch matchmaking off altogether.
@@ -778,17 +778,48 @@ assumes a hostile peer; these are the additions (agreed 2026-12-02, not yet buil
   anywhere public. The game's own bugs are also the console's and Xenia netplay's.
 - **Programs as players**: limits per address on new games, sessions joined and codes tried, with
   a wait that grows on wrong codes; a game that the validator catches sending bad packets is
-  reported to the service and taken out of matchmaking.
+  reported to the service, and the report goes to a person (10).
 - **Build hardening** for the runtime and the game on both systems (stack protection, hardened
   library checks, position-independent code, control-flow checks where the compilers have them).
 - **The service** stays small and in a memory-safe language, parses fixed binary records only,
-  keeps nothing on disk but its key, and runs alone and unprivileged. A flood can still take it
-  down: that costs play, not anyone's computer or address.
+  keeps nothing on disk but its key and what moderation needs (10), and runs alone and
+  unprivileged. A flood can still take it down: that costs play, not anyone's computer or
+  address.
 
 What this does not give: a proof. It is layers: keep strangers out, check before the game
 parses, contain what gets through (the guest's window, the checks of #210 to #213, the sandbox),
 and close a hole for everyone on the day it is known. Cheating is not prevented at all: the host
 simulates the match, which is why there are no ranked matches.
+
+### 10. Moderation
+
+Whoever plays with strangers can meet someone who means harm, and on a service anyone can join,
+someone who was sent away can come back under a new name. Decided by the maintainer on
+2026-12-03:
+- **No outside accounts**, at least for now: the community is small. Players who want to find
+  each other do it on a Discord server and play by friend code. A game's identity stays its own
+  key (`online_identity`), with nothing linking it to a person.
+- **Quick Match is not held back for new players.** Not everyone will use the Discord, so a new
+  installation gets no waiting period and no number of matches to play before it can meet
+  strangers. To make a new identity cost something, the plan is a one-time proof of work when
+  the game first connects (memory-hard, so a graphics card doesn't make it cheap) and a limit on
+  new identities from one range of addresses. Neither is built yet.
+- **Bans are kept by the service**, never by the game. The service reads a ban list
+  (`--ban-file`, written with `tools/ban.py`; docs/online-protocol.md, "Bans"). A ban names a
+  game by a 128-bit hash of its key, not by its XUID, and covers either matches with strangers
+  (Quick Match and the list, in both directions; friend codes still work) or the whole service.
+  A game is told which, and for how long, in its own log. **Built 2026-12-03.**
+- **The service may keep what moderation needs on disk**: the ban list, and later what the limit
+  per range of addresses needs. A ban that covers a range of addresses keeps that range for up
+  to 30 days. The privacy statement of a public instance says so.
+- **No report bans anyone by itself.** A report the service can check (the game's runtime saw
+  a datagram that opened with the players' key and failed its checks, and the relay's short
+  record shows the other player sent it) is flagged for review the same as one it can't check
+  (a crash, a name, how someone played). A maintainer reviews every flagged report before there
+  is a ban. Not built yet.
+- **Quick Match and the list open** only when the ban list and these reports work, and after
+  the sandbox (#213). Until then a public instance runs with `--no-matchmaking`, as
+  `packaging/service` does: friend codes only.
 
 ## Order of work
 

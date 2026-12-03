@@ -21,7 +21,7 @@
 
 namespace online
 {
-    constexpr uint16_t kProtocol = 2;
+    constexpr uint16_t kProtocol = 3;
     // The revision of this build's online code. Raise it in the same change that fixes a hole
     // another player or a service could use: a service is then told (--min-revision) to take no
     // game older than the fix, so that players who have not updated are kept out of reach.
