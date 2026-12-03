@@ -50,7 +50,7 @@ namespace installer
 
     // $XDG_DATA_HOME when absolute (as the specification says), else ~/.local/share; %LOCALAPPDATA% on Windows
     std::string dataHome();
-    std::string defaultPrefix(); // <dataHome()>/backbreaker-recomp/install
+    std::string defaultPrefix(); // <dataHome()>/backbreaker-recomp/install (install-online-test: BB_INSTALLER_ONLINE_TEST)
     std::string gameProgram();   // the game inside the install folder: bin/backbreaker (.exe on Windows)
     // Parallel compiles that fit: the cores, and free memory at 1 GiB a job (the biggest ppc/ file
     // peaks at about 720 MB without debug info). `why` says which limit applied.

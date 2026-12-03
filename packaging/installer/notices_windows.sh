@@ -4,21 +4,23 @@
 # code: where it is, its licence as its project ships it, and where its source is.
 # packaging/installer/notices.sh does the same for the AppImage.
 #
-#   packaging/installer/notices_windows.sh <out> <llvm-mingw tag>
+#   packaging/installer/notices_windows.sh <out> <llvm-mingw tag> [<build folder>]
 #
 # Runs on the host after scripts/windows_deps.sh and build_installer_windows.sh's toolchain step:
 # the licences come from the sources those fetched (third_party/downloads/src, third_party/win64)
-# and from llvm-mingw's Windows release (build-installer-windows/llvm-mingw-win).
+# and from llvm-mingw's Windows release (<build folder>/llvm-mingw-win; build-installer-windows unless
+# given, as the online test build gives its own).
 set -euo pipefail
 
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$REPO"
 out=$1
 tag=$2
+build=${3:-build-installer-windows}
 XENON=third_party/XenonRecomp
 SRC=third_party/downloads/src
 FFMPEG=third_party/win64/ffmpeg-src
-L=build-installer-windows/llvm-mingw-win/llvm-mingw-$tag-ucrt-x86_64
+L=$build/llvm-mingw-win/llvm-mingw-$tag-ucrt-x86_64
 MINGW=$L/x86_64-w64-mingw32/share/mingw32
 
 die() { printf '[notices-windows] ERROR: %s\n' "$*" >&2; exit 1; }

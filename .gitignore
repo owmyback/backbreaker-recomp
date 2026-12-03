@@ -31,6 +31,8 @@ screenshots/
 build-portable/
 build-installer/
 build-installer-windows/
+build-installer-online-test/
+build-installer-windows-online-test/
 dist/
 ppc-tu2/
 build-tu2/

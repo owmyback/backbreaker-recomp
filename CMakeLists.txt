@@ -405,3 +405,8 @@ if (WIN32)
 elseif (BB_PORTABLE) # the installer's own build (packaging/installer/build_installer.sh): only glibc from the host
     target_link_options(backbreaker-installer PRIVATE -static-libstdc++ -static-libgcc)
 endif()
+if (BB_ONLINE)
+    # An installer whose kit has online play is a test installer (build_installer.sh --online-test):
+    # it installs apart from the normal game and adds it to no menu and no Steam library
+    target_compile_definitions(backbreaker-installer PRIVATE BB_INSTALLER_ONLINE_TEST=1)
+endif()

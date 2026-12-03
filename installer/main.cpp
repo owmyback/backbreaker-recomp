@@ -28,6 +28,15 @@
 
 using namespace installer;
 
+// An installer whose kit has online play (build_installer.sh --online-test, CMake's BB_ONLINE)
+#ifdef BB_INSTALLER_ONLINE_TEST
+#define kInstallFolder "install-online-test"
+constexpr bool kOnlineTest = true;
+#else
+#define kInstallFolder "install"
+constexpr bool kOnlineTest = false;
+#endif
+
 namespace
 {
     // Exit codes, stable so a launcher can map them to messages (RecompLauncher's exit_codes)
@@ -96,9 +105,9 @@ namespace
         "  ppc-inputs [--bundle <dir>]       a hash of what this bundle translates and compiles the game with\n"
         "options: --prefix <dir>   where the game is installed (default: "
 #ifdef _WIN32
-        "%LOCALAPPDATA%\\backbreaker-recomp\\install"
+        "%LOCALAPPDATA%\\backbreaker-recomp\\" kInstallFolder
 #else
-        "~/.local/share/backbreaker-recomp/install"
+        "~/.local/share/backbreaker-recomp/" kInstallFolder
 #endif
         ")\n"
         "         --jobs <n>       parallel compiles (default: by CPU threads and free memory)\n"
@@ -555,8 +564,10 @@ namespace
         std::string updateDir; // --update-dir, else updateFolder()
         unsigned jobs = 0;
         bool progress = false;
-        bool menuEntry = true; // install: --no-menu-entry
-        bool steam = true;     // install: --no-steam
+        // install: --no-menu-entry, --no-steam. Neither for an online test build, whose entry would
+        // take the place of the normal game's
+        bool menuEntry = !kOnlineTest;
+        bool steam = !kOnlineTest;
         std::vector<std::string> gameArgs; // after --
     };
 
@@ -771,6 +782,11 @@ namespace
 int main(int argc, char** argv)
 {
     std::vector<std::string> a(argv + 1, argv + argc);
+    if (kOnlineTest)
+        std::fprintf(stderr, "This is an online test build of the installer: the game it builds has online play, which is not\n"
+                             "finished and in no release. It installs to\n    %s\nbeside the normal game, and adds it to no "
+                             "menu and no Steam library. For testing with a session service you run.\n\n",
+                     defaultPrefix().c_str());
     if (a.empty()) {
         // Double-clicked, or a shortcut with no launch options (Steam's non-Steam game): the game,
         // once it's installed where install puts it by default
@@ -792,7 +808,9 @@ int main(int argc, char** argv)
                             "image onto it.\n");
             else if (parseOptions({"install", image}, true, o)) {
                 rc = cmdInstall(o);
-                if (rc == kOk)
+                if (rc == kOk && kOnlineTest)
+                    std::printf("\nStarting this program again starts the game (the online test build).\n");
+                else if (rc == kOk)
                     std::printf("\nBackbreaker is in the Start menu now. Starting this program again starts the game too.\n");
             }
             std::fprintf(stderr, "\nPress Enter to close this window.");

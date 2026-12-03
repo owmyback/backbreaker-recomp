@@ -478,7 +478,13 @@ namespace installer
 
     std::string defaultPrefix()
     {
+#ifdef BB_INSTALLER_ONLINE_TEST
+        // Never over the player's own install: the online test build sits beside it, sharing
+        // only the update folder and the player's files (settings, saves, logs)
+        return dataHome() + "/backbreaker-recomp/install-online-test";
+#else
         return dataHome() + "/backbreaker-recomp/install";
+#endif
     }
 
     unsigned chooseJobs(std::string& why)

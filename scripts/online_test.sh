@@ -45,8 +45,15 @@ OUT=${2:-$(mktemp -d /tmp/backbreaker-online-test.XXXXXX)}
 PLAY=${ONLINE_TEST_PLAY_SECONDS:-150} # from the second copy's side choice: enough for the kickoff and a few downs
 
 [ -x "$BUILD/backbreaker" ] || { echo "no $BUILD/backbreaker: build the Title Update 2 game first (docs/title-update.md)" >&2; exit 2; }
-grep -q '^BB_ONLINE:BOOL=ON' "$BUILD/CMakeCache.txt" 2>/dev/null ||
-    { echo "$BUILD was built without online play: cmake -B $BUILD -DBB_ONLINE=ON, then build again" >&2; exit 2; }
+# A build folder says so in its cache; an installed game (an online test installer's bin/) has
+# no cache, and its program is looked in instead
+if [ -f "$BUILD/CMakeCache.txt" ]; then
+    grep -q '^BB_ONLINE:BOOL=ON' "$BUILD/CMakeCache.txt" ||
+        { echo "$BUILD was built without online play: cmake -B $BUILD -DBB_ONLINE=ON, then build again" >&2; exit 2; }
+else
+    grep -aq 'connected to the session service at' "$BUILD/backbreaker" ||
+        { echo "$BUILD/backbreaker has no online play" >&2; exit 2; }
+fi
 [ -d game/saves ] || { echo "no game/saves: the route needs a saved profile (play once past the first Training Camp)" >&2; exit 2; }
 
 mkdir -p "$OUT/host" "$OUT/client"
