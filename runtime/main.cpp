@@ -27,6 +27,7 @@
 #include "log_file.h"
 #include "paths.h"
 #include "run_info.h"
+#include "sandbox.h"
 #include "settings.h"
 #include "timing_reports.h"
 #include "ppc_hooks.h"
@@ -167,6 +168,8 @@ namespace
         SetConsoleCtrlHandler(consoleCtrl, TRUE);
     }
 
+    void startEndSignalWatcher() {}
+
     void startTimeout(int seconds)
     {
         std::thread([seconds] {
@@ -259,8 +262,12 @@ namespace
         sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
         for (int sig : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT })
             sigaction(sig, &sa, nullptr);
-        std::thread(endSignalWatcher).detach();
     }
+
+    // Started once online play has its sandbox (sandbox.h): a thread that exists before it would be
+    // outside its file rules on kernels that can't add running threads. Until then a Ctrl+C or a
+    // kill waits, blocked, and is taken when the watcher starts.
+    void startEndSignalWatcher() { std::thread(endSignalWatcher).detach(); }
 
     void startTimeout(int seconds) { alarm(unsigned(seconds)); }
 #endif
@@ -412,6 +419,8 @@ int main(int argc, char** argv)
     std::string audioDump;
     std::string onlineServer, onlineName, onlineJoin, onlineKey; // --online, --online-name, --online-join, --online-key (roadmap phase 12)
     bool onlineRecord = false; // --online-record
+    bool sandboxOff = false, sandboxCheck = false; // --no-sandbox, --sandbox-check (#213)
+    int sandboxAbi = 0;                            // --sandbox-abi N (#213, tests)
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -438,6 +447,12 @@ int main(int argc, char** argv)
             onlineJoin = argv[++i]; // a friend code: join that session once the game is up
         else if (a == "--online-record")
             onlineRecord = true; // the match datagrams this game receives, to a file in the logs folder (#214)
+        else if (a == "--no-sandbox")
+            sandboxOff = true; // online play without its sandbox, to find out whether the sandbox is what breaks something (#213)
+        else if (a == "--sandbox-check")
+            sandboxCheck = true; // once it is in place, try what a hijacked game would and log what stopped each (#213)
+        else if (a == "--sandbox-abi" && i + 1 < argc)
+            sandboxAbi = std::atoi(argv[++i]); // use no newer Landlock than this: an older kernel's sandbox, for tests (#213)
         else if (a == "--fuzz-capture" && i + 1 < argc)
             online::capture::arm(argv[++i]); // FILE[@SECONDS]: a copy of the game in a session, for tests/fuzz (#214)
         else if (a == "--game-log")
@@ -655,7 +670,6 @@ int main(int argc, char** argv)
     buildFunctionTable();
     kernel::loadXexHeader(xex);
     kernel::patchImports();
-    kernel::startTimeStampThread(); // keeps KeTimeStampBundle current while the game runs
     // update:\ is where the console mounts an installed title update: its patched executable looks
     // for the update's own archive there (UPDATE:PatchPackedOutputX360, registered after the disc's)
     kernel::initFileSystem(paths::data() + "/disc", paths::user() + "/cache", paths::user() + "/saves",
@@ -718,7 +732,29 @@ int main(int argc, char** argv)
                                                         paths::data() + "/extracted/tu2/PatchPackedOutputX360.pkd" }))
             warn("[online] no online play: the game's executable or the update's archive (%s/extracted/tu2/PatchPackedOutputX360.pkh, .pkd) "
                  "could not be read to say which game this is", paths::data().c_str());
-        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game }))
+        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game, [&] {
+                     // The sandbox (#213), once the socket is open and before a packet is read
+                     if (sandboxOff)
+                     {
+                         warn("[sandbox] off (--no-sandbox): if a packet took over the game, it could do what you can");
+                         return;
+                     }
+                     sandbox::Plan plan;
+                     plan.read.push_back(paths::data());
+                     std::error_code ec;
+                     if (const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec); !ec)
+                         plan.read.push_back(exe.parent_path().string());
+                     if (const char* appDir = std::getenv("APPDIR"); appDir && *appDir) plan.read.push_back(appDir);
+                     plan.write = { paths::user(), std::filesystem::path(paths::settingsFile()).parent_path().string(),
+                                    paths::screenshots(), paths::captures() };
+                     if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) plan.write.push_back(std::string(x) + "/backbreaker-recomp");
+                     else if (const char* h = std::getenv("HOME"); h && *h) plan.write.push_back(std::string(h) + "/.cache/backbreaker-recomp");
+                     if (const char* s = std::getenv("RL_SESSION"); s && *s) plan.launcherSocket = s;
+                     plan.onlineSocket = online::socketHandle();
+                     plan.abiLimit = sandboxAbi;
+                     plan.check = sandboxCheck;
+                     sandbox::lockDown(plan);
+                 } }))
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
             if (onlineRecord || file.onlineRecord)
@@ -738,6 +774,9 @@ int main(int argc, char** argv)
         }
     }
 
+    // The runtime's own threads, after the sandbox when online play is on (startEndSignalWatcher)
+    startEndSignalWatcher();
+    kernel::startTimeStampThread(); // keeps KeTimeStampBundle current while the game runs
     g_mainThread = kernel::createGuestThread(g_mainCtx, 0x100000);
     gpu::init();
     apu::initXma();
@@ -752,6 +791,7 @@ int main(int argc, char** argv)
     {
         hid::setVirtualPad(true); // keep user 0 connected for headless test runs
         hid::startInputThread();  // real controllers still work, polled on their own thread
+        sandbox::windowUp();      // no window to wait for (sandbox.h, step 2)
         runGuestMain(); // no window: the game runs on the process main thread, as before
     }
 

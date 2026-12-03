@@ -2,6 +2,7 @@
 #include "log_file.h"
 #include "platform.h"
 #include "log.h"
+#include "sandbox.h"
 
 #include <algorithm>
 #include <atomic>
@@ -115,6 +116,7 @@ namespace log_file
             {
                 copyNew();
                 capIfFull();
+                sandbox::joinIfAsked(); // this thread runs from the first line, before online play's sandbox
                 nanosleep(&pause, nullptr);
             }
         }

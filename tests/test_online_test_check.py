@@ -83,6 +83,7 @@ class CheckTest(unittest.TestCase):
             '[rt] WARNING: [net] dropped a 40-byte match datagram that is not in the game\'s framing\n'
             '[rt] WARNING: [online] the session service has not answered for 10 s: not connected\n'
             '[rt] unimplemented XamShowSomethingUI(r3=00000000 r4=00000001 r5=00000000) from 82903360\n'
+            '[rt] WARNING: [sandbox] online play goes on without part of its sandbox: file rules (this kernel has no Landlock: Linux 5.13 or later has it). If a packet took over the game, it could do more than it should (#213)\n'
             '[rt] WARNING: [xam] the game asked for the sign-in screen (1 pane(s), flags 2): user 0 is signed in already\n'
             '\n==== exception 0xC0000005 ====\n')
         self.write('a/backbreaker.log', bad)
@@ -96,7 +97,7 @@ class CheckTest(unittest.TestCase):
                      'the framing check dropped match datagrams', 'has not answered for 10 s', 'a run crashed: exception 0xC0000005',
                      'b/backbreaker.log: no session started', '1 datagram(s) dropped by the framing check when it was recorded',
                      '5.0 s without a datagram, at 0 s', 'the game called XamShowSomethingUI, which the runtime does not',
-                     '[xam] the game asked for the sign-in screen'):
+                     '[xam] the game asked for the sign-in screen', 'goes on without part of its sandbox'):
             self.assertIn(what, look)
 
     def test_the_service_log_flags_two_builds_and_a_lost_game(self):

@@ -82,6 +82,16 @@ def check_game_log(path, text, report):
         if 'encrypted' not in l:
             report.flag(path, 'a connection without "encrypted" in its line')
 
+    # The sandbox (#213): what it covers on that system, and anything it could not set up or let through
+    for l in lines:
+        if '[sandbox]' not in l or '[sandbox] rule:' in l:
+            continue
+        if '[sandbox] files:' in l or '[sandbox] system calls:' in l or 'none on Windows yet' in l:
+            say(strip(l))
+        elif 'goes on without part of its sandbox' in l or '[sandbox] off' in l or 'NOT REFUSED' in l or 'outside the file rules' in l:
+            say('  ' + strip(l))
+            report.flag(path, strip(l).replace('WARNING: ', ''))
+
     # Refusals, bans, losing the service
     for l in lines:
         if ('WARNING' in l or 'ERROR' in l) and ('[online]' in l or '[session]' in l or '[net]' in l):

@@ -147,7 +147,10 @@ open: it is the game's.
 **Is it online?** The log (`backbreaker.log` in `~/.local/share/backbreaker-recomp/logs` or
 `%LOCALAPPDATA%\backbreaker-recomp\logs`) has `[online] connected to the session service at
 SERVER_IP:31000 as "Name" ...; encrypted` near the top, and the game's Xbox LIVE menu opens. A
-line with "no online play" says why not.
+line with "no online play" says why not. Just before it, on Linux, `[sandbox]` lines say what the
+game has locked itself out of (docs/multiplayer.md, "The sandbox"); on Windows a warning says
+there is no sandbox there yet. If something works offline but not online (no sound, a controller
+or an overlay missing), add `--no-sandbox` to the launch file once and note whether that changes it.
 
 ## 4. What to play
 

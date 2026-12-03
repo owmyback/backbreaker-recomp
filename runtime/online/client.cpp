@@ -774,6 +774,7 @@ bool start(const Config& config)
     crypto::x25519Public(staticPublic, g_staticSecret);
     g_xuid = xuidOf(staticPublic);
 
+    if (config.beforeFirstPacket) config.beforeFirstPacket();
     g_stop = false;
     g_thread = std::thread(run);
 
@@ -853,6 +854,7 @@ void stop()
 }
 
 bool connected() { return g_connected.load(std::memory_order_relaxed); }
+int64_t socketHandle() { return g_socket == kNoSocket ? -1 : int64_t(g_socket); }
 uint32_t address() { return g_address.load(std::memory_order_relaxed); }
 uint64_t xuid() { return g_xuid; }
 const std::string& name() { return g_name; }

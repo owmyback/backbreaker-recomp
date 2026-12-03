@@ -164,6 +164,10 @@ check() { # file, pattern, what
 }
 check host.log '\[online\] connected to the session service .* encrypted' "the first copy's connection is encrypted"
 check client.log '\[online\] connected to the session service .* encrypted' "the second copy's connection is encrypted"
+check host.log '\[sandbox\] system calls: ' "the first copy is in its sandbox (#213)"
+check client.log '\[sandbox\] system calls: ' "the second copy is in its sandbox"
+check host.log '\[sandbox\] window, audio and controllers are up' "the first copy takes no new local connections once it is up"
+check client.log '\[sandbox\] window, audio and controllers are up' "the second copy neither"
 check host.log '\[online\] match traffic with .* is sealed between the two games' "the first copy has a key with the second that the relay doesn't"
 check client.log '\[online\] match traffic with .* is sealed between the two games' "the second copy has that key with the first"
 if [ "$mode" = tamper ]; then

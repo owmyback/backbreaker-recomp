@@ -54,6 +54,9 @@ namespace online
         std::string identityFile; // where this installation's identity (its secret key) is kept
         std::string serviceKey;   // the service's public key, 64 hexadecimal characters: nothing is believed without it
         std::array<uint8_t, 16> game{}; // which game this is (game_tag.h): the service keeps different ones apart
+        // Called once the socket is open and connected, and before anything is read from it: where
+        // the sandbox goes (runtime/sandbox.h), since after this the game takes packets
+        std::function<void()> beforeFirstPacket;
     };
 
     // Whether this build has online play at all (CMake's BB_ONLINE). False in every release until
@@ -70,6 +73,7 @@ namespace online
     void goodbye();
 
     bool connected();   // the service answered the hello and has been heard from lately
+    int64_t socketHandle(); // the one socket to the service, or -1 (for the sandbox's check)
     uint32_t address(); // this game's virtual address, as the guest holds one (10.x.y.z = 0x0Axxyyzz)
     uint64_t xuid();    // this installation's online XUID
     const std::string& name();

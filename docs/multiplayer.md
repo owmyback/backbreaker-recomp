@@ -682,11 +682,72 @@ the files in its mounts (saves, cache), and use its socket. So the socket layer 
 reach the session's peers and the session service and nothing else, whatever address the guest
 asks for; otherwise the game could be used to reach other computers on the player's network.
 
-Defense in depth (#213): run the game in a sandbox that allows only the game directory, its saves,
-the GPU, audio, input and its one network socket. On Linux, Landlock and seccomp applied by the
-game to itself, or a bubblewrap / Flatpak wrapper; on Windows, an AppContainer or a restricted
-token with a job object. Which, and what the game does where none can be set up, is decided in
-the issue. Then even a full takeover can't read the rest of the home directory.
+Defense in depth (#213): the game runs in a sandbox while online play is on, so that even a full
+takeover can't read the rest of the home folder, start a program or reach other computers.
+
+#### The sandbox (#213)
+
+Only while online play is on: offline there are no packets from anyone else, and nothing the
+sandbox could break should break offline play. Where it can't be set up, online play goes on with a
+warning in the log and on the screen (the maintainer, 2026-12-03). `runtime/sandbox.cpp`.
+
+**Linux**, applied by the game to itself, so it works the same from the AppImage, an installed
+game, Steam or the Steam Deck. Two steps:
+
+1. Once online play has its socket to the session service and before anything is read from it,
+   and before the runtime starts its own threads:
+   - **Files** (Landlock). Read: the game's files, the update, the system's libraries, drivers and
+     their settings (`/usr`, `/etc`, `/sys`, ...) and the libraries the installed Vulkan layers name
+     (the Steam overlay's, MangoHud), each file alone. Read and write: the player's folder (saves,
+     settings, logs, screenshots), the game's shader cache and the drivers' own shader caches.
+     Devices: the GPU, sound, `/dev/input` and the controllers plugged in at start (`hidraw`); not
+     `/dev` as a whole, since `/dev/uinput` would let a program type into other windows. The rest of
+     the home folder can't be read, listed or written. No rule is given for anything that holds the
+     home folder, whatever a link leads to (Fedora's `/run/host` is `/`).
+   - **Network** (Landlock): no TCP from version 4 of Landlock; from version 10, UDP only to the
+     address the game's socket was connected to.
+   - **System calls** (seccomp, every thread): no starting a program (`execve`, `fork`, a `clone`
+     that isn't a thread), no new internet sockets, no `sendto` to an address, no debugging or
+     reading another process, no listening socket, no mounts, namespaces, kernel modules, BPF,
+     `io_uring` or `userfaultfd`. A refused call fails with `EPERM` (not a signal: libraries make
+     some calls with every signal blocked, and a blocked signal from the filter ends the process).
+   - **D-Bus**: the game is pointed at no bus. The session bus can start programs outside any
+     sandbox (the service manager is on it), so SDL goes without it: the screen saver is no longer
+     held off that way (Wayland's own way still works).
+2. Once the first frame is on the screen, when the window, audio and the GPU's swapchain have
+   connected: no new local sockets or connections, and nothing bound.
+
+On a kernel that can't add running threads to Landlock, threads started earlier are outside the
+file rules: the runtime's own start after step 1, and the log's mirror, which runs from the first
+line, adds itself. What each kernel has, and what the log says, is in the `[sandbox]` lines:
+
+| Landlock version | Linux | adds |
+|---|---|---|
+| 1 | 5.13 | files |
+| 2, 3 | 5.19, 6.2 | renames between folders, truncating |
+| 4 | 6.7 | TCP |
+| 5 | 6.10 | devices' controls (`ioctl`) |
+| 6 | 6.12 | no signals to other processes |
+| 9 | later | local sockets by path (until step 2) |
+| 10 | later | UDP |
+
+What it does not cover:
+- Before Landlock version 10, UDP: a game taken over can still send over its one socket to any
+  address with `sendmsg`, whose address a system call filter can't read.
+- Before step 2, connections to local sockets (by path only from Landlock version 9). No match
+  traffic arrives before then: a session is joined through the menus.
+- What the game is already connected to: the window system (on an X11 desktop, a program with a
+  connection to it can type into other windows; Wayland doesn't let it), the audio server (it can
+  record) and RecompLauncher.
+- What it is allowed: the player's own folder (saves and settings can be changed), the system's
+  files that anyone can read, and the drivers' caches.
+- **Windows**: no sandbox yet. Online play there warns that it has none. An AppContainer needs the
+  game to start itself again inside one, with its folders given to it; a restricted token with a
+  job object doesn't. Neither can limit which addresses the game sends to without an
+  administrator.
+
+`--sandbox-check` makes the game act as one taken over would and log what stopped each step;
+`--no-sandbox` turns it off, to find out whether it is what breaks something (docs/testing.md).
 
 ### 2. Strangers injecting packets
 
@@ -879,8 +940,8 @@ All of it waits until the game is complete offline. The issues carry the label
    that hides players' addresses from each other. What is still open about it is in #223: where
    a code is entered and the list shown, where the relay runs, whether the server address stays
    a setting, and how it is hosted and watched.
-7. Which sandbox on Windows, and what happens where none can be set up: no online play, or a
-   warning (#213)?
+7. Which sandbox on Windows (#213)? Where none can be set up, online play goes on with a warning
+   (answered 2026-12-03); Linux has one ("The sandbox (#213)").
 8. Mods online: none at all, or the same on both sides ("Compatibility check")? Answered
    2026-12-02: none to start with.
 
