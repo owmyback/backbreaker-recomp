@@ -86,7 +86,7 @@ def check_game_log(path, text, report):
     for l in lines:
         if '[sandbox]' not in l or '[sandbox] rule:' in l:
             continue
-        if '[sandbox] files:' in l or '[sandbox] system calls:' in l or 'none on Windows yet' in l:
+        if '[sandbox] files:' in l or '[sandbox] system calls:' in l or '[sandbox] Windows:' in l or 'at low integrity from here on' in l:
             say(strip(l))
         elif 'goes on without part of its sandbox' in l or '[sandbox] off' in l or 'NOT REFUSED' in l or 'outside the file rules' in l:
             say('  ' + strip(l))

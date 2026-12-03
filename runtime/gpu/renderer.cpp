@@ -331,7 +331,19 @@ namespace gpu::render
             const std::string& dir = shaderCacheDir();
             if (!dir.empty())
             {
+#ifdef _WIN32
+                // In the SPIR-V's folder: its parent is the player's folder, which online play's
+                // sandbox doesn't let the game write as a whole (#213). Moved from there once
+                g_pipelineCachePath = dir + "/pipelines.bin";
+                {
+                    std::error_code ec;
+                    const std::string old = std::filesystem::path(dir).parent_path().string() + "/pipelines.bin";
+                    if (std::filesystem::exists(old, ec) && !std::filesystem::exists(g_pipelineCachePath, ec))
+                        std::filesystem::rename(old, g_pipelineCachePath, ec);
+                }
+#else
                 g_pipelineCachePath = std::filesystem::path(dir).parent_path().string() + "/pipelines.bin";
+#endif
                 if (FILE* f = fopen(g_pipelineCachePath.c_str(), "rb"))
                 {
                     if (fseek(f, 0, SEEK_END) == 0)
@@ -5232,6 +5244,17 @@ void main()
     void setMemoryExportStaging(bool on, const std::string& source) { g_stagingAsked = on; g_stagingSource = source; }
     void setMemoryExportDirect(bool on) { g_exportDirectAsked = on; }
     void setShaderCache(bool on) { g_shaderCacheOff = !on; }
+
+    std::string shaderCacheFolder()
+    {
+        const std::string& dir = shaderCacheDir();
+        if (dir.empty()) return {};
+#ifdef _WIN32
+        return dir; // pipelines.bin is beside the SPIR-V (createPipelineCache)
+#else
+        return std::filesystem::path(dir).parent_path().string(); // $XDG_CACHE_HOME/backbreaker-recomp
+#endif
+    }
     void requestScreenshot(uint64_t frame) { g_screenshots.insert(frame); }
     void requestScreenshotAt(double seconds, const std::string& label) { g_timedScreenshots.emplace(seconds, label); }
 

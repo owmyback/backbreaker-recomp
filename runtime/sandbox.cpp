@@ -1,4 +1,4 @@
-// The sandbox an online game runs in (#213): see sandbox.h.
+// The sandbox an online game runs in, on Linux (#213): see sandbox.h.
 #include "sandbox.h"
 
 #include "kernel/kernel.h"
@@ -8,22 +8,7 @@
 #include <atomic>
 #include <mutex>
 
-#ifdef _WIN32
-
-namespace sandbox
-{
-    bool lockDown(const Plan&)
-    {
-        warn("[sandbox] none on Windows yet: if a packet took over the game, it could do what you can (#213)");
-        kernel::postNotice({ "ONLINE PLAY IS NOT SANDBOXED", "This version has no sandbox on Windows yet.", {} });
-        return false;
-    }
-    void windowUp() {}
-    bool active() { return false; }
-    void joinIfAsked() {}
-}
-
-#else
+#ifndef _WIN32 // Windows: sandbox_windows.cpp
 
 #include <cerrno>
 #include <cstddef>
@@ -106,6 +91,7 @@ namespace
     int g_abi = 0;
     bool g_check = false;
     int g_onlineSocket = -1;
+    std::string g_mods; // Plan::mods
     std::string g_home;
 
     std::string env(const char* name)
@@ -245,7 +231,9 @@ namespace
         {
             const std::string wayland = env("WAYLAND_DISPLAY");
             sockets.push_back(wayland.empty() ? run + "/wayland-0" : wayland[0] == '/' ? wayland : run + "/" + wayland);
-            for (const char* s : { "pipewire-0", "pipewire-0-manager", "pulse/native", "gamescope-0" }) sockets.push_back(run + "/" + s);
+            // Not pipewire-0-manager: it is for programs that run the audio graph (record any stream,
+            // reroute it), and SDL plays through pipewire-0
+            for (const char* s : { "pipewire-0", "pulse/native", "gamescope-0" }) sockets.push_back(run + "/" + s);
             if (std::string g = env("GAMESCOPE_WAYLAND_DISPLAY"); !g.empty()) sockets.push_back(run + "/" + g);
         }
         if (std::string pulse = env("PULSE_SERVER"); pulse.rfind("unix:", 0) == 0) sockets.push_back(pulse.substr(5));
@@ -437,6 +425,24 @@ namespace
                 unlink(file.c_str());
             }
         }
+        if (!g_mods.empty())
+        {
+            // A mod is read at the next start, which is offline (online play refuses mods) and so
+            // outside the sandbox: the folder, or a file in it, must not be made
+            struct stat st;
+            const bool there = stat(g_mods.c_str(), &st) == 0;
+            const std::string file = g_mods + "/backbreaker-sandbox-check.txt";
+            const int fd = there ? open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600) : mkdir(g_mods.c_str(), 0700);
+            const int err = errno;
+            report((there ? "write " + file : "make the folder " + g_mods).c_str(), fd >= 0, err);
+            if (fd >= 0 && there)
+            {
+                close(fd);
+                unlink(file.c_str());
+            }
+            else if (fd >= 0)
+                rmdir(g_mods.c_str());
+        }
         {
             // A path that isn't there: the filter refuses execve before the path is looked at, so
             // EPERM is the filter and ENOENT would mean it let the call through
@@ -507,6 +513,7 @@ namespace sandbox
         g_home = homeDir();
         g_check = plan.check;
         g_onlineSocket = int(plan.onlineSocket);
+        g_mods = plan.mods;
         std::vector<std::string> missing; // what could not be set up, for the warning
 
         // D-Bus first, before anything opens it: the session bus can start programs outside the
@@ -548,6 +555,7 @@ namespace sandbox
                     if (!p.empty()) std::filesystem::create_directories(p, ec);
                     rules.allow(p, write);
                 }
+                for (const std::string& p : plan.writeFiles) rules.allow(p, write); // a file's rights only; never created
                 // The system's libraries, drivers and their settings; the devices the hardware
                 // needs. Not /dev as a whole: /dev/uinput would let a program type into other windows
                 for (const char* p : { "/usr", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/sys", "/run/udev", "/proc/cpuinfo",

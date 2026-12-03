@@ -745,12 +745,23 @@ int main(int argc, char** argv)
                      if (const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec); !ec)
                          plan.read.push_back(exe.parent_path().string());
                      if (const char* appDir = std::getenv("APPDIR"); appDir && *appDir) plan.read.push_back(appDir);
-                     plan.write = { paths::user(), std::filesystem::path(paths::settingsFile()).parent_path().string(),
-                                    paths::screenshots(), paths::captures() };
-                     if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) plan.write.push_back(std::string(x) + "/backbreaker-recomp");
-                     else if (const char* h = std::getenv("HOME"); h && *h) plan.write.push_back(std::string(h) + "/.cache/backbreaker-recomp");
+                     // The player's folder is read only as a whole and written only where the game
+                     // writes: a file in mods/ replaces the disc's at the next start, which is offline
+                     // (online play refuses mods) and so outside the sandbox
+                     plan.read.push_back(paths::user());
+                     for (const char* sub : { "/saves", "/cache", "/logs", "/achievements" })
+                         plan.write.push_back(paths::user() + sub);
+                     plan.write.push_back(paths::screenshots());
+                     plan.write.push_back(paths::captures());
+                     const std::filesystem::path settingsFile(paths::settingsFile());
+                     if (std::filesystem::equivalent(settingsFile.parent_path(), paths::user(), ec))
+                         plan.writeFiles.push_back(settingsFile.string()); // Windows, --user-dir: written in place
+                     else
+                         plan.write.push_back(settingsFile.parent_path().string()); // ~/.config/backbreaker-recomp
+                     plan.write.push_back(gpu::render::shaderCacheFolder());
                      if (const char* s = std::getenv("RL_SESSION"); s && *s) plan.launcherSocket = s;
                      plan.onlineSocket = online::socketHandle();
+                     plan.mods = paths::mods();
                      plan.abiLimit = sandboxAbi;
                      plan.check = sandboxCheck;
                      sandbox::lockDown(plan);

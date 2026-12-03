@@ -689,7 +689,8 @@ takeover can't read the rest of the home folder, start a program or reach other 
 
 Only while online play is on: offline there are no packets from anyone else, and nothing the
 sandbox could break should break offline play. Where it can't be set up, online play goes on with a
-warning in the log and on the screen (the maintainer, 2026-12-03). `runtime/sandbox.cpp`.
+warning in the log and on the screen (the maintainer, 2026-12-03). `runtime/sandbox.cpp` (Linux),
+`runtime/sandbox_windows.cpp`.
 
 **Linux**, applied by the game to itself, so it works the same from the AppImage, an installed
 game, Steam or the Steam Deck. Two steps:
@@ -698,8 +699,11 @@ game, Steam or the Steam Deck. Two steps:
    and before the runtime starts its own threads:
    - **Files** (Landlock). Read: the game's files, the update, the system's libraries, drivers and
      their settings (`/usr`, `/etc`, `/sys`, ...) and the libraries the installed Vulkan layers name
-     (the Steam overlay's, MangoHud), each file alone. Read and write: the player's folder (saves,
-     settings, logs, screenshots), the game's shader cache and the drivers' own shader caches.
+     (the Steam overlay's, MangoHud), each file alone, and the player's folder. Read and write only
+     where the game writes: saves, logs, achievements, screenshots, captures, the settings file, the
+     game's shader cache and the drivers' own. Not `mods`, nor a new folder beside it: a file there
+     replaces the disc's at the next start, which is offline (online play refuses mods) and so
+     outside the sandbox.
      Devices: the GPU, sound, `/dev/input` and the controllers plugged in at start (`hidraw`); not
      `/dev` as a whole, since `/dev/uinput` would let a program type into other windows. The rest of
      the home folder can't be read, listed or written. No rule is given for anything that holds the
@@ -731,7 +735,28 @@ line, adds itself. What each kernel has, and what the log says, is in the `[sand
 | 9 | later | local sockets by path (until step 2) |
 | 10 | later | UDP |
 
+**Windows**, applied by the game to itself too, with nothing that needs an administrator:
+
+1. Before the first packet: a job object the game puts itself in, whose handle it closes, so nothing
+   can loosen it. It starts no other program, can't read the clipboard (it can still write it: a
+   notice can copy a friend code), change the display's mode or the system's settings, switch
+   desktops or log the user off. No DLL is loaded from a network share or from a file labelled
+   Low, so after step 2 not from one the game wrote.
+2. Once the first frame is on the screen: the game labels the folders it writes in Low (saves,
+   logs, achievements, screenshots, captures, the shader cache, `settings.ini`; not the player's
+   folder as a whole, nor `mods`) and lowers its own integrity level to Low. Windows then refuses
+   it writing anywhere else, the user's registry, opening other programs' processes and sending
+   their windows messages or input. If a folder can't be labelled, the game stays as it is (saves
+   would fail otherwise) and warns. The pipeline cache (`pipelines.bin`) moved into the `spirv`
+   folder for this, since the player's folder isn't writable as a whole.
+
 What it does not cover:
+- **Windows: reading the user's files, and the network.** A game taken over can read what the
+  user can and send to any address, the home network's included. Only an AppContainer stops both
+  (the game would start itself again inside one, with its folders given to it); it is next, once
+  it is known which drivers, controllers and overlays work inside one. Limiting which addresses
+  it sends to needs an administrator either way. The labelled folders stay Low, so other
+  low-integrity programs can write in them too.
 - Before Landlock version 10, UDP: a game taken over can still send over its one socket to any
   address with `sendmsg`, whose address a system call filter can't read.
 - Before step 2, connections to local sockets (by path only from Landlock version 9). No match
@@ -739,12 +764,8 @@ What it does not cover:
 - What the game is already connected to: the window system (on an X11 desktop, a program with a
   connection to it can type into other windows; Wayland doesn't let it), the audio server (it can
   record) and RecompLauncher.
-- What it is allowed: the player's own folder (saves and settings can be changed), the system's
-  files that anyone can read, and the drivers' caches.
-- **Windows**: no sandbox yet. Online play there warns that it has none. An AppContainer needs the
-  game to start itself again inside one, with its folders given to it; a restricted token with a
-  job object doesn't. Neither can limit which addresses the game sends to without an
-  administrator.
+- What it is allowed: saves, settings and the caches can be changed, and the next start reads
+  them, offline without a sandbox; the system's files that anyone can read.
 
 `--sandbox-check` makes the game act as one taken over would and log what stopped each step;
 `--no-sandbox` turns it off, to find out whether it is what breaks something (docs/testing.md).
@@ -941,7 +962,8 @@ All of it waits until the game is complete offline. The issues carry the label
    a code is entered and the list shown, where the relay runs, whether the server address stays
    a setting, and how it is hosted and watched.
 7. Which sandbox on Windows (#213)? Where none can be set up, online play goes on with a warning
-   (answered 2026-12-03); Linux has one ("The sandbox (#213)").
+   (answered 2026-12-03). A job object and low integrity for now ("The sandbox (#213)"); an
+   AppContainer next.
 8. Mods online: none at all, or the same on both sides ("Compatibility check")? Answered
    2026-12-02: none to start with.
 

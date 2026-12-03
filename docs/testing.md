@@ -273,10 +273,10 @@ names. BUILD_DIR may also be the `bin` folder of a game an online test installer
 **The sandbox** an online game runs in (#213, docs/multiplayer.md, "The sandbox"): each copy in
 `scripts/online_test.sh` is in it, and the script checks that both logs say so. `--sandbox-check`
 makes a game act, once the sandbox is complete, as one a packet took over would: read a file in the
-home folder and list it, write one there, start a program two ways, open an internet socket, send
-to another address over its socket two ways, and connect to the D-Bus session bus. A `[sandbox]
-check:` line names what refused each, or says `NOT REFUSED`; with `--sandbox-check` the log also
-lists every file rule. `--sandbox-abi N` uses no newer Landlock than version N and doesn't add
+home folder and list it, write one there, write in the player's `mods` folder (or make it), start a
+program two ways, open an internet socket, send to another address over its socket two ways, and
+connect to the D-Bus session bus. A `[sandbox] check:` line names what refused each, or says
+`NOT REFUSED`; with `--sandbox-check` the log also lists every file rule. `--sandbox-abi N` uses no newer Landlock than version N and doesn't add
 running threads, as on an older kernel (the Steam Deck's, Ubuntu's); `--no-sandbox` leaves it out:
 
     build-tu2/backbreaker --headless --online HOST:PORT --online-key KEY --timeout 20 --sandbox-check
@@ -285,6 +285,10 @@ running threads, as on an older kernel (the Steam Deck's, Ubuntu's); `--no-sandb
 Checked 2026-12-03 on Linux 7.3 (Landlock version 11) as it is and held back to versions 6, 4
 and 1, headless and windowed under gamescope (window, audio, the check): everything refused,
 except that before version 10 nothing refuses `sendmsg` to another address (the log says so).
+On Windows the check also tries the user's registry, opening the desktop's process and reading
+the clipboard, and says `allowed (not covered on Windows yet)` for reading the user's files and
+opening a socket. The Windows build has run it only under GE-Proton, which enforces none of it
+(Wine has no integrity levels and ignores the job's limits): not yet tried on Windows.
 
 A match between two people (docs/test-match.md) is read by `tools/online_test_check.py`, whose
 own test, `tests/test_online_test_check.py`, gives it made-up logs, a service log and recordings:

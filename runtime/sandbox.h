@@ -6,7 +6,7 @@
 //
 // Only while online play is on: offline there are no packets from anyone else, and nothing a
 // sandbox could break should break offline play. Where it can't be set up (a kernel without
-// Landlock, Windows so far), online play goes on with a warning in the log and on the screen.
+// Landlock), online play goes on with a warning in the log and on the screen.
 //
 // Linux, in two steps (docs/multiplayer.md, "The sandbox"):
 // 1. lockDown(), once online play has its socket and before anything is read from it, and before the
@@ -17,6 +17,10 @@
 //    start programs outside the sandbox.
 // 2. windowUp(), once the first frame is on the screen (the window, audio and the GPU's swapchain
 //    have their connections by then): no new local connections either.
+//
+// Windows (sandbox_windows.cpp): a job object at step 1 (no other programs, no reading the
+// clipboard), low integrity at step 2 (no writing outside the game's folders, no other programs'
+// processes or windows). It doesn't limit reading the user's files or the network yet.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -26,9 +30,11 @@ namespace sandbox
 {
     struct Plan
     {
-        std::vector<std::string> read;  // the game's files, mods, the update: read only
-        std::vector<std::string> write; // the player's: saves, settings, logs, the shader cache
+        std::vector<std::string> read;       // the game's files, the update, the player's folder as a whole: read only
+        std::vector<std::string> write;      // folders the game writes in: saves, logs, the shader cache (created if missing)
+        std::vector<std::string> writeFiles; // files written in place in a folder that is not writable (settings.ini)
         std::string launcherSocket;     // RecompLauncher's (#178), when it started the game
+        std::string mods;               // for the check only: the player's mods folder, which must not be writable
         int64_t onlineSocket = -1;      // the one socket to the session service (for check only)
         int abiLimit = 0;               // --sandbox-abi N: use no newer Landlock than N (tests); 0: the kernel's
         bool check = false;             // --sandbox-check: act as a hijacked game would, once it is all in place
