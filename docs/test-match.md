@@ -58,7 +58,7 @@ on each player's network) so nobody else reaches the service. Delete the HTTP ru
 page for this test. Restrict SSH to your own address, keeping "Allow Lightsail browser SSH" if you
 use the console's browser terminal.
 
-**The service.** Three files of the service and two for the machine go to the instance. They are
+**The service.** Four files of the service and two for the machine go to the instance. They are
 on the branch the test installers were built from (`phase-12-lan-proof` until online play is
 merged), so copy them from that branch's checkout: a checkout of `main` doesn't have them yet. The key is the one the instance was made with: Lightsail's
 default key (Account, SSH keys; `LightsailDefaultKey-REGION.pem`) or one you made, whatever its
@@ -66,7 +66,7 @@ file is called. Keep it out of the checkout, in `~/.ssh`, readable by you alone,
 
     mv ~/Downloads/KEY.pem ~/.ssh/ && chmod 600 ~/.ssh/KEY.pem
     cd /path/to/the/branch/checkout
-    scp -i ~/.ssh/KEY.pem tools/session_service.py tools/online_noise.py tools/ban.py \
+    scp -i ~/.ssh/KEY.pem tools/session_service.py tools/online_noise.py tools/ban.py tools/reports.py \
         packaging/service/backbreaker-session.service packaging/service/nftables.conf ubuntu@SERVER_IP:
 
 The user is `ubuntu`, and the colon at the end means its home folder. The first connection asks
@@ -75,7 +75,7 @@ whether to trust the instance's key; the browser terminal's `ssh-keygen -lf
 file, fetch them on the instance itself (the repository is public), in the browser terminal:
 
     git clone --depth 1 --branch BRANCH https://github.com/owmyback/backbreaker-recomp.git
-    cp backbreaker-recomp/tools/{session_service,online_noise,ban}.py \
+    cp backbreaker-recomp/tools/{session_service,online_noise,ban,reports}.py \
         backbreaker-recomp/packaging/service/{backbreaker-session.service,nftables.conf} ~/
 
 Then on the instance (`ssh -i ~/.ssh/KEY.pem ubuntu@SERVER_IP`, or the browser terminal):
@@ -83,7 +83,7 @@ Then on the instance (`ssh -i ~/.ssh/KEY.pem ubuntu@SERVER_IP`, or the browser t
     sudo apt update && sudo apt install -y python3-cryptography
     sudo install -d /opt/backbreaker-session
     sudo install -m 644 session_service.py online_noise.py /opt/backbreaker-session/
-    sudo install -m 755 ban.py /opt/backbreaker-session/
+    sudo install -m 755 ban.py reports.py /opt/backbreaker-session/
     sudo install -m 644 backbreaker-session.service /etc/systemd/system/
     sudo systemctl daemon-reload
     sudo systemctl enable --now backbreaker-session
@@ -96,6 +96,15 @@ with the server's address. The service makes its key the first time and keeps it
 service doesn't start, `sudo journalctl -u backbreaker-session -e` says why. These steps were
 tried on Ubuntu 24.04 in a container, then on the first test match's Lightsail instance
 (2026-12-03).
+
+**Updating it** for new test installers: copy the same files again, and on the instance install
+them as above (`install` replaces the old ones) and `sudo systemctl daemon-reload && sudo
+systemctl restart backbreaker-session`. The key stays in `/var/lib/backbreaker-session`, so the
+public key and the players' launch files stay the same; the journal's first lines after the
+restart print it to compare. A restart ends any session in progress, so look first: the journal's
+minute lines say how many are online. Games of different online revisions don't meet (2 since
+sessions step at 60 a second): players on older installers still reach the service, but only
+each other.
 
 **The machine's own firewall**, optional, behind Lightsail's: `sudo nft -f nftables.conf` loads
 the rules of `packaging/service/nftables.conf` until the next reboot. They keep SSH open (six new
