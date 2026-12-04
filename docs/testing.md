@@ -286,7 +286,10 @@ makes a game act, once the sandbox is complete, as one a packet took over would:
 home folder and list it, write one there, write in the player's `mods` folder (or make it), start a
 program two ways, open an internet socket, send to another address over its socket two ways, and
 connect to the D-Bus session bus. A `[sandbox] check:` line names what refused each, or says
-`NOT REFUSED`; with `--sandbox-check` the log also lists every file rule. `--sandbox-abi N` uses no newer Landlock than version N and doesn't add
+`NOT REFUSED`; with `--sandbox-check` the log also lists every file rule. Before the window is up
+it also tries the local sockets the game doesn't use (the session and system buses, the X
+server's abstract name), which on Linux stay open until the first frame where Landlock is older
+than version 9 (the abstract name on every kernel: the X library needs it), and says which. `--sandbox-abi N` uses no newer Landlock than version N and doesn't add
 running threads, as on an older kernel (the Steam Deck's, Ubuntu's); `--no-sandbox` leaves it out:
 
     build-tu2/backbreaker --headless --timeout 20 --sandbox-check
@@ -299,7 +302,12 @@ everything refused, except that before version 10 nothing refuses `sendmsg` to a
 (the log says so). Offline the two sends over the game's socket aren't tried: there is none.
 On Windows the check also tries the user's registry, opening the desktop's process and reading
 the clipboard, and says `allowed (not covered on Windows yet)` for reading the user's files and
-opening a socket. The Windows build has run it only under GE-Proton, which enforces none of it
+opening a socket. Then what has to keep working at low integrity: writing in each folder the game
+writes in and opening `settings.ini` for writing (a `REFUSED` there is a warning: saving would
+fail), the controllers SDL lists and XInput's four users, writing in each graphics driver's cache
+under `%LOCALAPPDATA%` that exists (refused means the driver compiles those shaders again at the
+next start), every folder there named for a cache, and whether RecompLauncher's connection is
+open. The Windows build has run it only under GE-Proton, which enforces none of the limits
 (Wine has no integrity levels and ignores the job's limits): not yet tried on Windows.
 
 A match between two people (docs/test-match.md) is read by `tools/online_test_check.py`, whose

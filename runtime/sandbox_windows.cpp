@@ -4,7 +4,10 @@
 // 1. lockDown(), before the first packet: a job object the game puts itself in, which starts no
 //    other program and can't read the clipboard, change the display's mode or the system's
 //    settings, switch desktops or log the user off; and no DLLs loaded from a network share or from
-//    a file a low-integrity process wrote (so not from one the game writes after step 2).
+//    a file a low-integrity process wrote (so not from one the game writes after step 2). A game
+//    started from Steam (and perhaps a launcher) is in a job already, and Windows puts a process
+//    in a second job only if that one has no limits on the clipboard and the desktop: there the
+//    job only keeps other programs from starting, and the log says so.
 // 2. windowUp(), once the first frame is on the screen (the GPU's driver, the window and audio are
 //    up by then): the game lowers its own integrity level to Low. Windows then refuses it writing
 //    anywhere but the game's own folders (which it labels Low first), the user's registry, opening
@@ -20,12 +23,18 @@
 
 #include "kernel/kernel.h"
 #include "log.h"
+#include "recomp_achievements.h"
 
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <tlhelp32.h>
 #include <winsock2.h>
 
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -59,10 +68,38 @@ namespace sandbox
         // The manifest's UTF-8 code page; the paths mix / and \, which the security calls are given as \ only
         std::wstring wide(const std::string& s) { return std::filesystem::path(s).make_preferred().wstring(); }
 
-        // The job: no other program, no clipboard reading and the rest of the UI limits. Its handle
-        // is closed at once, so nothing in the process can loosen it; it lasts as long as the process
-        bool joinJob(std::string& why, std::string& partial)
+        // The program that started this one, by its file's name, when Windows still lists it
+        std::string parentName()
         {
+            HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == INVALID_HANDLE_VALUE) return "";
+            PROCESSENTRY32W e{ sizeof e };
+            DWORD parent = 0;
+            const DWORD self = GetCurrentProcessId();
+            for (BOOL more = Process32FirstW(snap, &e); more && !parent; more = Process32NextW(snap, &e))
+                if (e.th32ProcessID == self) parent = e.th32ParentProcessID;
+            std::string name;
+            e.dwSize = sizeof e;
+            for (BOOL more = parent ? Process32FirstW(snap, &e) : FALSE; more && name.empty(); more = Process32NextW(snap, &e))
+                if (e.th32ProcessID == parent) name = std::filesystem::path(e.szExeFile).string();
+            CloseHandle(snap);
+            return name;
+        }
+
+        // The job: no other program, no clipboard reading and the rest of the UI limits. Its handle
+        // is closed at once, so nothing in the process can loosen it; it lasts as long as the process.
+        // A process in a job already (Steam starts its games in one) can join a second only if that
+        // one sets no UI limits (AssignProcessToJobObject's rule for nested jobs): there `nested`
+        // says so and the job limits programs only
+        bool joinJob(std::string& why, std::string& partial, std::string& nested)
+        {
+            BOOL inJob = FALSE;
+            if (IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) && inJob)
+            {
+                const std::string parent = parentName();
+                nested = "the game was started in a job already" + (parent.empty() ? std::string() : " (by " + parent + ")") +
+                         ", and Windows won't put it in a second one that limits the clipboard and the desktop";
+            }
             HANDLE job = CreateJobObjectW(nullptr, nullptr);
             if (!job)
             {
@@ -80,7 +117,7 @@ namespace sandbox
             JOBOBJECT_BASIC_UI_RESTRICTIONS ui{ JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
                                                 JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DESKTOP |
                                                 JOB_OBJECT_UILIMIT_EXITWINDOWS };
-            if (ok && !SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof ui))
+            if (ok && !inJob && !SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof ui))
                 partial = "the job object's limits on the clipboard and the desktop (" + errorText(GetLastError()) + ")";
             if (ok && !AssignProcessToJobObject(job, GetCurrentProcess()))
             {
@@ -234,6 +271,120 @@ namespace sandbox
             return v ? v : "";
         }
 
+        // A file made and removed in folder: whether that could be done, and Windows' answer if not
+        bool canWriteIn(const std::string& folder, DWORD& error)
+        {
+            const std::string file = folder + "\\backbreaker-sandbox-check.txt";
+            HANDLE h = CreateFileW(wide(file).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+            error = GetLastError();
+            if (h == INVALID_HANDLE_VALUE) return false;
+            CloseHandle(h);
+            DeleteFileW(wide(file).c_str());
+            return true;
+        }
+
+        // The other half of the check: what the game itself must still be able to do at low
+        // integrity (write in its folders, see controllers, reach the launcher), and the graphics
+        // driver's own caches, which it writes from inside the game and which aren't labelled Low
+        void checkWhatMustWork()
+        {
+            for (const std::string& f : g_lowFolders)
+            {
+                if (f.empty()) continue;
+                DWORD e = 0;
+                if (canWriteIn(f, e)) info("[sandbox] check: write in %s: allowed, as it must be", f.c_str());
+                else warn("[sandbox] check: write in %s: REFUSED (%s): the game can't write there now", f.c_str(), errorText(e).c_str());
+            }
+            for (const std::string& f : g_lowFiles)
+            {
+                if (GetFileAttributesW(wide(f).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+                // Opened for writing and closed: nothing in it changes
+                HANDLE h = CreateFileW(wide(f).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+                const DWORD e = GetLastError();
+                if (h != INVALID_HANDLE_VALUE)
+                {
+                    CloseHandle(h);
+                    info("[sandbox] check: open %s for writing: allowed, as it must be", f.c_str());
+                }
+                else warn("[sandbox] check: open %s for writing: REFUSED (%s): the game can't save it now", f.c_str(), errorText(e).c_str());
+            }
+            {
+                int count = 0;
+                SDL_JoystickID* pads = SDL_GetGamepads(&count);
+                std::string names;
+                for (int i = 0; pads && i < count; i++)
+                {
+                    const char* n = SDL_GetGamepadNameForID(pads[i]);
+                    names += (names.empty() ? ": " : ", ") + std::string(n ? n : "(no name)");
+                }
+                SDL_free(pads);
+                info("[sandbox] check: controllers SDL lists: %d%s", count, names.c_str());
+            }
+            {
+                // XInput's own answer for its four users, from the DLL SDL loads too
+                using GetState = DWORD(WINAPI*)(DWORD, void*);
+                HMODULE x = LoadLibraryW(L"xinput1_4.dll");
+                const auto get = x ? reinterpret_cast<GetState>(reinterpret_cast<void*>(GetProcAddress(x, "XInputGetState"))) : nullptr;
+                if (!get)
+                    info("[sandbox] check: XInput: not on this Windows");
+                else
+                {
+                    std::string users;
+                    for (DWORD u = 0; u < 4; u++)
+                    {
+                        uint8_t state[16] = {}; // XINPUT_STATE
+                        const DWORD r = get(u, state);
+                        users += (u ? ", " : "") + std::to_string(u) + " " +
+                                 (r == ERROR_SUCCESS ? "connected" : r == ERROR_DEVICE_NOT_CONNECTED ? "none" : errorText(r));
+                    }
+                    info("[sandbox] check: XInput's users: %s", users.c_str());
+                }
+                if (x) FreeLibrary(x);
+            }
+            {
+                // The driver's caches: if a write there is refused, the driver can't add to its own
+                // cache from here on and compiles those shaders again at the next start
+                const std::string local = env("LOCALAPPDATA");
+                for (const char* sub : { "NVIDIA\\GLCache", "NVIDIA\\DXCache", "NVIDIA Corporation\\NV_Cache", "AMD\\VkCache", "AMD\\DxCache",
+                                         "AMD\\DxcCache", "AMD\\GLCache", "Intel\\ShaderCache", "D3DSCache" })
+                {
+                    const std::string folder = local + "\\" + sub;
+                    if (local.empty() || GetFileAttributesW(wide(folder).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+                    DWORD e = 0;
+                    if (canWriteIn(folder, e)) info("[sandbox] check: write in the graphics driver's cache %s: allowed", folder.c_str());
+                    else
+                        info("[sandbox] check: write in the graphics driver's cache %s: refused (%s): the driver can't add to it from here on",
+                             folder.c_str(), errorText(e).c_str());
+                }
+                // And every folder named for a cache two levels down, for a driver this list misses
+                std::string found;
+                int listed = 0;
+                std::error_code ec;
+                auto named = [](const std::filesystem::path& p) {
+                    std::string n = p.filename().string();
+                    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+                    return n.find("cache") != std::string::npos;
+                };
+                for (const auto& top : std::filesystem::directory_iterator(std::filesystem::path(wide(local)), ec))
+                {
+                    if (!top.is_directory(ec)) continue;
+                    if (named(top.path()) && listed++ < 40) found += (found.empty() ? "" : ", ") + top.path().filename().string();
+                    std::error_code ec2;
+                    for (const auto& sub : std::filesystem::directory_iterator(top.path(), ec2))
+                        if (sub.is_directory(ec2) && named(sub.path()) && listed++ < 40)
+                            found += (found.empty() ? "" : ", ") + top.path().filename().string() + "\\" + sub.path().filename().string();
+                }
+                if (!local.empty())
+                    info("[sandbox] check: folders in %s named for a cache: %s%s", local.c_str(), found.empty() ? "none" : found.c_str(),
+                         listed > 40 ? " (and more)" : "");
+            }
+            if (!env("RL_SESSION").empty())
+                info("[sandbox] check: RecompLauncher's connection: %s", recomp_achievements::connected()
+                         ? "open; it was made before low integrity, and the game's next message (save_loaded, when a save opens) goes "
+                           "through it: a write that fails ends the connection with a [launcher] line"
+                         : "not open");
+        }
+
         void runCheck()
         {
             info("[sandbox] check: acting as a game a packet took over would");
@@ -350,6 +501,7 @@ namespace sandbox
                 if (s != INVALID_SOCKET) closesocket(s);
                 if (started) WSACleanup();
             }
+            checkWhatMustWork();
             info("[sandbox] check: done");
         }
     }
@@ -363,8 +515,8 @@ namespace sandbox
         g_lowFolders = plan.write;
         g_lowFiles = plan.writeFiles;
         std::vector<std::string> missing;
-        std::string why, partial;
-        const bool job = joinJob(why, partial);
+        std::string why, partial, nested;
+        const bool job = joinJob(why, partial, nested);
         if (!job) missing.push_back(why);
         if (!partial.empty()) missing.push_back(partial);
         const bool images = imagePolicy(why);
@@ -372,8 +524,11 @@ namespace sandbox
         g_active = true;
         info("[sandbox] Windows: %s%s; from the first frame on, low integrity: no writing outside the game's folders, no other "
              "programs' processes or windows. Not limited on Windows yet: reading the player's files, the network",
-             job ? "no other programs and no reading the clipboard (a job object)" : "programs not limited",
+             !job ? "programs not limited" : nested.empty() ? "no other programs and no reading the clipboard (a job object)"
+                                                         : "no other programs (a job object)",
              images ? ", no DLLs from a network share or one the game wrote" : "");
+        if (job && !nested.empty())
+            info("[sandbox] %s: those limits are left out, and the job only keeps other programs from starting", nested.c_str());
         if (!missing.empty())
         {
             std::string list;

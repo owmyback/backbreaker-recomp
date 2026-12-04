@@ -100,6 +100,24 @@ class CheckTest(unittest.TestCase):
                      '[xam] the game asked for the sign-in screen', 'goes on without part of its sandbox'):
             self.assertIn(what, look)
 
+    def test_a_steam_start_is_shown_and_a_refused_save_flagged(self):
+        log = GOOD_LOG + (
+            '[rt] [sandbox] Windows: no other programs (a job object), no DLLs from a network share or one the game wrote; from the '
+            'first frame on, low integrity: no writing outside the game\'s folders, no other programs\' processes or windows. Not '
+            'limited on Windows yet: reading the player\'s files, the network\n'
+            '[rt] [sandbox] the game was started in a job already (by steam.exe), and Windows won\'t put it in a second one that '
+            'limits the clipboard and the desktop: those limits are left out, and the job only keeps other programs from starting\n'
+            '[rt] [sandbox] check: write in C:\\Users\\p\\AppData\\Local\\backbreaker-recomp\\logs: allowed, as it must be\n'
+            '[rt] WARNING: [sandbox] check: write in C:\\Users\\p\\AppData\\Local\\backbreaker-recomp\\saves: REFUSED (Access is '
+            'denied. (5)): the game can\'t write there now\n')
+        self.write('host/backbreaker.log', log)
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 1)
+        self.assertIn('started in a job already (by steam.exe)', out.split('== To look at', 1)[0])
+        look = out.split('== To look at', 1)[1]
+        self.assertIn('saves: REFUSED', look)
+        self.assertNotIn('logs: allowed', look)
+
     def test_the_service_log_flags_two_builds_and_a_lost_game(self):
         log = SERVICE_LOG.replace('game 2fe886456ed18b823139ded54274f3ef, revision 1, 2 online',
                                   'game 99e886456ed18b823139ded54274f3ef, revision 1, 2 online')

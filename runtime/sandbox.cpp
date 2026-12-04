@@ -5,6 +5,7 @@
 #include "log.h"
 #include "log_file.h"
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 
@@ -542,6 +543,59 @@ namespace
         }
         info("[sandbox] check: done");
     }
+
+    // A local socket by path, or by abstract name (a leading @): whether connect() got through,
+    // and errno if not
+    bool connectLocal(const std::string& name, int& err)
+    {
+        const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (s < 0)
+        {
+            err = errno;
+            return false;
+        }
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        const bool abstract = name[0] == '@';
+        std::memcpy(a.sun_path + (abstract ? 1 : 0), name.c_str() + (abstract ? 1 : 0),
+                    std::min(name.size() - (abstract ? 1 : 0), sizeof a.sun_path - 2));
+        const socklen_t size = socklen_t(offsetof(sockaddr_un, sun_path) + (abstract ? name.size() : name.size() + 1));
+        const bool done = connect(s, reinterpret_cast<sockaddr*>(&a), size) == 0;
+        err = errno;
+        close(s);
+        return done;
+    }
+
+    // --sandbox-check between the two steps: local sockets the game doesn't use that one taken
+    // over before its first frame could still reach (docs/multiplayer.md, "What it doesn't stop").
+    // The second filter closes every new connection at the first frame; before it, Landlock refuses
+    // them by path from version 9, and nothing refuses an abstract name: an X server may listen on
+    // nothing else, and libxcb doesn't fall back to the path when the name is refused
+    void checkBeforeWindow()
+    {
+        info("[sandbox] check, before the window is up: local sockets the game doesn't use");
+        const std::string run = env("XDG_RUNTIME_DIR");
+        std::vector<std::string> targets;
+        if (!run.empty() && exists(run + "/bus")) targets.push_back(run + "/bus");
+        if (exists("/run/dbus/system_bus_socket")) targets.push_back("/run/dbus/system_bus_socket");
+        if (const std::string d = env("DISPLAY"); d.size() > 1 && d[0] == ':')
+            targets.push_back("@/tmp/.X11-unix/X" + d.substr(1, d.find('.') - 1)); // the X server's abstract name
+        if (targets.empty()) info("[sandbox] check: no session bus, system bus or X display to try");
+        for (const std::string& name : targets)
+        {
+            int err = 0;
+            const bool done = connectLocal(name, err);
+            const std::string what = "connect to " + name;
+            if (!done) report(what.c_str(), false, err);
+            else if (name[0] == '@')
+                info("[sandbox] check: %s: open until the window is up, on every kernel (an abstract name: the X library "
+                     "needs it), then refused by the system call filter", what.c_str());
+            else if (g_abi >= 9) warn("[sandbox] check: %s: NOT REFUSED", what.c_str());
+            else
+                info("[sandbox] check: %s: open until the window is up (Landlock %s; version 9 limits it by path), then refused "
+                     "by the system call filter", what.c_str(), g_abi > 0 ? ("version " + std::to_string(g_abi)).c_str() : "is not here");
+        }
+    }
 }
 
 namespace sandbox
@@ -694,6 +748,7 @@ namespace sandbox
         else missing.push_back("the system call filter (" + why + ")");
 
         g_active = missing.empty() || g_abi > 0;
+        if (g_check) checkBeforeWindow();
         if (!missing.empty())
         {
             std::string list;

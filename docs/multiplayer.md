@@ -780,7 +780,10 @@ line, adds itself. What each kernel has, and what the log says, is in the `[sand
    can loosen it. It starts no other program, can't read the clipboard (it can still write it: a
    notice can copy a friend code), change the display's mode or the system's settings, switch
    desktops or log the user off. No DLL is loaded from a network share or from a file labelled
-   Low, so after step 2 not from one the game wrote.
+   Low, so after step 2 not from one the game wrote. A game started from Steam is in a job
+   already, and Windows puts a process in a second job only if that one sets no limits on the
+   clipboard and the desktop: there the job only keeps other programs from starting, and the log
+   says so (`started in a job already (by steam.exe)`).
 2. Once the first frame is on the screen: the game labels the folders it writes in Low (saves,
    logs, achievements, screenshots, captures, the shader cache, `settings.ini`; not the player's
    folder as a whole, which holds `install` and `mods`) and lowers its own integrity level to Low. Windows then refuses
