@@ -406,6 +406,18 @@ answered and not kept. A game reports only a player it shared a session with on 
 start, on a new connection, and names one match (below). `tools/reports.py FILE summary|list|prune` is how they are read
 and pruned; `prune` takes the lock the service takes to add one.
 
+**Report notices.** With `--discord-webhook-file FILE` as well (a file holding a Discord
+channel's webhook URL, `https://discord.com/api/webhooks/ID/TOKEN`, that its group and others
+can't write or read), each report kept puts a line in that channel: that a report came, its kind,
+and the accused's name (in a code span, mentioning nobody) and the first 8 characters of its
+identity, then the `reports.py` command that reads them. The player's words, the reporter, the
+match and the full identities stay in the file on the server. The notices go from a thread of
+their own, at most one message every 5 seconds: reports that come meanwhile go in the next one,
+which names 5 and counts the rest. If Discord doesn't take one (asked to wait, it waits up to a
+minute, twice), the service logs that once and keeps the report all the same. No file there: no
+notices. `--discord-test` sends one test notice through the file's webhook and says whether
+Discord took it.
+
 **A datagram (1)**: u32 the accused's virtual address, the 32-byte key the game opened it with,
 then the datagram as the relay delivered it (its number, the sealed body and the tag). A game's
 runtime sends one when a datagram from another player opens with the key the two share and is
@@ -482,7 +494,8 @@ says so when the list is more than a minute old.
     tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N]
                              [--list-file FILE] [--no-matchmaking] [--max-games N]
                              [--max-per-address N] [--ban-file FILE] [--names-file FILE]
-                             [--reports-file FILE] [--verbose]
+                             [--reports-file FILE] [--identities-file FILE] [--work-bits N]
+                             [--discord-webhook-file FILE [--discord-test]] [--verbose]
 
 It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
 (`session_service.key` in the current folder) and prints the public half:
@@ -504,7 +517,8 @@ match between two players):
   while it runs, with no privileges and no way to get any, sees the system read-only and nobody's
   home, writes to two directories (its key in `/var/lib/backbreaker-session`, the list in
   `/run/backbreaker-session`), reads its ban list from the first (root writes it with
-  `ban.py`), may open IPv4 sockets only and bind its one UDP port only, is
+  `ban.py`), gets the moderators' Discord webhook as a systemd credential if root put one in
+  `/etc/credstore`, may open IPv4 sockets only and bind its one UDP port only, is
   limited to 512 MB, 16 tasks and one processor, and may not make memory that is both writable
   and executable. `systemd-analyze security` rates it 1.2 ("OK"). It needs
   `session_service.py`, `online_noise.py` and `ban.py` in `/opt/backbreaker-session` and
@@ -527,7 +541,9 @@ the list in the private state directory and the service reads it, and the drop-i
 matchmaking on comes and goes (2026-12-03). The container had to be let make mount namespaces
 and use the host's message queues, which a virtual machine can. The same day it ran on a Lightsail
 instance for the first test match between two players (docs/test-match.md), games connecting to
-it over the internet. Not tried: the firewall under a real flood, the Caddyfile.
+it over the internet. On that instance (2026-12-04), a unit with the service's sandbox reached
+Discord's API over HTTPS and got its credential. Not tried: the firewall under a real flood, the
+Caddyfile.
 
 What stays true whatever is configured: the service is one Python process, and a flood of
 packets large enough fills its one processor or the machine's line. That stops online play

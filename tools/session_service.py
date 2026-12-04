@@ -32,8 +32,12 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # its other file, also under python -I
 import online_noise as noise  # noqa: E402
@@ -144,6 +148,11 @@ NEW_PER_NETWORK = 5       # new installations let in from one network (/24, /56)
 NEW_SECONDS = 7 * 86400
 CLOSED_SECONDS = 30 * 86400  # a network a banned installation came from lets in no new ones this long
 MAX_NEWCOMER_FILE = 16 << 20
+# Notices of reports in the moderators' Discord channel (--discord-webhook-file)
+DISCORD_HOSTS = ('discord.com', 'discordapp.com', 'canary.discord.com', 'ptb.discord.com')
+NOTICE_EVERY = 5.0        # seconds between two notices at least: reports that come meanwhile go in the next one
+NOTICE_MOST = 5           # reports a notice names; the rest are counted
+NOTICE_QUEUE = 200        # waiting to be named; past that they are only counted
 
 # XSESSION_CREATE flags the service looks at
 FLAG_HOST = 0x01
@@ -681,6 +690,138 @@ class Newcomers:
             self.save()
 
 
+def webhook_url(text):
+    """A Discord webhook's URL (https://discord.com/api/webhooks/ID/TOKEN), or None: nothing else
+    is ever sent a report's notice."""
+    try:
+        u = urllib.parse.urlsplit(text.strip())
+        port = u.port
+    except ValueError:
+        return None
+    if (u.scheme != 'https' or u.hostname not in DISCORD_HOSTS or port not in (None, 443) or u.username or u.password
+            or u.query or u.fragment or not re.fullmatch(r'/api/webhooks/[0-9]{1,24}/[A-Za-z0-9_-]{1,100}', u.path)):
+        return None
+    return f'https://{u.hostname}{u.path}'
+
+
+def load_webhook(path):
+    """The webhook's URL from its file (readable by its owner and group only, as systemd hands a
+    credential to a service: whoever has the URL can write in the channel), or None when there is
+    no file. ValueError when the file can't be used."""
+    try:
+        with open(path) as f:
+            if os.name == 'posix' and os.fstat(f.fileno()).st_mode & 0o027:
+                raise ValueError('others can read it, or its group can write it (chmod 600)')
+            text = f.read(4096)
+    except FileNotFoundError:
+        return None
+    url = webhook_url(text)
+    if url is None:
+        raise ValueError('it holds no Discord webhook URL (https://discord.com/api/webhooks/...)')
+    return url
+
+
+def discord_text(text):
+    """A name as Discord shows it in a notice: in a code span, which no markdown, link or mention
+    gets out of (names are printable ASCII; a backquote would end the span)."""
+    return '`' + (text.replace('`', "'") or ' ') + '`'
+
+
+class ReportNotices:
+    """A line in the moderators' Discord channel for each report kept (--discord-webhook-file),
+    through the channel's webhook: that one came, its kind, and whom it is about. The report
+    itself, the player's words, the reporter and the identities stay on the server, where
+    tools/reports.py reads them. On a thread of its own, so that the relay never waits for Discord:
+    one message every NOTICE_EVERY seconds at most, naming NOTICE_MOST reports and counting the rest."""
+
+    def __init__(self, url, log, read_with, post=None, pause=time.sleep):
+        self.url, self.log, self.read_with = url, log, read_with
+        self.post = post or post_to_discord
+        self.pause = pause
+        self.waiting = collections.deque()
+        self.uncounted = 0       # past NOTICE_QUEUE
+        self.ready = threading.Condition()
+        self.failing = False     # said once until a notice goes through again
+
+    def start(self):
+        threading.Thread(target=self.run, name='report notices', daemon=True).start()
+
+    def add(self, entry):
+        kind = {'framing': "a datagram that broke the game's framing", 'player': "a player's own words",
+                'crash': 'after a crash'}.get(entry['kind'], entry['kind'])
+        if entry['kind'] == 'framing':
+            kind += ', confirmed' if entry.get('checked') == 'confirmed' else ', not confirmed'
+        line = f'{kind}: about {discord_text(entry["accused"]["name"])} ({entry["accused"]["identity"][:8]})'
+        with self.ready:
+            if len(self.waiting) >= NOTICE_QUEUE:
+                self.uncounted += 1
+            else:
+                self.waiting.append(line)
+            self.ready.notify()
+
+    def message(self):
+        """The next notice's text: what waits, and nothing waits after it. None when nothing does."""
+        with self.ready:
+            lines = [self.waiting.popleft() for _ in range(min(NOTICE_MOST, len(self.waiting)))]
+            more = len(self.waiting) + self.uncounted
+            self.waiting.clear()
+            self.uncounted = 0
+        if not lines:
+            return None
+        text = ('A new report on the session service:' if len(lines) == 1 and not more else
+                f'{len(lines) + more} new reports on the session service:') + ''.join(f'\n- {line}' for line in lines)
+        if more:
+            text += f'\n- and {more} more'
+        return text + f'\nRead them on the server: {self.read_with}'
+
+    def run(self):
+        while True:
+            with self.ready:
+                while not self.waiting and not self.uncounted:
+                    self.ready.wait()
+            self.send(self.message())
+            self.pause(NOTICE_EVERY)
+
+    def send(self, text):
+        """True when Discord took it. Again after the wait Discord asks for, twice at most."""
+        for attempt in range(3):
+            status, detail = self.post(self.url, {'content': text, 'username': 'Backbreaker session service',
+                                                  'allowed_mentions': {'parse': []}})
+            if status in (200, 204):
+                if self.failing:
+                    self.failing = False
+                    self.log('report notices reach Discord again')
+                return True
+            if status != 429 or attempt == 2:
+                break
+            self.pause(min(60.0, detail if isinstance(detail, (int, float)) else 5.0))
+        if not self.failing:
+            self.failing = True
+            self.log(f'a report notice did not reach Discord ({status or detail}): the reports are kept all the same')
+        return False
+
+
+def post_to_discord(url, body):
+    """POSTs JSON to a webhook: (HTTP status, the seconds Discord asks to wait or what went wrong)."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method='POST', headers={
+        'Content-Type': 'application/json',
+        'User-Agent': 'DiscordBot (report notices, 1)'})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as reply:
+            return reply.status, None
+    except urllib.error.HTTPError as e:
+        wait = None
+        try:
+            wait = float(json.loads(e.read(4096)).get('retry_after'))
+        except (ValueError, TypeError, AttributeError, OSError):
+            pass
+        finally:
+            e.close()
+        return e.code, wait
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, getattr(e, 'reason', None) or e.__class__.__name__
+
+
 class Pending:
     """A handshake this service answered. It becomes a client with the first packet that its key opens."""
 
@@ -785,12 +926,13 @@ def meet(c, other, sid, now):
 class Service:
     def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None,
                  max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS, bans=None, wall=time.time, names=None,
-                 reports=None, work_bits=0, work_memory=WORK_MEMORY, newcomers=None):
+                 reports=None, work_bits=0, work_memory=WORK_MEMORY, newcomers=None, notices=None):
         self.sock, self.verbose, self.clock = sock, verbose, clock
         self.wall = wall     # days, for the bans: the other clock only measures time
         self.bans = bans     # BanList, or None for none
         self.names = names   # NameList, or None for no word list
         self.reports = reports  # ReportLog, or None: reports are checked and answered, and not kept
+        self.notices = notices  # ReportNotices, or None: nobody is told of a report as it comes
         self.record_key = secrets.token_bytes(32)  # the relay record's hashes: of this run only
         self.bans_at = None  # when the connected games were last held up against the list
         self.max_games, self.max_per_address = max_games, max_per_address
@@ -1519,6 +1661,8 @@ class Service:
                     entry.update(checked='confirmed', problem=problem, fitted_rule=problem == FRAMING_FITTED)
                     check = CHECK_CONFIRMED
         kept = bool(self.reports and self.reports.add(entry))
+        if kept and self.notices:
+            self.notices.add(entry)
         self.log(f'report from {c.identity[:8]} about {met.identity[:8]}: {entry["kind"]}, {entry["checked"]}; '
                  + ('kept for review' if kept else 'not kept' if self.reports else 'not kept (no --reports-file)'))
         return OK, bytes([REPORT_KEPT if kept else REPORT_NOT_KEPT, check])
@@ -1574,8 +1718,26 @@ def main(service_class=None):
     ap.add_argument('--work-bits', type=int, default=WORK_BITS, metavar='N',
                     help=f'how hard the puzzle of a new installation is: 2 to the N tries on average (default {WORK_BITS}, about a '
                          'minute of one core); 0 for none, when every installation plays strangers at once and nothing is counted')
+    ap.add_argument('--discord-webhook-file', metavar='FILE',
+                    help="a file holding a Discord channel's webhook URL, readable by its owner only: a line there for each "
+                         'report kept, saying only its kind and whom it is about. No file there: no notices')
+    ap.add_argument('--discord-test', action='store_true',
+                    help="send one notice through --discord-webhook-file's webhook, say whether Discord took it, and stop")
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
+    webhook = None
+    if args.discord_webhook_file:
+        try:
+            webhook = load_webhook(args.discord_webhook_file)
+        except (OSError, ValueError) as e:
+            ap.error(f'{args.discord_webhook_file} is not a webhook file this service can use: {e}')
+    if args.discord_test:
+        if not webhook:
+            ap.error('--discord-test needs --discord-webhook-file, and a webhook in it')
+        notices = ReportNotices(webhook, print, '')
+        took = notices.send('The session service can post report notices here: a line for each report kept, nothing more.')
+        print('Discord took the test notice' if took else 'Discord did not take the test notice (see the line above)')
+        sys.exit(0 if took else 1)
     if not 0 <= args.work_bits <= 24:
         ap.error('--work-bits is 0 to 24')
     if args.work_bits and argon2id(b'password', b'saltsalt', 8, 1) is None:
@@ -1621,6 +1783,12 @@ def main(service_class=None):
         if why:
             ap.error(f'{args.identities_file} is not a new installations file this service can use: {why}')
 
+    notices = None
+    if webhook and reports:
+        read_with = (f'`sudo python3 {os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.py")} '
+                     f'{os.path.abspath(args.reports_file)} list --days 1`')
+        notices = ReportNotices(webhook, lambda text: print(f'[service] {text}', flush=True), read_with)
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:  # room for a burst while one packet is worked on; the system may give less
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
@@ -1631,11 +1799,19 @@ def main(service_class=None):
     service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision,
                                          matchmaking=not args.no_matchmaking, list_file=args.list_file,
                                          max_games=args.max_games, max_per_address=args.max_per_address, bans=bans,
-                                         names=names, reports=reports, work_bits=args.work_bits, newcomers=newcomers)
+                                         names=names, reports=reports, work_bits=args.work_bits, newcomers=newcomers,
+                                         notices=notices)
     if args.no_matchmaking:
         service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
     service.log(f'public key: {noise.public_bytes(key).hex()}')
+    if notices:
+        notices.start()
+        service.log('report notices go to a Discord channel (--discord-webhook-file)')
+    elif args.discord_webhook_file and not webhook:
+        service.log(f'no webhook file at {args.discord_webhook_file}: nobody is told of a report as it comes')
+    elif webhook:
+        service.log('a webhook and no --reports-file: no report is kept, so none is announced')
     if args.work_bits:
         service.log(f'a new installation plays strangers once it has solved its puzzle ({args.work_bits} bits, '
                     f'{len(newcomers.known_)} installation(s) let in so far)')

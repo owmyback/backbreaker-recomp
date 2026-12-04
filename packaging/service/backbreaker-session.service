@@ -9,7 +9,7 @@
 # It gets: a user of its own that exists only while it runs, its key, the ban list, the reports
 # and the new installations it let in in /var/lib/backbreaker-session (the list written by root
 # with ban.py), the "who's hosting" list in /run/backbreaker-session (for the web server to
-# read), and nothing else of the machine.
+# read), the moderators' Discord webhook if there is one (below), and nothing else of the machine.
 
 [Unit]
 Description=backbreaker-recomp session service and relay
@@ -30,9 +30,16 @@ ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py \
     --reports-file /var/lib/backbreaker-session/reports \
     --identities-file /var/lib/backbreaker-session/identities \
     --list-file /run/backbreaker-session/hosting.json \
+    --discord-webhook-file ${CREDENTIALS_DIRECTORY}/backbreaker-session-discord-webhook \
     --no-matchmaking
 Restart=on-failure
 RestartSec=2
+
+# A line in the moderators' Discord channel for each report kept: the channel's webhook URL, which
+# root keeps in /etc/credstore/backbreaker-session-discord-webhook (mode 600), handed to the
+# service as a credential when it starts (systemd 254 or later). No file there: no notices, and
+# the service runs the same (docs/test-match.md, "Report notices").
+ImportCredential=backbreaker-session-discord-webhook
 
 # A user of its own, made for the run. The key outlives it in the state directory.
 DynamicUser=yes
@@ -75,7 +82,8 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 
-# The network: one UDP socket over IPv4, and it binds no other port
+# The network: IPv4 only, and it binds no port but its one UDP port (the report notices connect
+# out to Discord, over IPv4, when there is a webhook)
 RestrictAddressFamilies=AF_INET
 SocketBindAllow=ipv4:udp:31000
 SocketBindDeny=any

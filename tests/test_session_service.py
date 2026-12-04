@@ -1916,6 +1916,163 @@ class KeyFileTest(unittest.TestCase):
                 ss.load_key(path)
 
 
+HOOK = 'https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-JKL'
+
+
+class ReportNoticeTest(unittest.TestCase):
+    """The notices in the moderators' Discord channel (--discord-webhook-file)."""
+
+    def setUp(self):
+        self.posted, self.paused, self.logged = [], [], []
+        self.replies = []  # what the fake Discord answers, in turn; (204, None) once they are used up
+
+    def post(self, url, body):
+        self.posted.append((url, body))
+        return self.replies.pop(0) if self.replies else (204, None)
+
+    def notices(self):
+        return ss.ReportNotices(HOOK, self.logged.append, '`reports.py FILE list --days 1`', post=self.post,
+                                pause=self.paused.append)
+
+    def entry(self, kind='player', name='Rudey', checked='can not be checked'):
+        return {'kind': kind, 'checked': checked, 'note': 'my words, which stay on the server',
+                'accused': {'identity': 'ab' * 16, 'name': name, 'xuid': '0009000000000001', 'revision': 2},
+                'reporter': {'identity': 'cd' * 16, 'name': 'Reporty', 'revision': 2}, 'session': 'ae' * 8}
+
+    def test_only_a_discord_webhook_is_taken(self):
+        self.assertEqual(ss.webhook_url(f'  {HOOK}\n'), HOOK)
+        self.assertEqual(ss.webhook_url(HOOK.replace('discord.com', 'discordapp.com')), HOOK.replace('discord.com', 'discordapp.com'))
+        for bad in ('http://discord.com/api/webhooks/1/x', 'https://discord.com.example.net/api/webhooks/1/x',
+                    'https://example.com/api/webhooks/1/x', 'https://discord.com:8443/api/webhooks/1/x',
+                    'https://me@discord.com/api/webhooks/1/x', 'https://discord.com/api/webhooks/1/x?wait=true',
+                    'https://discord.com/api/webhooks/1/x#y', 'https://discord.com/api/webhooks/x/1',
+                    'https://discord.com/api/channels/1/messages', 'https://discord.com:x/api/webhooks/1/x', '', 'not a url'):
+            self.assertIsNone(ss.webhook_url(bad), bad)
+
+    def test_the_webhook_file_is_its_owners_only(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, 'webhook')
+        self.assertIsNone(ss.load_webhook(path), 'no file: no notices')
+        with open(path, 'w') as f:
+            f.write(HOOK + '\n')
+        os.chmod(path, 0o644)
+        with self.assertRaisesRegex(ValueError, 'chmod 600'):
+            ss.load_webhook(path)
+        os.chmod(path, 0o440)
+        self.assertEqual(ss.load_webhook(path), HOOK, 'as systemd hands a credential to a service')
+        os.chmod(path, 0o600)
+        self.assertEqual(ss.load_webhook(path), HOOK)
+        with open(path, 'w') as f:
+            f.write('https://example.com/hook')
+        with self.assertRaisesRegex(ValueError, 'no Discord webhook'):
+            ss.load_webhook(path)
+
+    def test_a_notice_says_a_report_came_and_whom_it_is_about_and_nothing_more(self):
+        n = self.notices()
+        n.add(self.entry(name='@everyone'))
+        self.assertTrue(n.send(n.message()))
+        (url, body), = self.posted
+        self.assertEqual(url, HOOK)
+        self.assertEqual(body['allowed_mentions'], {'parse': []}, 'a name never pings anyone')
+        self.assertEqual(body['content'], "A new report on the session service:\n- a player's own words: about `@everyone` "
+                                          '(abababab)\nRead them on the server: `reports.py FILE list --days 1`')
+        for private in ('my words', 'Reporty', 'cd' * 4, 'ab' * 5, 'ae' * 8, '0009000000000001'):
+            self.assertNotIn(private, body['content'], 'the report itself stays on the server')
+        self.assertEqual(ss.discord_text('a`b'), "`a'b`", 'a backquote would end the code span')
+        n.add(self.entry('framing', checked='confirmed'))
+        n.add(self.entry('framing', checked='passes the framing check here'))
+        n.add(self.entry('crash', checked='the two played that match; the crash itself can not be checked'))
+        text = n.message()
+        self.assertIn("a datagram that broke the game's framing, confirmed", text)
+        self.assertIn('not confirmed', text)
+        self.assertIn('- after a crash: about `Rudey`', text)
+        self.assertIsNone(n.message(), 'nothing waits after a notice')
+
+    def test_many_reports_at_once_make_one_notice_that_counts_them(self):
+        n = self.notices()
+        for i in range(ss.NOTICE_QUEUE + 7):
+            n.add(self.entry(name=f'P{i}'))
+        text = n.message()
+        self.assertTrue(text.startswith(f'{ss.NOTICE_QUEUE + 7} new reports'), text[:40])
+        self.assertEqual(text.count('\n- a player'), ss.NOTICE_MOST)
+        self.assertIn(f'\n- and {ss.NOTICE_QUEUE + 7 - ss.NOTICE_MOST} more', text)
+
+    def test_discord_saying_wait_is_waited_for_and_a_failure_said_once(self):
+        n = self.notices()
+        self.replies = [(429, 2.5), (204, None)]
+        self.assertTrue(n.send('x'))
+        self.assertEqual((len(self.posted), self.paused), (2, [2.5]))
+        self.replies = [(500, None), (None, 'timed out')]
+        self.assertFalse(n.send('x'))
+        self.assertFalse(n.send('x'))
+        self.assertEqual(len([line for line in self.logged if 'did not reach Discord' in line]), 1)
+        self.assertTrue(n.send('x'))
+        self.assertIn('reach Discord again', self.logged[-1])
+        self.replies = [(429, 1000.0)] * 3
+        self.paused.clear()
+        self.assertFalse(n.send('x'))
+        self.assertEqual(self.paused, [60.0, 60.0], 'never long: twice at most, a minute at most')
+
+    def test_the_thread_posts_what_comes_and_the_service_adds_what_it_keeps(self):
+        import threading
+        posted = threading.Event()
+        n = ss.ReportNotices(HOOK, self.logged.append, '', post=lambda url, body: (posted.set(), (204, None))[1],
+                             pause=lambda seconds: None)
+        test = ServiceTest('test_a_player_report_names_someone_it_played_and_keeps_its_words')
+        test.setUp()
+        test.service.notices = n
+        host, guest, _ = test.pair()
+        body = struct.pack('>BQB', ss.REPORT_PLAYER, guest.xuid, 5) + b'rude!'
+        self.assertEqual(host.request(ss.OP_REPORT, body)[1][0], ss.REPORT_NOT_KEPT)
+        self.assertIsNone(n.message(), 'a report not kept is not announced')
+        test.reports_file()
+        n.start()
+        body = struct.pack('>BQB', ss.REPORT_PLAYER, host.xuid, 5) + b'rude!'
+        self.assertEqual(guest.request(ss.OP_REPORT, body)[1][0], ss.REPORT_KEPT)
+        self.assertTrue(posted.wait(5), 'the thread posted it')
+        test.doCleanups()
+
+    def test_posting_to_a_web_server(self):
+        """post_to_discord against a local stand-in for Discord: its status, and the wait it asks for."""
+        import http.server
+        import threading
+        got = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append((self.path, self.headers['Content-Type'], self.headers['User-Agent'],
+                            json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+                if len(got) == 1:
+                    self.send_response(204)
+                    self.end_headers()
+                else:
+                    reply = b'{"retry_after": 1.5}'
+                    self.send_response(429)
+                    self.send_header('Content-Length', str(len(reply)))
+                    self.end_headers()
+                    self.wfile.write(reply)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/api/webhooks/1/x'
+        self.assertEqual(ss.post_to_discord(url, {'content': 'hi'}), (204, None))
+        self.assertEqual(ss.post_to_discord(url, {'content': 'again'}), (429, 1.5))
+        self.assertEqual(got[0][:2], ('/api/webhooks/1/x', 'application/json'))
+        self.assertTrue(got[0][2].startswith('DiscordBot ('))
+        self.assertEqual(got[0][3], {'content': 'hi'})
+        server.shutdown()
+        server.server_close()  # nothing listens there now
+        status, why = ss.post_to_discord(url, {'content': 'gone'})
+        self.assertIsNone(status)
+        self.assertTrue(why)
+
+
 class LoopTest(unittest.TestCase):
     """The service as a process: its loop, which the tests above go around."""
 

@@ -107,6 +107,23 @@ minute lines say how many are online. Games of different online revisions don't 
 sessions step at 60 a second): players on older installers still reach the service, but only
 each other.
 
+**Report notices**, optional: a line in a Discord channel for each report the service keeps,
+naming its kind and whom it is about (docs/online-protocol.md, "Reports"); the report itself
+stays on the instance. In Discord, the channel's settings: Integrations, Webhooks, New Webhook,
+Copy Webhook URL. Whoever has that URL can post in the channel, so it goes straight to the
+instance, typed or pasted where it isn't shown, readable by root alone (one line at a time):
+
+    sudo install -d -m 700 /etc/credstore
+    sudo sh -c 'umask 077; systemd-ask-password -n "Webhook URL:" > /etc/credstore/backbreaker-session-discord-webhook'
+    sudo python3 -I /opt/backbreaker-session/session_service.py --discord-test \
+        --discord-webhook-file /etc/credstore/backbreaker-session-discord-webhook
+    sudo systemctl restart backbreaker-session
+
+The third line posts a test notice in the channel and says whether Discord took it; after the
+restart the journal says `report notices go to a Discord channel`. To stop them, delete the file
+and restart. A new webhook replaces the old one the same way (Discord's Delete Webhook makes the
+old URL worthless).
+
 **The machine's own firewall**, optional, behind Lightsail's: `sudo nft -f nftables.conf` loads
 the rules of `packaging/service/nftables.conf` until the next reboot. They keep SSH open (six new
 connections a minute) and the session you're in, but read the file first; if anything goes wrong,
