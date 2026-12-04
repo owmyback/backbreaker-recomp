@@ -24,6 +24,7 @@ ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py \
     --bind 0.0.0.0 --port 31000 \
     --key-file /var/lib/backbreaker-session/session_service.key \
     --ban-file /var/lib/backbreaker-session/bans \
+    --names-file /var/lib/backbreaker-session/names \
     --list-file /run/backbreaker-session/hosting.json \
     --no-matchmaking
 Restart=on-failure

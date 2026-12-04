@@ -13,6 +13,7 @@
 #include "crypto.h"
 #include "noise.h"
 #include "../log.h"
+#include "../kernel/kernel.h"
 
 #ifdef _WIN32
 #include <cstdlib>
@@ -61,6 +62,7 @@ namespace
                      kRefusedBanned = 6, kRefusedIdentity = 0xFE };
     // What a welcome's limits byte can say: kept out of matches with strangers (a ban of that scope)
     constexpr uint8_t kLimitStrangers = 0x01;
+    constexpr uint8_t kLimitName = 0x02; // its name hidden: others see "Player" and four digits of the XUID
     constexpr uint16_t kForGood = 0xFFFF; // the days left of a ban without an end
 
     constexpr size_t kHelloSize = 32, kCookieSize = 16;
@@ -127,6 +129,10 @@ namespace
     noise::ReplayWindow g_window;
     bool g_toldRefusal = false;
     uint8_t g_limits = 0; // the latest welcome's (socket thread only)
+    // The name the game is given while the service hides the one the player chose: the service
+    // shows the same to others, made from the XUID the same way (tools/session_service.py, shown_name)
+    std::string g_hiddenName;
+    std::atomic<bool> g_nameHidden{ false };
 
     std::mutex g_sendLock; // what seals this game's packets: any thread sends
     uint8_t g_sendKey[32];
@@ -549,11 +555,28 @@ namespace
                     if (const uint8_t limits = payload[17]; limits != g_limits)
                     {
                         // Said when it changes: at the first connection, or when a ban began or ended
-                        if (limits & kLimitStrangers)
-                            warn("[online] the session service keeps this game out of matches with strangers (Quick Match, the hosting list) %s, "
-                                 "by its moderators' decision; friend codes still work", banLength(get16(payload.data() + 18)).c_str());
-                        else
-                            info("[online] the session service no longer keeps this game out of matches with strangers");
+                        const std::string days = banLength(get16(payload.data() + 18));
+                        if ((limits ^ g_limits) & kLimitStrangers)
+                        {
+                            if (limits & kLimitStrangers)
+                                warn("[online] the session service keeps this game out of matches with strangers (Quick Match, the hosting list) %s, "
+                                     "by its moderators' decision; friend codes still work", days.c_str());
+                            else
+                                info("[online] the session service no longer keeps this game out of matches with strangers");
+                        }
+                        if ((limits ^ g_limits) & kLimitName)
+                        {
+                            g_nameHidden = (limits & kLimitName) != 0;
+                            if (limits & kLimitName)
+                            {
+                                warn("[online] the session service hides the name \"%s\" %s, by its moderators' decision: other players see %s",
+                                     g_name.c_str(), days.c_str(), g_hiddenName.c_str());
+                                kernel::postNotice({ "YOUR NAME IS HIDDEN",
+                                                     "Other players see you as " + g_hiddenName + " " + days + ", by the moderators' decision.", {} });
+                            }
+                            else
+                                info("[online] the session service no longer hides the name \"%s\"", g_name.c_str());
+                        }
                         g_limits = limits;
                     }
                     beginAgain(Link::Up);
@@ -773,6 +796,11 @@ bool start(const Config& config)
     }
     crypto::x25519Public(staticPublic, g_staticSecret);
     g_xuid = xuidOf(staticPublic);
+    {
+        char shown[16];
+        std::snprintf(shown, sizeof shown, "Player %04u", unsigned((g_xuid & 0xFFFFFFFFFFFFull) % 10000));
+        g_hiddenName = shown;
+    }
 
     if (config.beforeFirstPacket) config.beforeFirstPacket();
     g_stop = false;
@@ -807,7 +835,7 @@ bool start(const Config& config)
              config.server.c_str());
     else if (refused)
         warn("[online] the session service at %s refused this game (%s): no online play", config.server.c_str(),
-             refused == kRefusedFull ? "it is full" : refused == kRefusedName ? "it does not take the name"
+             refused == kRefusedFull ? "it is full" : refused == kRefusedName ? "it does not take the name: choose another with --online-name or online_name in settings.ini"
              : refused == kRefusedAddress ? "too many games are connected from this address" : "no reason given");
     else
         warn("[online] the session service at %s did not answer, or is not the holder of the key %.8s...: no online play", config.server.c_str(),
@@ -857,7 +885,7 @@ bool connected() { return g_connected.load(std::memory_order_relaxed); }
 int64_t socketHandle() { return g_socket == kNoSocket ? -1 : int64_t(g_socket); }
 uint32_t address() { return g_address.load(std::memory_order_relaxed); }
 uint64_t xuid() { return g_xuid; }
-const std::string& name() { return g_name; }
+const std::string& name() { return g_nameHidden ? g_hiddenName : g_name; }
 const uint8_t* game() { return g_game.data(); }
 
 void onConnectionChange(std::function<void(bool)> callback)

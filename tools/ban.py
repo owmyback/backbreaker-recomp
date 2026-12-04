@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Edits the session service's ban list, the file it reads with --ban-file (#223).
 
-    tools/ban.py FILE add GAME --reason WORD (--days N | --for-good) [--strangers]
+    tools/ban.py FILE add GAME --reason WORD (--days N | --for-good) [--strangers | --name]
     tools/ban.py FILE remove GAME
     tools/ban.py FILE list [--all]
     tools/ban.py FILE prune
 
 GAME is the game's identity, 32 hexadecimal digits, or its public key, 64. A ban with --strangers
 keeps the game out of Quick Match and the "who's hosting" list, and its own matches out of both;
-friend codes still work. Without it the service doesn't take the game at all. A running service
+friend codes still work. One with --name hides the name the game gives: others see "Player" and four
+digits in its place, in a search's results and the list. Without either the service doesn't take
+the game at all. A running service
 reads the file again within a second of a change.
 
 The file is written whole or not at all, and by one copy of this tool at a time. A file with a
@@ -113,8 +115,10 @@ def main(argv=None, wall=None):
     length = add.add_mutually_exclusive_group(required=True)
     length.add_argument('--days', type=int, help='how long, in whole days from today (UTC)')
     length.add_argument('--for-good', action='store_true')
-    add.add_argument('--strangers', action='store_true',
-                     help='only out of matches with strangers (Quick Match, the list); friend codes still work')
+    scope = add.add_mutually_exclusive_group()
+    scope.add_argument('--strangers', action='store_true',
+                       help='only out of matches with strangers (Quick Match, the list); friend codes still work')
+    scope.add_argument('--name', action='store_true', help='only its name hidden: others see "Player" and four digits')
     remove = sub.add_parser('remove', help="end a game's ban now")
     remove.add_argument('game', type=identity)
     show = sub.add_parser('list', help='the bans in force')
@@ -135,7 +139,7 @@ def main(argv=None, wall=None):
         if args.command == 'add':
             today = ss.parse_day(ss.day_text(wall))
             until = None if args.for_good else today + (args.days + 1) * ss.DAY
-            b = ss.Ban(args.game, 'strangers' if args.strangers else 'all', today, until, args.reason)
+            b = ss.Ban(args.game, 'strangers' if args.strangers else 'name' if args.name else 'all', today, until, args.reason)
             was = bans.get(args.game)
             bans[args.game] = b
             print(('changed: ' if was else 'banned: ') + describe(b, wall))

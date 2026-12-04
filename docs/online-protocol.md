@@ -78,8 +78,9 @@ with random keys, and the two-copy test, where two games really connect.
 - **The answer's payload**: a first byte 0 (welcome), then u32 the index the game's packets must
   carry, u32 the game's virtual address, u64 its XUID as the service computed it (the game
   compares it with its own), u8 limits and u16 days: limits bit 0 set means the game is kept
-  out of matches with strangers, for that many more days (0xFFFF: for good). Or a first byte
-  that says why not: 2 the service is full, 3 the name, 4 the game's online code is older than
+  out of matches with strangers, bit 1 that its name is hidden ("Names" below), for that many
+  more days (0xFFFF: for good). Or a first byte that says why not: 2 the service is full, 3 the
+  name (its length or letters, or the word list below), 4 the game's online code is older than
   the service takes, then u16 the revision it wants, 5 too many games are connected from the
   game's address, 6 the game is banned, then u16 the days left (0xFFFF: for good).
   Refusals are encrypted like a welcome: only the service can refuse a game.
@@ -278,13 +279,15 @@ it. With `--ban-file FILE` it reads the list at the start, and again within a se
 the file changes. The format, one ban to a line (`#` begins a comment):
 
     # identity                       scope     added      until      reason
+    5e1d0c9b8a7f6e5d4c3b2a1908f7e6d5 name      2026-12-03 2027-01-03 name
     3f0c9d2a51e7b6480d1f2c3b4a596877 strangers 2026-12-03 2027-01-03 framing
     a1b2c3d4e5f60718293a4b5c6d7e8f90 all       2026-12-03 never      conduct
 
 - **identity**: 16 bytes of BLAKE2b over `bb-online identity` and the game's public key, as
   32 lowercase hexadecimal digits. Not the XUID: 48 bits are few enough that someone could make
   a key with another player's XUID, and a ban for what they did would hit that player too.
-- **scope**: `strangers` keeps the game out of Quick Match and the list both ways: its searches
+- **scope**: `name` hides the name the game gave ("Names" below); it plays as before.
+  `strangers` keeps the game out of Quick Match and the list both ways: its searches
   find nothing, nobody's search finds its sessions, and none of them is listed. Friend codes
   still work, to and from it. `all`: the service doesn't take the game at all (refusal 6).
 - **added**, **until**: days, UTC. The ban ends as `until` begins; `never` for one without an end.
@@ -293,7 +296,8 @@ the file changes. The format, one ban to a line (`#` begins a comment):
   names, addresses or notes.
 
 A change reaches the games already connected: one banned altogether is dropped (it is refused
-with the reason when it tries again), and a ban from strangers starts or ends at once. Once a
+with the reason when it tries again), and a ban from strangers or of its name starts or ends at
+once, without ending a match (its own player is told at its next connection). Once a
 minute the service also checks again for bans that ended.
 
 A ban never lapses because the file went wrong: if it is gone, can't be read, can be written by
@@ -302,7 +306,7 @@ says so in its log. At the start, such a file stops the service.
 
 `tools/ban.py` is the way to change it:
 
-    tools/ban.py FILE add GAME --reason WORD (--days N | --for-good) [--strangers]
+    tools/ban.py FILE add GAME --reason WORD (--days N | --for-good) [--strangers | --name]
     tools/ban.py FILE remove GAME
     tools/ban.py FILE list [--all]
     tools/ban.py FILE prune
@@ -311,6 +315,39 @@ says so in its log. At the start, such a file stops the service.
 end of the Nth day after today. The tool takes a lock (`FILE.lock`), writes the file whole or not
 at all, keeps it readable by the service and writable by its owner only, and refuses to touch a
 file with a line that is not a ban.
+
+## Names
+
+The name a game gives in its handshake is what the service shows others: the HOST column of the
+game's Hosted Games table, a friend code's result and the "who's hosting" list. What one game
+sends the other in a match is sealed between them, so not the service's to check; the runtime
+gives the game the same name (XamUserGetName). The service takes 1 to 15 printable ASCII
+characters, and with `--names-file FILE` holds them up against a word list, read at the start and
+again within a second whenever the file changes, with the ban file's rules (gone, unreadable,
+writable by others or with a line that is no entry: the list read before stays, and at the start
+such a file stops the service). A name it refuses gets refusal 3, and the game says to choose
+another. The log names neither the word nor the name.
+
+One entry to a line, lowercase letters only (`#` begins a comment):
+
+    # a word: refused when it is one of the name's words
+    grumble
+    # * and a word: refused anywhere in the name, for words no innocent one contains
+    *snarf
+
+A name's words are read with the digits and signs that stand in for letters as those letters
+(`0` o, `1` i, `3` e, `4` a, `5` s, `7` t, `8` b, `@` a, `$` s, `!` and `|` i), split at anything
+that is not a letter and where a lowercase letter meets a capital: `BigGrumble`, `big_grumble` and
+`GRUMBL3` all have the word "grumble"; "grumbler" doesn't. A `*` entry is looked for in the
+name's letters run together, lowercase, a repeated letter counted once: `S.N.A.R.F` and
+`snnaarf` have it. The list is the public instance's own, kept on its server and not in the
+repository; these two are made up.
+
+The list is only checked when a game connects. A name that gets past it, or that is reported, is
+hidden with a ban of scope `name`: the game keeps playing, and others see `Player` and four
+digits in its place, the last four of the XUID's lower 48 bits as a decimal number, which the
+game works out too, so its own player sees the same name and is told why (limits bit 1). The
+service's log still has the name the game gave, for whoever reviews.
 
 ## The "who's hosting" list
 
@@ -344,7 +381,7 @@ says so when the list is more than a minute old.
     pip install cryptography          # or the system's python3-cryptography
     tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N]
                              [--list-file FILE] [--no-matchmaking] [--max-games N]
-                             [--max-per-address N] [--ban-file FILE] [--verbose]
+                             [--max-per-address N] [--ban-file FILE] [--names-file FILE] [--verbose]
 
 It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
 (`session_service.key` in the current folder) and prints the public half:

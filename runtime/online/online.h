@@ -76,7 +76,7 @@ namespace online
     int64_t socketHandle(); // the one socket to the service, or -1 (for the sandbox's check)
     uint32_t address(); // this game's virtual address, as the guest holds one (10.x.y.z = 0x0Axxyyzz)
     uint64_t xuid();    // this installation's online XUID
-    const std::string& name();
+    const std::string& name(); // what other players see: the name chosen, or "Player NNNN" while the service hides it
     const uint8_t* game(); // this game's tag, 16 bytes
     // Called (on the network thread) when connected() changes after start()
     void onConnectionChange(std::function<void(bool)> callback);

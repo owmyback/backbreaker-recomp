@@ -945,6 +945,11 @@ someone who was sent away can come back under a new name. Decided by the maintai
   game by a 128-bit hash of its key, not by its XUID, and covers either matches with strangers
   (Quick Match and the list, in both directions; friend codes still work) or the whole service.
   A game is told which, and for how long, in its own log. **Built 2026-12-03.**
+- **Names**: the service refuses a name with a word on its list (`--names-file`, kept on the
+  server, not in the repository), and a ban can hide a name instead of sending its game away:
+  others see `Player` and four digits, and its player is told on the screen
+  (docs/online-protocol.md, "Names"). A reported name is hidden by a maintainer, like every
+  other report. **Built 2026-12-04.**
 - **The service may keep what moderation needs on disk**: the ban list, and later what the limit
   per range of addresses needs. A ban that covers a range of addresses keeps that range for up
   to 30 days. The privacy statement of a public instance says so.

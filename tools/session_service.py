@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The session service and relay for online play, as a local instance (roadmap phase 12, #223).
 
-    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--ban-file FILE] [--verbose]
+    tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--ban-file FILE]
+                             [--names-file FILE] [--verbose]
 
 One UDP socket. A game proves its address, then the two do a Noise handshake (tools/online_noise.py):
 the game knows this service's public key beforehand, and the service learns the game's. Everything
@@ -50,6 +51,7 @@ REPLY, DATA_IN, PONG = 1, 2, 3
 A_WELCOME, A_FULL, A_NAME, A_UPDATE, A_ADDRESS, A_BANNED = 0, 2, 3, 4, 5, 6
 # what a welcome's limits byte can say
 LIMIT_STRANGERS = 0x01    # kept out of matches with strangers: no search finds anything for it or its sessions
+LIMIT_NAME = 0x02         # its name is hidden: others see shown_name() instead (a ban of scope name)
 FOR_GOOD = 0xFFFF         # the days left of a ban without an end
 
 # requests
@@ -174,6 +176,12 @@ def xuid_of(static):
     return 0x0009000000000000 | int.from_bytes(hashlib.blake2b(b'bb-online xuid' + static, digest_size=6).digest(), 'big')
 
 
+def shown_name(xuid):
+    """What others see in place of a hidden name: "Player" and four digits of the XUID, which the
+    game works out the same way (runtime/online/client.cpp), so the two agree without the name being sent."""
+    return f'Player {(xuid & 0xFFFFFFFFFFFF) % 10000:04d}'
+
+
 def identity_of(static):
     """What a ban names a game by: 16 bytes of a hash of its public key, as 32 hexadecimal digits.
     Not the XUID: 48 bits are few enough that someone could make a key whose XUID is another
@@ -182,7 +190,9 @@ def identity_of(static):
 
 
 # ---- the ban list (--ban-file; tools/ban.py writes it) ----
-BAN_SCOPES = ('strangers', 'all')  # out of matches with strangers; or not taken by the service at all
+# Mildest first: its name hidden from others (shown_name()); out of matches with strangers; or not
+# taken by the service at all
+BAN_SCOPES = ('name', 'strangers', 'all')
 BAN_REASON = re.compile(r'[a-z][a-z0-9-]{0,23}$')
 BAN_IDENTITY = re.compile(r'[0-9a-f]{32}$')
 DAY = 86400
@@ -214,7 +224,7 @@ def parse_day(text):
 
 def parse_bans(text):
     """The ban file's lines: `IDENTITY SCOPE ADDED UNTIL REASON`, where IDENTITY is identity_of()
-    of the game's key, SCOPE is strangers or all, ADDED and UNTIL are days (UTC; the ban ends as
+    of the game's key, SCOPE is name, strangers or all, ADDED and UNTIL are days (UTC; the ban ends as
     UNTIL begins, or UNTIL is `never`) and REASON one short word. `#` begins a comment line.
     Nothing else: no names, addresses or notes, so the file holds no more about anyone than it
     needs. Returns ({identity: Ban}, [numbers of the lines that are not a ban]); for an identity
@@ -287,6 +297,100 @@ class BanList:
         return b if b and b.days_left(wall) > 0 else None
 
 
+# ---- the names word list (--names-file) ----
+LEET = str.maketrans('0134578@$!|', 'oieastbasii')
+
+
+def name_words(name):
+    """The words of a name as the list is held up against them: digits and signs that stand for
+    letters read as those letters, then split where a letter is followed by anything else and
+    where a lowercase letter is followed by a capital ("BigJerk" is "big" and "jerk"); lowercase."""
+    text = name.translate(LEET)
+    return [w.lower() for w in re.findall(r'[A-Z]?[a-z]+|[A-Z]+(?![a-z])', text)]
+
+
+def squeezed(text):
+    """Only the letters, lowercase, and a letter that repeats counted once: what a `*` entry is
+    looked for in, so "B a d d d" and "b.a.d" are both "bad"."""
+    out = ''
+    for ch in text.translate(LEET).lower():
+        if 'a' <= ch <= 'z' and not out.endswith(ch):
+            out += ch
+    return out
+
+
+def parse_names(text):
+    """The word list's lines: a word, which refuses a name that has it as one of its words
+    (name_words), or `*` and a word, which refuses a name that has it anywhere among its letters
+    (squeezed): for words no innocent one contains. Lowercase letters only; `#` begins a comment line.
+    Returns ((words, pieces), [numbers of the lines that are neither])."""
+    words, pieces, bad = set(), set(), []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        entry = line[1:] if line.startswith('*') else line
+        if not re.fullmatch(r'[a-z]{2,32}', entry):
+            bad.append(n)
+        elif line.startswith('*'):
+            pieces.add(squeezed(entry))
+        else:
+            words.add(entry)
+    return (words, pieces), bad
+
+
+def name_refused(name, words, pieces):
+    return bool(words.intersection(name_words(name))) or any(p in squeezed(name) for p in pieces)
+
+
+class NameList:
+    """The names word list, read again when it changes (checked every second), with the ban list's
+    rules: a file that is gone, can't be read, has a line that is no entry, or that others than its
+    owner can write leaves the list as it was. It is checked when a game connects: a name added
+    later is hidden with a ban of scope name instead."""
+
+    def __init__(self, path, log):
+        self.path, self.log = path, log
+        self.words, self.pieces = set(), set()
+        self.seen = None
+
+    def refresh(self):
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            if self.seen != 'missing':
+                if self.seen is not None:
+                    self.log('the names word list is gone: the words read from it before stay')
+                self.seen = 'missing'
+            return False
+        except OSError as e:
+            self.log(f'the names word list can not be looked at ({e.strerror}): it stays as it was')
+            return False
+        stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+        if stamp == self.seen:
+            return False
+        self.seen = stamp
+        if os.name == 'posix' and st.st_mode & 0o022:
+            self.log('others can write the names word list (chmod go-w): it is not read, it stays as it was')
+            return False
+        try:
+            with open(self.path, encoding='ascii') as f:
+                (words, pieces), bad = parse_names(f.read())
+        except (OSError, UnicodeDecodeError) as e:
+            self.log(f'the names word list can not be read ({e}): it stays as it was')
+            return False
+        if bad:
+            self.log(f'line(s) {", ".join(map(str, bad[:10]))} of the names word list are not an entry: '
+                     'the file is not taken until they are put right, the list stays as it was')
+            return False
+        self.words, self.pieces = words, pieces
+        self.log(f'names word list read: {len(words)} word(s), {len(pieces)} anywhere in a name')
+        return True
+
+    def refuses(self, name):
+        return name_refused(name, self.words, self.pieces)
+
+
 class Pending:
     """A handshake this service answered. It becomes a client with the first packet that its key opens."""
 
@@ -295,6 +399,7 @@ class Pending:
         self.name, self.game, self.revision = name, game, revision
         self.key_in, self.key_out, self.at = key_in, key_out, now
         self.kept = False         # out of matches with strangers (a ban, scope strangers)
+        self.hidden = False       # its name hidden (a ban, scope name)
 
 
 class Client:
@@ -321,6 +426,12 @@ class Client:
         self.rtt = collections.deque(maxlen=RTT_SAMPLES)  # ms, the service to this game and back
         self.identity = identity_of(p.static)
         self.kept = p.kept        # out of matches with strangers: it finds nobody, and nobody finds its sessions
+        self.hidden = p.hidden    # its name hidden: others see shown_name()
+
+    @property
+    def shown(self):
+        """The name others see. The log keeps the one it gave, for whoever reviews a report."""
+        return shown_name(self.xuid) if self.hidden else self.name
 
 
 class Session:
@@ -357,10 +468,11 @@ class Session:
 
 class Service:
     def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None,
-                 max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS, bans=None, wall=time.time):
+                 max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS, bans=None, wall=time.time, names=None):
         self.sock, self.verbose, self.clock = sock, verbose, clock
         self.wall = wall     # days, for the bans: the other clock only measures time
         self.bans = bans     # BanList, or None for none
+        self.names = names   # NameList, or None for no word list
         self.bans_at = None  # when the connected games were last held up against the list
         self.max_games, self.max_per_address = max_games, max_per_address
         # Off: no search finds anything and the list is empty, so nobody meets a stranger. Friend
@@ -433,7 +545,7 @@ class Service:
             if s.started:
                 playing += 1
             elif self.matchmaking and not s.host.kept and op > 0 and len(matches) < MAX_LISTED:
-                matches.append({'host': s.host.name, 'ranked': s.kind == 0, 'players': fp + fq, 'slots': s.public + s.private,
+                matches.append({'host': s.host.shown, 'ranked': s.kind == 0, 'players': fp + fq, 'slots': s.public + s.private,
                                 'minutes': int((now - s.created) // 60), 'code': s.code or ''})
         return {'updated': int(wall), 'protocol': PROTOCOL, 'matchmaking': self.matchmaking, 'online': len(self.by_index),
                 'playing': playing, 'matches': matches}
@@ -495,10 +607,11 @@ class Service:
             if ban and ban.scope == 'all':
                 self.drop_client(c, 'banned')
             else:
-                c.kept = bool(ban)
+                # At once for everyone else; its own player is told at its next connection
+                c.kept, c.hidden = bool(ban and ban.scope == 'strangers'), bool(ban and ban.scope == 'name')
         for i, p in list(self.pending.items()):
             ban = self.bans.lookup(identity_of(p.static), wall)
-            if (ban and ban.scope == 'all') or bool(ban) != p.kept:
+            if (ban and ban.scope == 'all') or (bool(ban and ban.scope == 'strangers'), bool(ban and ban.scope == 'name')) != (p.kept, p.hidden):
                 del self.pending[i]  # its welcome said otherwise: when it tries again it is told this
 
     def wrong_code(self, address, now):
@@ -689,7 +802,8 @@ class Service:
         static = responder.remote_static
         ban = self.bans.lookup(identity_of(static), self.wall()) if self.bans else None
         refusal = None
-        if len(name) != n or n == 0 or n > MAX_NAME or not all(0x20 <= ch < 0x7F for ch in name):
+        if (len(name) != n or n == 0 or n > MAX_NAME or not all(0x20 <= ch < 0x7F for ch in name)
+                or (self.names and self.names.refuses(name.decode()))):
             refusal = bytes([A_NAME])
         elif ban and ban.scope == 'all':
             refusal = struct.pack('>BH', A_BANNED, ban.days_left(self.wall()))
@@ -707,10 +821,12 @@ class Service:
         index, vaddr = self.new_index(), self.new_vaddr()
         # The welcome ends with what the game is kept from and for how many more days, so that
         # its player is told
-        limits, days = (LIMIT_STRANGERS, ban.days_left(self.wall())) if ban else (0, 0)
+        limits = LIMIT_STRANGERS if ban and ban.scope == 'strangers' else LIMIT_NAME if ban and ban.scope == 'name' else 0
+        days = ban.days_left(self.wall()) if ban else 0
         answer, key_in, key_out = responder.write(struct.pack('>BIIQBH', A_WELCOME, index, vaddr, xuid_of(static), limits, days))
         self.pending[index] = Pending(where, vaddr, static, match_key, name.decode(), game, revision, key_in, key_out, now)
-        self.pending[index].kept = bool(ban)
+        self.pending[index].kept = bool(ban and ban.scope == 'strangers')
+        self.pending[index].hidden = bool(ban and ban.scope == 'name')
         self.stats['welcomed'] += 1
         self.sock.sendto(bytes([ANSWER]) + answer, where)
 
@@ -755,7 +871,7 @@ class Service:
         then the session's contexts (a count, and for each its id and value), then the host's name
         (its length, and the name)."""
         op, oq, fp, fq = s.open_slots()
-        name = s.host.name.encode()
+        name = s.host.shown.encode()
         return (s.sid + s.key + struct.pack('>IQBBBBIB', s.host.vaddr, s.host.xuid, op, oq, fp, fq, s.flags, len(s.contexts))
                 + b''.join(struct.pack('>II', i, v) for i, v in s.contexts) + bytes([len(name)]) + name)
 
@@ -956,6 +1072,8 @@ def main(service_class=None):
                     help=f'of them from one address (default: {MAX_PER_ADDRESS})')
     ap.add_argument('--ban-file', metavar='FILE',
                     help='the ban list, written with tools/ban.py; read again when it changes')
+    ap.add_argument('--names-file', metavar='FILE',
+                    help='a word list for the names games give (docs/online-protocol.md, "Names"); read again when it changes')
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
     if not 0 <= args.min_revision <= 0xFFFF:
@@ -977,6 +1095,14 @@ def main(service_class=None):
         elif not bans.refresh():
             ap.error(f'{args.ban_file} is not a ban file this service can use (see the line above)')
 
+    names = None
+    if args.names_file:
+        names = NameList(args.names_file, lambda text: print(f'[service] {text}', flush=True))
+        if not os.path.exists(args.names_file):
+            names.log(f'no names word list at {args.names_file} yet: names are only checked for their length and letters until there is')
+        elif not names.refresh():
+            ap.error(f'{args.names_file} is not a word list this service can use (see the line above)')
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:  # room for a burst while one packet is worked on; the system may give less
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
@@ -986,7 +1112,8 @@ def main(service_class=None):
     sock.settimeout(1.0)
     service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision,
                                          matchmaking=not args.no_matchmaking, list_file=args.list_file,
-                                         max_games=args.max_games, max_per_address=args.max_per_address, bans=bans)
+                                         max_games=args.max_games, max_per_address=args.max_per_address, bans=bans,
+                                         names=names)
     if args.no_matchmaking:
         service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
@@ -1016,6 +1143,8 @@ def main(service_class=None):
                 try:
                     service.expire()
                     service.check_bans()
+                    if service.names:
+                        service.names.refresh()
                     service.publish()
                     service.report()
                 except Exception:  # pylint: disable=broad-except

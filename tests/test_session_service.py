@@ -1202,6 +1202,33 @@ class ServiceTest(unittest.TestCase):
         self.ban_file('# nobody')
         self.assertEqual(p.hello()[0], ss.A_WELCOME, 'a good file that lifts it does')
 
+    def test_a_hidden_name_shows_as_player_and_digits_to_others(self):
+        quiet = self.player('Rude', hello=False)
+        self.ban_file(ban_line(quiet, 'name', '2026-12-10'))
+        self.assertEqual(quiet.hello()[0], ss.A_WELCOME)
+        self.assertEqual((quiet.limits, quiet.days), (ss.LIMIT_NAME, 7))
+        shown = f'Player {(quiet.xuid & 0xFFFFFFFFFFFF) % 10000:04d}'
+        sid = quiet.create()
+        looker = self.player('Looker')
+        self.assertEqual([(r['id'], r['name']) for r in looker.search()], [(sid, shown)], 'strangers still find it, by the other name')
+        self.assertEqual([m['host'] for m in self.service.listing(0)['matches']], [shown])
+        code = quiet.request(ss.OP_CODE, sid)[1]
+        status, reply = looker.request(ss.OP_RESOLVE, code)
+        self.assertEqual((status, parse_results(reply, 1)[0]['name']), (ss.OK, shown), 'and a friend code')
+        self.assertNotIn(b'Rude', b''.join(self.plain), 'nobody is sent the name it gave')
+        self.assertEqual(self.service.by_index[quiet.index].name, 'Rude', 'the service keeps it, for whoever reviews')
+        # Lifted: the name it gave again, at once
+        self.ban_file()
+        self.assertEqual([r['name'] for r in looker.search()], ['Rude'])
+
+    def test_a_name_ban_changes_for_a_connected_game_at_once(self):
+        host = self.player('Rude')
+        host.create()
+        looker = self.player('Looker')
+        self.ban_file(ban_line(host, 'name', 'never'))
+        self.assertEqual([r['name'] for r in looker.search()], [ss.shown_name(host.xuid)])
+        self.assertIn(host.index, self.service.by_index, 'its match goes on: the game is not dropped')
+
     def test_the_ban_file_format(self):
         a, b = '0' * 32, 'f' * 32
         bans, bad = ss.parse_bans('\n'.join([
@@ -1232,6 +1259,62 @@ DEC_3 = 1796256000  # 2026-12-03 00:00 UTC
 
 
 @unittest.skipIf(ss is None, 'needs the cryptography package')
+class NamesTest(unittest.TestCase):
+    """The names word list (--names-file). Its tests use made-up words: the real list is the
+    public instance's own and is not in the repository."""
+
+    def test_a_word_refuses_names_that_have_it_as_a_word(self):
+        words, pieces = {'grumble', 'oaf'}, set()
+        for name in ('grumble', 'Grumble', 'BigGrumble', 'big_grumble', 'GRUMBLE', 'xX_Grumbl3_Xx',
+                     'gr0mbl3'.replace('0', 'u'), 'The Oaf', 'oaf99'):
+            self.assertTrue(ss.name_refused(name, words, pieces), name)
+        for name in ('grumbles', 'Grumbler', 'loaf', 'Oafish', 'sofa', 'Player 1234'):
+            self.assertFalse(ss.name_refused(name, words, pieces), name)
+
+    def test_a_star_word_refuses_names_that_have_it_anywhere(self):
+        words, pieces = set(), {ss.squeezed('snarf')}
+        for name in ('snarf', 'MegaSnarfer', 'sn4rf', 'S N A R F', 's.n.a.r.f', 'snnaaarrff', 'xSNARFx'):
+            self.assertTrue(ss.name_refused(name, words, pieces), name)
+        for name in ('snare', 'Narf', 'scarf'):
+            self.assertFalse(ss.name_refused(name, words, pieces), name)
+
+    def test_the_file_format(self):
+        (words, pieces), bad = ss.parse_names('# a comment\n\ngrumble\n*snarf\n  oaf  \n')
+        self.assertEqual((words, pieces, bad), ({'grumble', 'oaf'}, {'snarf'}, []))
+        for line in ('Grumble', 'two words', 'x', '*', 'gr*mble', 'caf\u00e9', 'a' * 33):
+            self.assertEqual(ss.parse_names(line + '\n')[1], [1], line)
+
+    def test_the_service_refuses_a_listed_name_and_keeps_its_list_when_the_file_goes_wrong(self):
+        t = ServiceTest('setUp')
+        t.setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, 'names')
+        logged = []
+        names = t.service.names = ss.NameList(path, logged.append)
+
+        def write(text, mode=0o644, stamp=[10 ** 18]):
+            with open(path, 'w') as f:
+                f.write(text)
+            os.chmod(path, mode)
+            stamp[0] += 10 ** 9
+            os.utime(path, ns=(stamp[0], stamp[0]))
+            names.refresh()
+
+        write('grumble\n')
+        p = t.player('BigGrumble', hello=False)
+        self.assertEqual(p.hello(), bytes([ss.A_NAME]))
+        self.assertEqual(t.player('Fine', hello=False).hello()[0], ss.A_WELCOME)
+        write('grumble\nNot An Entry\n')  # the whole file waits
+        write('', mode=0o666)               # others could write it: not read
+        os.unlink(path)
+        names.refresh()
+        self.assertEqual(t.player('Grumble', hello=False).hello(), bytes([ss.A_NAME]), 'the list read last still counts')
+        self.assertTrue(any('not an entry' in line for line in logged))
+        self.assertTrue(any('others can write' in line for line in logged))
+        self.assertFalse(any('grumble' in line.lower() for line in logged), 'the log names no word and no refused name')
+
+
 class BanToolTest(unittest.TestCase):
     """tools/ban.py, the one way the ban file is written."""
 
@@ -1258,12 +1341,17 @@ class BanToolTest(unittest.TestCase):
         self.assertEqual(self.run_tool('add', key.hex(), '--reason', 'framing', '--days', '30')[0], 0)
         self.run_tool('add', b, '--reason', 'name', '--for-good', '--strangers')
         self.run_tool('add', c, '--reason', 'conduct', '--days', '1')
+        d = '3' * 32
+        self.run_tool('add', d, '--reason', 'name', '--days', '30', '--name')
         out = self.run_tool('list')[1].splitlines()
         self.assertEqual(sorted(out), sorted([
             f'{a} all 2026-12-03 2027-01-03 framing  (31 day(s) left)',  # the public key, as its identity
             f'{b} strangers 2026-12-03 never name  (for good)',
             f'{c} all 2026-12-03 2026-12-05 conduct  (2 day(s) left)',
+            f'{d} name 2026-12-03 2027-01-03 name  (31 day(s) left)',
         ]))
+        self.assertEqual(self.run_tool('remove', d)[0], 0)
+        out.remove(f'{d} name 2026-12-03 2027-01-03 name  (31 day(s) left)')
         self.assertEqual(out, sorted(out), 'by the day added, then the identity')
         # What the tool wrote is what the service reads
         bans = ss.BanList(self.path, lambda text: None)
