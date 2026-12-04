@@ -250,9 +250,14 @@ namespace
     // and kept in the player's folder, readable by the player only. The service learns the public
     // key in the handshake, which proves this game holds the secret one; the XUID other players
     // see is a hash of the public key, so nobody can claim another installation's.
+    // A file that holds no key (damaged, or edited) is never written over: it is moved aside to
+    // online_identity.bad and the log says so, since a new key is a new installation to the
+    // service. If it can't be moved, this run plays under a key of its own and keeps none.
     bool loadIdentity(const std::string& path, uint8_t secret[32])
     {
         bool have = false;
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path, ec);
         if (std::ifstream in(path, std::ios::binary); in)
         {
             std::string hex;
@@ -269,29 +274,42 @@ namespace
                     secret[i] = uint8_t(v);
                 }
             }
+            crypto::wipe(hex.data(), hex.size());
         }
-        if (!have)
+        if (have)
         {
-            if (!crypto::randomBytes(secret, 32)) return false;
-            char hex[65];
-            for (size_t i = 0; i < 32; i++) std::snprintf(hex + i * 2, 3, "%02x", secret[i]);
+            std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec); // a file from before it was a key
+            return true;
+        }
+        if (!crypto::randomBytes(secret, 32)) return false;
+        if (exists)
+        {
+            const std::string aside = path + ".bad";
+            std::filesystem::rename(path, aside, ec);
+            if (ec)
             {
-                // Made empty and closed to others before the key goes in
-                std::ofstream(path, std::ios::binary | std::ios::trunc);
-                std::error_code ec;
-                std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
-                std::ofstream out(path, std::ios::binary | std::ios::trunc);
-                out << hex << '\n';
-                if (!out)
-                    warn("[online] could not write %s: this game gets a new identity at every start", path.c_str());
+                warn("[online] %s holds no identity key, and could not be moved aside (%s): this run plays as a new installation, "
+                     "and the file is left as it is",
+                     path.c_str(), ec.message().c_str());
+                return true;
             }
-            crypto::wipe(hex, sizeof hex);
+            std::filesystem::permissions(aside, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
+            warn("[online] %s held no identity key (damaged or edited): it is kept as %s, and this game has a new identity, "
+                 "a new installation to the session service",
+                 path.c_str(), aside.c_str());
         }
-        else
+        char hex[65];
+        for (size_t i = 0; i < 32; i++) std::snprintf(hex + i * 2, 3, "%02x", secret[i]);
         {
-            std::error_code ec; // a file from before it was a key
+            // Made empty and closed to others before the key goes in
+            std::ofstream(path, std::ios::binary | std::ios::trunc);
             std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << hex << '\n';
+            if (!out)
+                warn("[online] could not write %s: this game gets a new identity at every start", path.c_str());
         }
+        crypto::wipe(hex, sizeof hex);
         return true;
     }
 

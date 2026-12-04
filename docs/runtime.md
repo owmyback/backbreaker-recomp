@@ -1800,7 +1800,10 @@ after the guest's window could not be kept inaccessible (#212).
   handshake proves to the service that this game holds it, and the XUID is a hash of the public
   half, computed by the game and by the service: when the two differ the game stays offline.
   Whoever copies the file is that player to the service, so it is not for sharing; deleting it
-  makes a new identity.
+  makes a new identity. A file that holds no key (damaged, or edited) is never written over: it
+  is moved aside to `online_identity.bad`, readable by the player only, the log says so in a
+  warning, and the game makes a new identity. If it can't be moved, that run plays under a key it
+  keeps nowhere and leaves the file as it is.
 - All guest pointers in these calls go through the checked helpers (#113), and every length the
   service sends is checked against the reply's own size before it is used.
 
