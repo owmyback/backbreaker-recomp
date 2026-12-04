@@ -293,6 +293,9 @@ and settings and publishes the session again, and Leave Session asks first.
    0x0005800E).
 6. Each picks a side, then a team, then confirms; the host calls `XSessionStart` (so does the
    other machine, on its own session object), publishes its QoS payload again, and the match loads.
+   A custom team (LT at team select swaps to the CUSTOM group) has its names checked first by
+   `XStringVerify`, 119 strings for one team, which the runtime answers as all fine
+   (`runtime/kernel/string_verify.cpp`): it is LIVE's string service, which isn't there.
 
 **The other choices:**
 - **Create Match** asks for the stadium, the time and weather and the match options, among them

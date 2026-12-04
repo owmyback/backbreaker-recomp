@@ -277,6 +277,9 @@ stutter, a message, a player who is somewhere else):
    try `admin`: it should say it isn't allowed and ask again. The next match's lobby shows the
    new name on the other player's screen. The name is kept in `settings.ini` until the released
    game rewrites that file, and the launch file's `--online-name` wins over it at every start.
+12. **A custom team**, in any of the matches above, by a player who has one in My Teams: at team
+   select, LT swaps to the CUSTOM group. Until the build after 8457677 this crashed the game that
+   picked it (the lobby's check of the team's names), so both players need a newer build.
 
 After each pairing, collect the logs (step 5) before playing on: the game keeps only its last
 three logs (`backbreaker.log`, `.1.log`, `.2.log`), and each start makes a new one.

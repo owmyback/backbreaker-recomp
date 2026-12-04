@@ -1065,7 +1065,11 @@ other way, none of this runs.
 The other XGI messages the game sends: `XUserSetContext` (0x000B0006) and `XUserSetPropertyEx`
 (0x000B0007) for presence and stats (nothing to do offline), and `XUserReadStats` (0x000B0021),
 which is refused as "not signed in to LIVE" (0x80151802, as Xenia). Any other `XMsgStartIORequest`
-is reported as done, and every message is logged once.
+is reported as done, and every message is logged once. That is no answer for a message whose
+caller reads one: `XStringVerify`, which asks LIVE's string service whether a custom team's names
+are fit to show (app 0xFC, message 0x0005000C), crashed the game that way, so the XDK's function
+linked into the game is replaced (`runtime/kernel/string_verify.cpp`, the update build only) and
+every string is fine.
 
 ## Frame rate
 Windowed runs default to 60 frames a second, twice the console's 30 (#89). `fps=30` in
