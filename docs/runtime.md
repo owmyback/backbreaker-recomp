@@ -1676,6 +1676,15 @@ game's own result buffer after the contexts. Without it the HOST column is empty
 Card (Y, `XamShowGamerCardUIForXUID`) gets a notice that there are none. The same matches
 outside the game: docs/online-protocol.md, "The 'who's hosting' list".
 
+**Reports.** The game's Player Review (`XamShowPlayerReviewUI`, which the game calls with the other
+player's XUID from a Feedback button on what looks like the online results screen) opens the
+text-entry panel: the player says in a few words what happened, the runtime sends it to the
+service as a report, and a notice says whether it was kept. The runtime also reports by itself a
+datagram from another player that opens with the key the two share and is not in the game's
+framing, once a player a connection, with the line `a datagram from ... is not in the game's
+framing: it is dropped, and reported`. docs/online-protocol.md, "Reports", has what the service
+checks and keeps.
+
 In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
 `online_server=HOST[:PORT]` does what `--online` does, `online_server_key=` what `--online-key`
 does, and `online_name=` what `--online-name` does. `online` is 0 unless the player sets it, because 1 means every start of the game contacts

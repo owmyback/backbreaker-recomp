@@ -172,6 +172,7 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 | 10 | friend code | id | the session's code, 6 characters |
 | 11 | resolve a code | 6 characters, either case | the session; with status 7, the 16-byte tag of the host's game |
 | 12 | a player's key | u32 virtual address of another member of the asker's session | 32 bytes: that member's public key for the players' own encryption |
+| 13 | report | u8 what about, then what that needs ("Reports") | u8 kept (0), not kept (1) or reported already (2), u8 what the check found |
 
 A session in a reply: id (8), key (16), u32 the host's virtual address, u64 the host's XUID, u8 open
 public slots, u8 open private slots, u8 filled public slots, u8 filled private slots, u32 flags, u8
@@ -268,9 +269,14 @@ addresses, session ids and each game's identity (a hash of its public key, what 
 secret key is in a file only its owner can read (`--key-file`; the service refuses a key file
 that others can read). Once a minute, when there was anything to count, it logs a line of
 numbers and no names: games and sessions, hellos, handshakes welcomed, refused and ignored,
-packets relayed and dropped, packets that named no game or did not open, and requests over a
-game's rate. That line is where a flood shows. The ban list, if there is one, is the only other
-file it reads ("Bans").
+packets relayed and dropped, packets that named no game or did not open, requests over a
+game's rate, and reports. That line is where a flood shows. The ban list and the names word list,
+if there are any, are the only other files it reads ("Bans", "Names"), and the reports file the
+only other one it writes ("Reports").
+
+For each game it remembers, while the game is connected, a keyed hash of each of the last 1024
+datagrams relayed to it, who sent each and when (the key is made at each start, and the hashes
+open nothing), and the players it shared a session with: what a report needs ("Reports").
 
 ## Bans
 
@@ -349,6 +355,43 @@ digits in its place, the last four of the XUID's lower 48 bits as a decimal numb
 game works out too, so its own player sees the same name and is told why (limits bit 1). The
 service's log still has the name the game gave, for whoever reviews.
 
+## Reports
+
+No report bans anyone: each is kept for a person to review (docs/multiplayer.md, "Moderation"),
+and with `--reports-file FILE` the service adds it to that file, one JSON object to a line,
+readable by its owner only; it stops adding at 64 MiB. Without the option a report is checked and
+answered and not kept. A game reports only a player it shared a session with on this connection
+(status 4 otherwise), each player once for each kind of report (reply 2 after that), and at most
+8 times a connection (status 6). `tools/reports.py FILE summary|list|prune` is how they are read
+and pruned; `prune` takes the lock the service takes to add one.
+
+**A datagram (1)**: u32 the accused's virtual address, the 32-byte key the game opened it with,
+then the datagram as the relay delivered it (its number, the sealed body and the tag). A game's
+runtime sends one when a datagram from another player opens with the key the two share and is
+not in the game's framing (`runtime/online/datagram_check.h`): only that player could have
+sealed it, and the runtime drops it before the game sees it. The service confirms it when the
+three hold:
+1. its record has those very bytes, relayed to the reporter from the accused in the last 30
+   seconds (a reporter has the accused's key too and could seal anything with it, but what it
+   seals itself was never relayed from the accused);
+2. they open with the key given (no other key opens bytes the accused sealed);
+3. what is inside fails the same check, held here in Python (`framing_problem`; a test holds the
+   two to each other, and the matches recorded so far pass both).
+The kept report says which held, which rule the datagram broke (one is fitted to the traffic
+seen rather than enforced by the game itself, and says so), and the datagram as it opened. The
+key opens what the accused sent the reporter on that connection and nothing else; the service
+does not keep it, and it keeps no other datagram.
+
+**A player (2)**: u64 the accused's XUID (what the game knows a player by), u8 a length and that
+many printable ASCII characters (120 at most): the reporting player's own words. Sent from the
+game's Player Review (`XamShowPlayerReviewUI`, a Feedback button on what looks like the online
+results screen), where the runtime asks the player what happened. It can't be checked: it counts
+when several players report the same one, and a person decides.
+
+A kept report holds the time (UTC), its kind, the reporter's and the accused's identities, names
+and revisions, the accused's XUID, the session's id, what the check found and, by kind, the
+datagram or the player's words. Never an address.
+
 ## The "who's hosting" list
 
 With `--list-file FILE` the service writes the open public matches to that file every five
@@ -381,7 +424,8 @@ says so when the list is more than a minute old.
     pip install cryptography          # or the system's python3-cryptography
     tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N]
                              [--list-file FILE] [--no-matchmaking] [--max-games N]
-                             [--max-per-address N] [--ban-file FILE] [--names-file FILE] [--verbose]
+                             [--max-per-address N] [--ban-file FILE] [--names-file FILE]
+                             [--reports-file FILE] [--verbose]
 
 It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
 (`session_service.key` in the current folder) and prints the public half:

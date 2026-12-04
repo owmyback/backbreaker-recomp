@@ -957,7 +957,10 @@ someone who was sent away can come back under a new name. Decided by the maintai
   a datagram that opened with the players' key and failed its checks, and the relay's short
   record shows the other player sent it) is flagged for review the same as one it can't check
   (a crash, a name, how someone played). A maintainer reviews every flagged report before there
-  is a ban. Not built yet.
+  is a ban. **Built 2026-12-04**: the runtime reports such a datagram by itself, and the game's
+  Player Review asks the player what happened (docs/online-protocol.md, "Reports"); the service
+  keeps both in `--reports-file`, and `tools/reports.py` reads them. A report after a crash is
+  not built.
 - **Quick Match and the list open** only when the ban list and these reports work, and after
   the sandbox (#213). Until then a public instance runs with `--no-matchmaking`, as
   `packaging/service` does: friend codes only.

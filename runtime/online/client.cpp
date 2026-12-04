@@ -12,6 +12,7 @@
 #include "online.h"
 #include "crypto.h"
 #include "noise.h"
+#include "datagram_check.h"
 #include "../log.h"
 #include "../kernel/kernel.h"
 
@@ -154,6 +155,7 @@ namespace
         Clock::time_point askedAt{};
         int bad = 0;
         bool toldBad = false;
+        bool reported = false; // a datagram of this player's was reported to the service (once a player a connection)
     };
     std::mutex g_pairLock; // taken before g_sendLock and g_lock, never after them
     std::map<uint32_t, Pair> g_pairs;
@@ -320,6 +322,33 @@ namespace
         return sendSealed(kData, body, 4 + size + noise::kDatagramOverhead);
     }
 
+    // A datagram that opened with the key this game shares with a player, and that is not in the
+    // game's framing: only that player could have sealed it. The runtime drops it before the game
+    // sees it (kernel/xnet.cpp), and tells the service, with the key: that key opens what this
+    // player sends this game on this connection and nothing else, and with it the service sees
+    // for itself that the bytes it relayed from that player are these (docs/online-protocol.md,
+    // "Reports"). A person reviews the report; nothing happens to anyone on its own. Once a player
+    // a connection. The caller holds g_pairLock.
+    void reportDatagram(uint32_t peer, Pair& pair, const uint8_t* sealed, size_t size)
+    {
+        pair.reported = true;
+        std::vector<uint8_t> body;
+        put8(body, kReportFraming);
+        put32(body, peer);
+        body.insert(body.end(), pair.keys.receive, pair.keys.receive + 32);
+        body.insert(body.end(), sealed, sealed + size);
+        warn("[online] a datagram from %u.%u.%u.%u opened with the key the two games share and is not in the game's framing: "
+             "it is dropped, and reported to the session service for its moderators to review",
+             peer >> 24, (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF);
+        request(kReport, std::move(body), [](uint8_t status, const uint8_t* p, size_t n) {
+            if (status != kOk || n < 2)
+                warn("[online] the session service did not take the report (status %u)", status);
+            else
+                info("[online] the session service %s the report, and %s", p[0] == 0 ? "kept" : p[0] == 2 ? "already had" : "keeps no",
+                     p[1] == 1 ? "its check confirmed it" : p[1] == 2 ? "its check did not confirm it" : "did not check it");
+        });
+    }
+
     // A player's datagram: handed to the game when it opens. The caller holds g_pairLock.
     void takeFromPair(uint32_t peer, Pair& pair, const uint8_t* sealed, size_t size)
     {
@@ -342,6 +371,8 @@ namespace
             return;
         }
         pair.bad = 0;
+        if (!pair.reported && !checkDatagram(plain, size - noise::kDatagramOverhead))
+            reportDatagram(peer, pair, sealed, size); // before g_lock: request() takes it
         std::lock_guard guard(g_lock);
         if (g_incoming.size() >= kQueueLimit)
         {
@@ -371,6 +402,7 @@ namespace
                 pair.window = noise::ReplayWindow();
                 pair.ready = true;
                 pair.toldBad = false;
+                pair.reported = false; // another player, when the key is another one
                 info("[online] match traffic with %u.%u.%u.%u is sealed between the two games (that player's key is %02x%02x%02x%02x...)",
                      peer >> 24, (peer >> 16) & 0xFF, (peer >> 8) & 0xFF, peer & 0xFF, body[0], body[1], body[2], body[3]);
             }

@@ -10,8 +10,7 @@ GAME is the game's identity, 32 hexadecimal digits, or its public key, 64. A ban
 keeps the game out of Quick Match and the "who's hosting" list, and its own matches out of both;
 friend codes still work. One with --name hides the name the game gives: others see "Player" and four
 digits in its place, in a search's results and the list. Without either the service doesn't take
-the game at all. A running service
-reads the file again within a second of a change.
+the game at all. A running service reads the file again within a second of a change.
 
 The file is written whole or not at all, and by one copy of this tool at a time. A file with a
 line that is not a ban is left alone until that line is put right by hand, so nothing in it is

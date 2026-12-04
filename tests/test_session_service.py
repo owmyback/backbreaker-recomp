@@ -6,6 +6,7 @@ the encryption must do: nobody without a game's keys is answered, takes its plac
 recorded packet of its accepted a second time.
 
 Needs the `cryptography` package, as the service does."""
+import collections
 import json
 import os
 import random
@@ -13,6 +14,7 @@ import socket
 import struct
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
@@ -460,7 +462,7 @@ class ServiceTest(unittest.TestCase):
         self.service.report()
         numbers = [t for t in lines if 'last minute' in t]
         self.assertEqual(numbers, ['2 online, 1 sessions (0 playing); in the last minute: 2 hellos, 2 welcomed, 0 refused, '
-                                   '0 handshakes ignored; 1 packets relayed, 0 dropped, 1 strange, 0 requests over the rate'])
+                                   '0 handshakes ignored; 1 packets relayed, 0 dropped, 1 strange, 0 requests over the rate, 0 reports'])
         self.assertFalse(any(word in numbers[0] for word in ('Hosty', 'Guesty', '203.0.113', '10.')))
         self.now += ss.REPORT_EVERY
         self.service.report()
@@ -1096,6 +1098,149 @@ class ServiceTest(unittest.TestCase):
                 self.assertNotIn(address[::-1], packet)
 
 
+    # ---- reports ----
+    def reports_file(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, 'reports')
+        self.service.reports = ss.ReportLog(path, self.service.log)
+        self.service.wall = lambda: DEC_3 + 12 * 3600
+        return path
+
+    def kept_reports(self, path):
+        with open(path) as f:
+            return [json.loads(line) for line in f]
+
+    def sealed_pair(self):
+        """A host and a guest in one session, and the keys each made for the other: (host, guest,
+        the host's key to the guest, the host's key from the guest)."""
+        host, guest, sid = self.pair()
+        key = host.request(ss.OP_PEER_KEY, struct.pack('>I', guest.vaddr))[1]
+        to_guest, from_guest = noise.pair_keys(host.match, key)
+        key = guest.request(ss.OP_PEER_KEY, struct.pack('>I', host.vaddr))[1]
+        guest.to_host, _ = noise.pair_keys(guest.match, key)
+        return host, guest, to_guest, from_guest
+
+    def framing_report(self, reporter, accused, key, sealed):
+        status, body = reporter.request(ss.OP_REPORT, bytes([ss.REPORT_FRAMING]) + struct.pack('>I', accused.vaddr) + key + sealed)
+        return (status, tuple(body))
+
+    def test_a_framing_report_is_confirmed_for_what_the_accused_sent_and_kept_for_review(self):
+        path = self.reports_file()
+        host, guest, _, from_guest = self.sealed_pair()
+        guest.data(host.vaddr, noise.seal_datagram(guest.to_host, 1, GOOD_DATAGRAM))
+        host.received()
+        bad = BAD_DATAGRAM
+        sealed = noise.seal_datagram(guest.to_host, 2, bad)
+        guest.data(host.vaddr, sealed)
+        (kind, body), = host.received()
+        self.assertEqual(body[4:], sealed)
+        self.assertEqual(self.framing_report(host, guest, from_guest, sealed), (ss.OK, (ss.REPORT_KEPT, ss.CHECK_CONFIRMED)))
+        self.assertEqual(self.framing_report(host, guest, from_guest, sealed), (ss.OK, (ss.REPORT_AGAIN, ss.CHECK_NONE)),
+                         'once a connection')
+        entry, = self.kept_reports(path)
+        self.assertEqual((entry['kind'], entry['checked'], entry['problem'], entry['fitted_rule']),
+                         ('framing', 'confirmed', 'a packet header without the 0xAA marker', False))
+        self.assertEqual(entry['accused'], {'identity': ss.identity_of(noise.public_bytes(guest.key)), 'name': 'Guesty',
+                                            'xuid': f'{guest.xuid:016X}', 'revision': 7})
+        self.assertEqual((entry['reporter']['name'], entry['datagram'], entry['when']), ('Hosty', bad.hex(), '2026-12-03T12:00:00Z'))
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_a_framing_report_is_not_confirmed_for_what_the_accused_did_not_send(self):
+        self.reports_file()
+        # The reporter has the key the accused seals with too: what it seals itself was never relayed from the accused
+        host, guest, _, from_guest = self.sealed_pair()
+        self.assertEqual(self.framing_report(host, guest, from_guest, noise.seal_datagram(from_guest, 9, BAD_DATAGRAM)),
+                         (ss.OK, (ss.REPORT_KEPT, ss.CHECK_NOT_CONFIRMED)))
+        # What the accused sent, but given with another key
+        host, guest, _, from_guest = self.sealed_pair()
+        sealed = noise.seal_datagram(guest.to_host, 1, BAD_DATAGRAM)
+        guest.data(host.vaddr, sealed)
+        host.received()
+        self.assertEqual(self.framing_report(host, guest, bytes(32), sealed), (ss.OK, (ss.REPORT_KEPT, ss.CHECK_NOT_CONFIRMED)))
+        # What the accused sent, and that is in the game's framing
+        host, guest, _, from_guest = self.sealed_pair()
+        sealed = noise.seal_datagram(guest.to_host, 1, GOOD_DATAGRAM)
+        guest.data(host.vaddr, sealed)
+        host.received()
+        self.assertEqual(self.framing_report(host, guest, from_guest, sealed), (ss.OK, (ss.REPORT_KEPT, ss.CHECK_NOT_CONFIRMED)))
+        # What the accused sent, too long ago
+        host, guest, _, from_guest = self.sealed_pair()
+        sealed = noise.seal_datagram(guest.to_host, 1, BAD_DATAGRAM)
+        guest.data(host.vaddr, sealed)
+        host.received()
+        self.now += ss.RECORD_SECONDS + 1
+        self.assertEqual(self.framing_report(host, guest, from_guest, sealed), (ss.OK, (ss.REPORT_KEPT, ss.CHECK_NOT_CONFIRMED)))
+        # What one player sent to another, reported by a third who never got it
+        host, guest, _, from_guest = self.sealed_pair()
+        sealed = noise.seal_datagram(guest.to_host, 1, BAD_DATAGRAM)
+        guest.data(host.vaddr, sealed)
+        host.received()
+        self.assertEqual(self.framing_report(self.player('Third'), guest, from_guest, sealed)[0], ss.E_NOT_MEMBER)
+        checked = [e['checked'] for e in self.kept_reports(self.service.reports.path)]
+        self.assertEqual(checked, ['not relayed from that player lately', 'does not open with the key the report gave',
+                                   'passes the framing check here', 'not relayed from that player lately'])
+
+    def test_a_player_report_names_someone_it_played_and_keeps_its_words(self):
+        path = self.reports_file()
+        host, guest, sid = self.pair()
+        stranger = self.player('Stranger')
+
+        def report(by, xuid, words):
+            status, body = by.request(ss.OP_REPORT, struct.pack('>BQB', ss.REPORT_PLAYER, xuid, len(words)) + words)
+            return status, tuple(body)
+
+        self.assertEqual(report(host, stranger.xuid, b'never met')[0], ss.E_NOT_MEMBER)
+        self.assertEqual(report(host, guest.xuid, 'caf\u00e9'.encode())[0], ss.E_BAD_REQUEST)
+        self.assertEqual(report(host, guest.xuid, b'x' * (ss.MAX_NOTE + 1))[0], ss.E_BAD_REQUEST)
+        guest.packet(ss.BYE)  # gone, and still reportable by those who played it
+        self.assertEqual(report(host, guest.xuid, b'quit when losing, rude name'), (ss.OK, (ss.REPORT_KEPT, ss.CHECK_NONE)))
+        self.assertEqual(report(host, guest.xuid, b'again')[1], (ss.REPORT_AGAIN, ss.CHECK_NONE))
+        entry, = self.kept_reports(path)
+        self.assertEqual((entry['kind'], entry['checked'], entry['note'], entry['accused']['name'], entry['session']),
+                         ('player', 'can not be checked', 'quit when losing, rude name', 'Guesty', sid.hex()))
+        # A few a connection
+        busy = self.player('Busy')
+        sid = busy.create()
+        others = []
+        for i in range(ss.MAX_REPORTS + 1):
+            other = self.player(f'Other{i}')
+            self.assertEqual(other.request(ss.OP_JOIN, sid)[0], ss.OK)
+            other.request(ss.OP_LEAVE, sid)
+            others.append(other)
+        answers = [report(busy, o.xuid, b'bad sport')[0] for o in others]
+        self.assertEqual(answers, [ss.OK] * ss.MAX_REPORTS + [ss.E_LIMIT])
+
+    def test_without_a_reports_file_a_report_is_checked_and_not_kept(self):
+        host, guest, _, from_guest = self.sealed_pair()
+        sealed = noise.seal_datagram(guest.to_host, 1, BAD_DATAGRAM)
+        guest.data(host.vaddr, sealed)
+        host.received()
+        self.assertEqual(self.framing_report(host, guest, from_guest, sealed), (ss.OK, (ss.REPORT_NOT_KEPT, ss.CHECK_CONFIRMED)))
+
+    def test_the_reports_file_is_its_owners_only_and_has_a_limit(self):
+        path = self.reports_file()
+        log = []
+        reports = ss.ReportLog(path, log.append)
+        self.assertIsNone(reports.check())
+        self.assertTrue(reports.add({'n': 1}))
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        os.chmod(path, 0o644)
+        self.assertIn('chmod 600', reports.check())
+        os.chmod(path, 0o600)
+        with open(path, 'a') as f:
+            f.truncate(ss.MAX_REPORTS_FILE)
+        self.assertFalse(reports.add({'n': 2}))
+        self.assertFalse(reports.add({'n': 3}))
+        self.assertEqual(len([line for line in log if 'full' in line]), 1, 'said once')
+
+    def test_a_malformed_report_is_a_bad_request(self):
+        host, guest, _, from_guest = self.sealed_pair()
+        for body in (b'', b'\x09', b'\x01\x00', bytes([1]) + struct.pack('>I', guest.vaddr) + from_guest,
+                     bytes([1]) + struct.pack('>I', guest.vaddr) + from_guest + bytes(ss.MAX_PAYLOAD + 1),
+                     struct.pack('>BQB', 2, guest.xuid, 5) + b'abc'):
+            self.assertEqual(host.request(ss.OP_REPORT, body)[0], ss.E_BAD_REQUEST, body[:12])
+
     # ---- bans ----
     def ban_file(self, *lines, mode=0o644):
         """The service reads a ban file holding these lines; the wall clock is 2026-12-03 12:00 UTC."""
@@ -1258,7 +1403,98 @@ def ban_line(player, scope, until, reason='framing'):
 DEC_3 = 1796256000  # 2026-12-03 00:00 UTC
 
 
+def framed(*packets, marker=0x55):
+    """A match datagram in the game's framing (runtime/online/datagram_check.h) holding these
+    packets, each (flags, payload)."""
+    body = bytes([marker]) + b''.join(struct.pack('>II', 0x12345678, flags) + payload for flags, payload in packets)
+    return struct.pack('>H', len(body)) + body
+
+
+GOOD_DATAGRAM = framed((0xAA000000 | 2, bytes(8)), (0xAB000000 | 4 << 3, bytes(4)))
+BAD_DATAGRAM = framed((0xAA000000, b''), (0x12000000, b''))  # the second header lacks the marker
+
+
 @unittest.skipIf(ss is None, 'needs the cryptography package')
+class FramingTest(unittest.TestCase):
+    """The service's copy of the framing check (framing_problem) says what the runtime's does
+    (runtime/online/datagram_check.h), held to it through tests/fuzz/datagram_check_test.cpp
+    when a C++ compiler is here."""
+
+    def test_the_examples(self):
+        self.assertIsNone(ss.framing_problem(GOOD_DATAGRAM))
+        self.assertIsNone(ss.framing_problem(b'\x00\x03\xaa\x78\x9c'), 'packed: a deflate header is all it looks at')
+        self.assertEqual(ss.framing_problem(BAD_DATAGRAM), 'a packet header without the 0xAA marker')
+        self.assertEqual(ss.framing_problem(framed((0xAA000000 | 1 << 3, b'x'))), ss.FRAMING_FITTED)
+        self.assertEqual(ss.framing_problem(framed((0xAA000000 | 7, b''))), 'a packet runs past its end')
+        self.assertEqual(ss.framing_problem(GOOD_DATAGRAM[:-1]), 'its length field is not its length')
+        self.assertEqual(ss.framing_problem(b'\x00\x01'), 'shorter than its length field and marker')
+
+    def test_it_agrees_with_the_runtimes(self):
+        import shutil
+        import subprocess
+        compiler = next((c for c in ('c++', 'clang++', 'g++') if shutil.which(c)), None)
+        if compiler is None:
+            self.skipTest('no C++ compiler')
+        root = os.path.join(os.path.dirname(__file__), '..')
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        binary = os.path.join(folder.name, 'datagram_check_test')
+        built = subprocess.run([compiler, '-std=c++20', '-O1', '-I', os.path.join(root, 'runtime'),
+                                os.path.join(root, 'tests', 'fuzz', 'datagram_check_test.cpp'), '-o', binary],
+                               capture_output=True, text=True)
+        if built.returncode:
+            self.skipTest(f'{compiler} could not build the check: {built.stderr[:200]}')
+        rng = random.Random(214)
+        passing, failing = os.path.join(folder.name, 'pass'), []
+        os.mkdir(passing)
+        counts = collections.Counter()
+        for i in range(3000):
+            d = random_datagram(rng)
+            problem = ss.framing_problem(d)
+            counts[problem] += 1
+            name = os.path.join(folder.name if problem else passing, f'{i:05d}')
+            with open(name, 'wb') as f:
+                f.write(d)
+            if problem:
+                failing.append(name)
+        self.assertGreater(counts[None], 300, 'enough of each side to mean something')
+        self.assertGreater(len(failing), 300)
+        self.assertGreaterEqual(len(counts), 8, f'most of the rules are reached: {sorted(map(str, counts))}')
+        run = subprocess.run([binary, passing, '--reject', *failing], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+
+
+def random_datagram(rng):
+    """A datagram that is often in the game's framing and often just not: a chain of packets
+    with flags near the family's, then sometimes a byte changed, a length off, or cut short."""
+    if rng.random() < 0.1:
+        cmf = rng.choice((0x78, 0x68, 0x88, 0x79, rng.randrange(256)))
+        flg = rng.randrange(256)
+        if rng.random() < 0.5:
+            flg = (flg & 0xE0) + (31 - (cmf << 8 | flg & 0xE0) % 31) % 31
+        body = bytes([0xAA, cmf, flg]) + rng.randbytes(rng.randrange(0, 40))
+        return struct.pack('>H', len(body)) + body
+    packets = []
+    for _ in range(rng.randrange(1, 6)):
+        prefix = rng.choice((0, 0, rng.randrange(1, 40)))
+        words = rng.randrange(0, 8)
+        high = 0xAB if prefix and rng.random() < 0.9 else rng.choice((0xAA, 0xAB))
+        if rng.random() < 0.05:
+            high = rng.randrange(256)
+        flags = high << 24 | rng.randrange(0, 1 << 13) << 11 & 0x00FFC000 | prefix << 3 | words
+        packets.append((flags, rng.randbytes(prefix + words * 4)))
+    d = bytearray(framed(*packets, marker=rng.choice((0x55,) * 9 + (rng.randrange(256),))))
+    d += rng.randbytes(rng.choice((0, 0, 0, rng.randrange(1, 9))))
+    roll = rng.random()
+    if roll < 0.15:
+        d[rng.randrange(len(d))] = rng.randrange(256)
+    elif roll < 0.3:
+        d = d[:rng.randrange(len(d))]
+    if rng.random() < 0.8 and len(d) >= 2:
+        d[0:2] = struct.pack('>H', len(d) - 2)
+    return bytes(d)
+
+
 class NamesTest(unittest.TestCase):
     """The names word list (--names-file). Its tests use made-up words: the real list is the
     public instance's own and is not in the repository."""
@@ -1393,6 +1629,80 @@ class BanToolTest(unittest.TestCase):
 
 
 @unittest.skipIf(ss is None, 'needs the cryptography package')
+class ReportsToolTest(unittest.TestCase):
+    """tools/reports.py, which the people who review reports read them with."""
+
+    def setUp(self):
+        import reports
+        self.tool = reports
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, 'reports')
+        self.log = ss.ReportLog(self.path, lambda text: None)
+        self.wall = DEC_3 + 12 * 3600
+
+    def add(self, day, accused, reporter, kind='player', **more):
+        entry = {'when': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(DEC_3 + day * 86400)), 'kind': kind,
+                 'accused': {'identity': accused * 32, 'name': accused.upper() + 'name', 'xuid': '0009000000000001', 'revision': 1},
+                 'reporter': {'identity': reporter * 32, 'name': reporter, 'revision': 1}, 'session': 'ae' + '0' * 14}
+        entry.update(more)
+        self.assertTrue(self.log.add(entry))
+
+    def run_tool(self, *args):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.tool.main([self.path, *args], wall=self.wall)
+        return code, out.getvalue()
+
+    def test_summary_list_prune(self):
+        self.add(-40, 'a', 'b', note='old')
+        self.add(0, 'a', 'c', note='rude name')
+        self.add(0, 'a', 'c', note='rude name again')  # one player twice counts once
+        self.add(0, 'd', 'b', kind='framing', checked='confirmed', problem='a packet runs past its end', fitted_rule=False,
+                 datagram='0011')
+        self.add(0, 'e', 'b', note='bad sport')
+        with open(self.path, 'a') as f:
+            f.write('not a report\n')
+        code, out = self.run_tool('summary')
+        lines = out.splitlines()
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[0].startswith('d' * 32 + '  1 report(s) from 1 player(s), 1 confirmed'), 'a confirmed one first')
+        self.assertTrue(lines[1].startswith('a' * 32 + '  3 report(s) from 2 player(s), 0 confirmed; names Aname'), lines[1])
+        self.assertIn('2 player(s)', self.run_tool('summary')[1])
+        self.assertNotIn('2 player(s)', self.run_tool('summary', '--days', '30')[1], 'the old one left out')
+        out = self.run_tool('list', '--about', 'aaaa')[1]
+        self.assertEqual([l.split(': ', 1)[1] for l in out.splitlines()], ['"old"', '"rude name"', '"rude name again"'])
+        self.assertIn('a datagram, confirmed: a packet runs past its end\n      0011', self.run_tool('list', '--about', 'd')[1])
+        self.assertEqual(self.run_tool('prune', '--days', '30')[1], '1 report(s) older than 30 day(s) taken out, 5 left\n')
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        with open(self.path) as f:
+            self.assertIn('not a report', f.read(), 'what is not a report is left for a person')
+
+    def test_a_report_added_while_prune_runs_goes_to_the_new_file(self):
+        import fcntl
+        import threading
+        self.add(-40, 'a', 'b', note='old')
+        fd = os.open(self.path, os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)  # as prune holds it
+        done = threading.Event()
+
+        def service():
+            self.add(0, 'e', 'b', note='during the prune')
+            done.set()
+
+        threading.Thread(target=service).start()
+        self.assertFalse(done.wait(0.3), 'the service waits for the lock')
+        with open(self.path + '.part', 'w') as f:
+            f.write('')
+        os.replace(self.path + '.part', self.path)  # prune's new file, in place before the lock goes
+        os.close(fd)
+        self.assertTrue(done.wait(5))
+        with open(self.path) as f:
+            self.assertIn('during the prune', f.read())
+
+
 class KeyFileTest(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'file modes')
     def test_the_key_file_is_its_owners_only(self):

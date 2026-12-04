@@ -2,7 +2,7 @@
 """The session service and relay for online play, as a local instance (roadmap phase 12, #223).
 
     tools/session_service.py [--bind ADDRESS] [--port N] [--key-file FILE] [--min-revision N] [--ban-file FILE]
-                             [--names-file FILE] [--verbose]
+                             [--names-file FILE] [--reports-file FILE] [--verbose]
 
 One UDP socket. A game proves its address, then the two do a Noise handshake (tools/online_noise.py):
 the game knows this service's public key beforehand, and the service learns the game's. Everything
@@ -18,6 +18,7 @@ This is the instance the tests run and a group's own server. It is not yet what 
 needs (docs/multiplayer.md, "Security").
 """
 import argparse
+import array
 import calendar
 import collections
 import hashlib
@@ -56,9 +57,15 @@ FOR_GOOD = 0xFFFF         # the days left of a ban without an end
 
 # requests
 OP_CREATE, OP_JOIN, OP_LEAVE, OP_SEARCH, OP_SEARCH_ID, OP_QOS_SET, OP_QOS_GET = 1, 2, 3, 4, 5, 6, 7
-OP_MODIFY, OP_STATE, OP_CODE, OP_RESOLVE, OP_PEER_KEY = 8, 9, 10, 11, 12
+OP_MODIFY, OP_STATE, OP_CODE, OP_RESOLVE, OP_PEER_KEY, OP_REPORT = 8, 9, 10, 11, 12, 13
 OP_NAMES = {1: 'create', 2: 'join', 3: 'leave', 4: 'search', 5: 'search by id', 6: 'qos set', 7: 'qos get',
-            8: 'modify', 9: 'state', 10: 'code', 11: 'resolve', 12: 'peer key'}
+            8: 'modify', 9: 'state', 10: 'code', 11: 'resolve', 12: 'peer key', 13: 'report'}
+# what a report is about (OP_REPORT's first byte)
+REPORT_FRAMING = 1        # a datagram from that player opened with the two players' key and failed the framing check: checked here
+REPORT_PLAYER = 2         # the player's own words about another one (Player Review): kept as they are
+# a report's reply: u8 what became of it, u8 what the check found
+REPORT_KEPT, REPORT_NOT_KEPT, REPORT_AGAIN = 0, 1, 2
+CHECK_NONE, CHECK_CONFIRMED, CHECK_NOT_CONFIRMED = 0, 1, 2
 
 # reply status
 OK, E_BAD_REQUEST, E_NO_SESSION, E_FULL, E_NOT_MEMBER, E_NOT_HOST, E_LIMIT, E_OTHER_GAME = 0, 1, 2, 3, 4, 5, 6, 7
@@ -108,6 +115,14 @@ CODE_LENGTH = 6
 CODE_FREE_TRIES = 5
 CODE_WAIT, CODE_WAIT_MAX = 2.0, 600.0
 CODE_FORGET = 3600.0
+# Reports (docs/online-protocol.md, "Reports")
+RECORD_SIZE = 1024        # datagrams relayed to a game that are remembered (a keyed hash, who sent it, when): half a
+                          # minute at the game's own rate, four seconds at the most the relay passes from one player
+RECORD_SECONDS = 30.0     # a report about a datagram relayed longer ago than this is not confirmed
+MET_SIZE = 16             # the players a game shared a session with on this connection that it can still report
+MAX_REPORTS = 8           # reports from one connection
+MAX_NOTE = 120            # a player's words in a report
+MAX_REPORTS_FILE = 64 << 20  # the reports file stops growing here (tools/reports.py prune makes room)
 MAX_GUESSERS = 4096
 
 # XSESSION_CREATE flags the service looks at
@@ -153,6 +168,142 @@ def qos_payload_ok(payload):
     except ValueError:
         return False
     return len(payload) > 0 and size - at < 8
+
+
+FRAMING_MAX_BODY = 1210   # the game's own ceiling for a datagram body
+FRAMING_FITTED = 'a payload prefix on the 0xAA side'  # the one rule fitted to the traffic seen, not one the game enforces
+
+
+def framing_problem(data):
+    """What is wrong with a match datagram by the game's framing, or None when there is nothing:
+    the same check as runtime/online/datagram_check.h (its description has the format), which a
+    test holds this one to. Here for reports: a datagram the reporting game's runtime refused is
+    checked again by the service before the report counts as confirmed."""
+    size = len(data)
+    if size < 3:
+        return 'shorter than its length field and marker'
+    body = data[0] << 8 | data[1]
+    if not 1 <= body <= FRAMING_MAX_BODY:
+        return 'its length field is out of range'
+    if body + 2 != size:
+        return 'its length field is not its length'
+    if data[2] == 0xAA:
+        if body < 3:
+            return 'packed, and too short for a deflate header'
+        cmf, flg = data[3], data[4]
+        if cmf & 0x0F != 8 or cmf >> 4 > 7 or (cmf << 8 | flg) % 31:
+            return 'packed, and not a deflate header the game takes'
+        return None
+    if data[2] != 0x55:
+        return 'its marker is neither 0x55 nor 0xAA'
+    if body < 1 + 8:
+        return 'no whole packet'
+    at = 3
+    while at + 5 < size:
+        if at + 8 > size:
+            return 'a packet header runs past its end'
+        flags, = struct.unpack_from('>I', data, at + 4)
+        if flags & 0xFE000000 != 0xAA000000:
+            return 'a packet header without the 0xAA marker'
+        prefix = flags >> 3 & 0x7FF
+        if prefix and not flags & 0x01000000:
+            return FRAMING_FITTED
+        at += 8 + prefix + ((flags & 7) << 2)
+        if at > size:
+            return 'a packet runs past its end'
+    return None
+
+
+class Record:
+    """What the relay passed to one game lately: for each datagram a hash keyed with a secret of
+    this run (nobody can make two datagrams with the same one), who sent it and when. A report
+    about a datagram counts only if it is here, from the player it accuses."""
+
+    def __init__(self):
+        self.digests = array.array('Q', bytes(8 * RECORD_SIZE))
+        self.senders = array.array('I', bytes(4 * RECORD_SIZE))  # virtual addresses: 0 is none
+        self.times = array.array('d', bytes(8 * RECORD_SIZE))
+        self.next = 0
+
+    def add(self, digest, sender, now):
+        i = self.next
+        self.digests[i], self.senders[i], self.times[i] = digest, sender, now
+        self.next = (i + 1) % RECORD_SIZE
+
+    def has(self, digest, sender, now):
+        i = -1
+        while True:
+            try:
+                i = self.digests.index(digest, i + 1)
+            except ValueError:
+                return False
+            if self.senders[i] == sender and now - self.times[i] <= RECORD_SECONDS:
+                return True
+
+
+class Met:
+    """A player a game shared a session with: who it was then, for a report after it has gone."""
+
+    def __init__(self, c, sid, now):
+        self.vaddr, self.identity, self.xuid, self.name = c.vaddr, c.identity, c.xuid, c.name
+        self.revision, self.sid, self.when = c.revision, sid, now
+
+
+class ReportLog:
+    """The reports file (--reports-file): one JSON object a line, added to and never rewritten here
+    (tools/reports.py reads and prunes it). It holds identities, names and players' words, so it
+    is readable by its owner only, and it stops growing at MAX_REPORTS_FILE."""
+
+    def __init__(self, path, log):
+        self.path, self.log = path, log
+        self.full_said = False
+
+    def check(self):
+        """At the start: None, or why the file can't be used."""
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            return None
+        if os.name == 'posix' and st.st_mode & 0o077:
+            return 'others can read or write it (chmod 600)'
+        return None
+
+    def add(self, entry):
+        try:
+            if os.path.getsize(self.path) >= MAX_REPORTS_FILE:
+                if not self.full_said:
+                    self.full_said = True
+                    self.log(f'the reports file is full ({MAX_REPORTS_FILE >> 20} MiB): reports are not kept until it is pruned (tools/reports.py)')
+                return False
+        except FileNotFoundError:
+            pass
+        self.full_said = False
+        try:
+            with open_reports(self.path) as f:
+                f.write(json.dumps(entry, sort_keys=True) + '\n')
+            return True
+        except OSError as e:
+            self.log(f'a report could not be kept ({e.strerror})')
+            return False
+
+
+def open_reports(path):
+    """The reports file, to add to, locked: tools/reports.py prune takes the same lock while it
+    writes the file again, and puts the new one in place before letting go. So this waits, and
+    then opens the new one."""
+    while True:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            import fcntl
+        except ImportError:  # not a POSIX system: no prune runs beside the service there
+            return os.fdopen(fd, 'a')
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            if os.fstat(fd).st_ino == os.stat(path).st_ino:
+                return os.fdopen(fd, 'a')  # the lock goes with the file
+        except FileNotFoundError:
+            pass
+        os.close(fd)  # replaced while it waited: the new one
 
 
 class Bucket:
@@ -427,6 +578,10 @@ class Client:
         self.identity = identity_of(p.static)
         self.kept = p.kept        # out of matches with strangers: it finds nobody, and nobody finds its sessions
         self.hidden = p.hidden    # its name hidden: others see shown_name()
+        self.record = None        # Record of what the relay passed to it, made with the first datagram
+        self.met = collections.OrderedDict()  # vaddr -> Met: whom it shared a session with, the latest last
+        self.reports = 0          # sent on this connection
+        self.reported = set()     # (identity, kind) reported on this connection: once each
 
     @property
     def shown(self):
@@ -466,13 +621,23 @@ class Session:
         return len(self.members) >= self.public + self.private
 
 
+def meet(c, other, sid, now):
+    c.met.pop(other.vaddr, None)
+    c.met[other.vaddr] = Met(other, sid, now)
+    while len(c.met) > MET_SIZE:
+        c.met.popitem(last=False)
+
+
 class Service:
     def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None,
-                 max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS, bans=None, wall=time.time, names=None):
+                 max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS, bans=None, wall=time.time, names=None,
+                 reports=None):
         self.sock, self.verbose, self.clock = sock, verbose, clock
         self.wall = wall     # days, for the bans: the other clock only measures time
         self.bans = bans     # BanList, or None for none
         self.names = names   # NameList, or None for no word list
+        self.reports = reports  # ReportLog, or None: reports are checked and answered, and not kept
+        self.record_key = secrets.token_bytes(32)  # the relay record's hashes: of this run only
         self.bans_at = None  # when the connected games were last held up against the list
         self.max_games, self.max_per_address = max_games, max_per_address
         # Off: no search finds anything and the list is empty, so nobody meets a stranger. Friend
@@ -500,7 +665,8 @@ class Service:
                       'refused': 0,    # handshakes answered with a refusal (full, name, update, address, banned)
                       'ignored': 0,    # handshakes not answered: over a rate or a limit
                       'strange': 0,    # packets that named no game, did not open, or came twice
-                      'limited': 0}    # requests over a game's rate
+                      'limited': 0,    # requests over a game's rate
+                      'reports': 0}    # reports taken (kept or not)
         self.reported, self.reported_at = dict(self.stats), clock()
 
     def log(self, text):
@@ -578,7 +744,7 @@ class Service:
         self.log(f'{len(self.by_index)} online, {len(self.sessions)} sessions ({sum(s.started for s in self.sessions.values())} playing); '
                  f'in the last minute: {since["hellos"]} hellos, {since["welcomed"]} welcomed, {since["refused"]} refused, '
                  f'{since["ignored"]} handshakes ignored; {since["relayed"]} packets relayed, {since["dropped"]} dropped, '
-                 f'{since["strange"]} strange, {since["limited"]} requests over the rate')
+                 f'{since["strange"]} strange, {since["limited"]} requests over the rate, {since["reports"]} reports')
 
     def expire(self):
         now = self.clock()
@@ -844,7 +1010,13 @@ class Service:
         self.stats['relayed'] += 1
         self.stats['bytes'] += len(body) - 4
         self.stats['largest'] = max(self.stats['largest'], len(body) - 4)
+        if to.record is None:
+            to.record = Record()
+        to.record.add(self.digest(body[4:]), c.vaddr, now)
         self.send(to, DATA_IN, struct.pack('>I', c.vaddr) + body[4:])
+
+    def digest(self, payload):
+        return int.from_bytes(hashlib.blake2b(payload, digest_size=8, key=self.record_key).digest(), 'little')
 
     def request(self, c, packet, now):
         # u32 sequence number, u8 operation, body
@@ -919,6 +1091,10 @@ class Service:
                 self.leave(c, c.session)
             s.members[c.vaddr] = c
             c.session = s
+            for m in s.members.values():
+                if m is not c:
+                    meet(c, m, s.sid, now)
+                    meet(m, c, s.sid, now)
             self.log(f'{c.name} joined session {s.sid.hex()} ({len(s.members)} of {s.public + s.private})')
             return OK, self.result(s)
 
@@ -1030,7 +1206,75 @@ class Service:
                 return E_NOT_MEMBER, b''
             return OK, to.match_key
 
+        if op == OP_REPORT:
+            return self.take_report(c, body, now)
+
         return E_BAD_REQUEST, b''
+
+    def take_report(self, c, body, now):
+        """A report about another player (docs/online-protocol.md, "Reports"). One about a datagram
+        is checked: the relay passed those very bytes to the reporter from the player it accuses,
+        they open with the key the report gives, and what is inside fails the framing check. A
+        player's own words can't be checked. Either way a person reviews it: nothing is decided
+        here, and the reply only says whether it was kept and what the check found."""
+        kind = body[0]
+        if kind == REPORT_FRAMING:
+            # u32 the accused's virtual address, the 32-byte key it sealed with, the datagram as relayed
+            accused, = struct.unpack_from('>I', body, 1)
+            key, sealed = bytes(body[5:37]), bytes(body[37:])
+            if len(key) != 32 or not noise.DATAGRAM_OVERHEAD <= len(sealed) <= MAX_PAYLOAD:
+                return E_BAD_REQUEST, b''
+            met, note = c.met.get(accused), ''
+        elif kind == REPORT_PLAYER:
+            # u64 the accused's XUID (what the game knows a player by), u8 length, the player's words
+            xuid, n = struct.unpack_from('>QB', body, 1)
+            words = bytes(body[10:])
+            if len(words) != n or n > MAX_NOTE or not all(0x20 <= ch < 0x7F for ch in words):
+                return E_BAD_REQUEST, b''
+            met = next((m for m in reversed(c.met.values()) if m.xuid == xuid), None)
+            note = words.decode()
+        else:
+            return E_BAD_REQUEST, b''
+        if met is None:
+            return E_NOT_MEMBER, b''  # nobody it shared a session with on this connection
+        if (met.identity, kind) in c.reported:
+            return OK, bytes([REPORT_AGAIN, CHECK_NONE])
+        if c.reports >= MAX_REPORTS:
+            return E_LIMIT, b''
+        c.reports += 1
+        c.reported.add((met.identity, kind))
+        self.stats['reports'] += 1
+        entry = {'when': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.wall())),
+                 'kind': 'framing' if kind == REPORT_FRAMING else 'player',
+                 'reporter': {'identity': c.identity, 'name': c.name, 'revision': c.revision},
+                 'accused': {'identity': met.identity, 'name': met.name, 'xuid': f'{met.xuid:016X}', 'revision': met.revision},
+                 'session': met.sid.hex()}
+        check = CHECK_NONE
+        if kind == REPORT_PLAYER:
+            entry['note'] = note
+            entry['checked'] = 'can not be checked'
+        elif c.record is None or not c.record.has(self.digest(sealed), accused, now):
+            entry['checked'] = 'not relayed from that player lately'
+            check = CHECK_NOT_CONFIRMED
+        else:
+            try:
+                plain = noise.open_datagram(key, noise.ReplayWindow(), sealed)
+            except noise.Refused:
+                entry['checked'] = 'does not open with the key the report gave'
+                check = CHECK_NOT_CONFIRMED
+            else:
+                problem = framing_problem(plain)
+                entry['datagram'] = plain.hex()
+                if problem is None:
+                    entry['checked'] = 'passes the framing check here'
+                    check = CHECK_NOT_CONFIRMED
+                else:
+                    entry.update(checked='confirmed', problem=problem, fitted_rule=problem == FRAMING_FITTED)
+                    check = CHECK_CONFIRMED
+        kept = bool(self.reports and self.reports.add(entry))
+        self.log(f'report from {c.identity[:8]} about {met.identity[:8]}: {entry["kind"]}, {entry["checked"]}; '
+                 + ('kept for review' if kept else 'not kept' if self.reports else 'not kept (no --reports-file)'))
+        return OK, bytes([REPORT_KEPT if kept else REPORT_NOT_KEPT, check])
 
 
 def vaddr_text(v):
@@ -1074,6 +1318,9 @@ def main(service_class=None):
                     help='the ban list, written with tools/ban.py; read again when it changes')
     ap.add_argument('--names-file', metavar='FILE',
                     help='a word list for the names games give (docs/online-protocol.md, "Names"); read again when it changes')
+    ap.add_argument('--reports-file', metavar='FILE',
+                    help='keep the reports games send there, for a person to review (tools/reports.py); without it they are '
+                         'checked, answered and not kept')
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
     if not 0 <= args.min_revision <= 0xFFFF:
@@ -1103,6 +1350,13 @@ def main(service_class=None):
         elif not names.refresh():
             ap.error(f'{args.names_file} is not a word list this service can use (see the line above)')
 
+    reports = None
+    if args.reports_file:
+        reports = ReportLog(args.reports_file, lambda text: print(f'[service] {text}', flush=True))
+        why = reports.check()
+        if why:
+            ap.error(f'{args.reports_file} is not a reports file this service can use: {why}')
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:  # room for a burst while one packet is worked on; the system may give less
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
@@ -1113,7 +1367,7 @@ def main(service_class=None):
     service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision,
                                          matchmaking=not args.no_matchmaking, list_file=args.list_file,
                                          max_games=args.max_games, max_per_address=args.max_per_address, bans=bans,
-                                         names=names)
+                                         names=names, reports=reports)
     if args.no_matchmaking:
         service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')

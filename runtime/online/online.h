@@ -37,8 +37,13 @@ namespace online
     enum Op : uint8_t
     {
         kCreate = 1, kJoin = 2, kLeave = 3, kSearch = 4, kSearchId = 5, kQosSet = 6, kQosGet = 7,
-        kModify = 8, kState = 9, kCode = 10, kResolve = 11, kPeerKey = 12,
+        kModify = 8, kState = 9, kCode = 10, kResolve = 11, kPeerKey = 12, kReport = 13,
     };
+    // What a report is about (kReport's first byte; docs/online-protocol.md, "Reports"), and what
+    // its reply says: u8 kept (0) or not (1), or reported already on this connection (2), then u8
+    // what the service's check found: nothing to check (0), confirmed (1), not confirmed (2)
+    enum ReportKind : uint8_t { kReportFraming = 1, kReportPlayer = 2 };
+    constexpr size_t kMaxReportWords = 120; // a player's own words in a report
     // A reply's status. kNoAnswer is made here, when the service did not answer in time.
     enum Status : uint8_t
     {

@@ -802,13 +802,58 @@ GUEST_IMPORT(XamShowGamerCardUIForXUID)
 }
 
 // u32 XamShowPlayerReviewUI(u32 UserIndex, XUID Player): Player Review, the console's way to rate
-// or report someone after a match. Nothing here keeps reviews, so there is none to open.
+// or report someone after a match (a Feedback button, on what looks like the online results
+// screen). Here it reports: the player says in a few words what happened, and the session service
+// keeps it for a person to review (docs/online-protocol.md, "Reports"). The service takes a report
+// only about a player this game shared a session with on this connection, and nothing happens to
+// anyone on its own.
 GUEST_IMPORT(XamShowPlayerReviewUI)
 {
     ctx.r3.u64 = 0;
     if (!online::connected()) return;
-    info("[session] Player Review: there is none");
-    kernel::postNotice({ "NO PLAYER REVIEW", "Players can't be rated here.", {} });
+    const uint64_t player = ctx.r4.u64;
+    kernel::TextEntryRequest request;
+    request.title = u"REPORT THIS PLAYER";
+    request.description = u"Say in a few words what happened (an offensive name, cheating, abuse). A moderator reads every "
+                          u"report, and nothing happens on its own. Cancel to send nothing.";
+    request.maxLength = online::kMaxReportWords;
+    const bool asked = kernel::askText(std::move(request), [player](bool accepted, const std::u16string& text) {
+        if (!accepted) return;
+        std::string words;
+        for (char16_t c : text)
+            if (c >= 0x20 && c < 0x7F && words.size() < online::kMaxReportWords) words += char(c);
+        while (!words.empty() && words.back() == ' ') words.pop_back();
+        while (!words.empty() && words.front() == ' ') words.erase(words.begin());
+        if (words.empty())
+        {
+            kernel::postNotice({ "NOTHING SENT", "A report needs a few words of what happened.", {} });
+            return;
+        }
+        // On a thread of its own, like a friend code: this is the thread that draws the window
+        std::thread([player, words] {
+            std::vector<uint8_t> body{ online::kReportPlayer };
+            for (int i = 7; i >= 0; i--) body.push_back(uint8_t(player >> (i * 8)));
+            body.push_back(uint8_t(words.size()));
+            body.insert(body.end(), words.begin(), words.end());
+            std::vector<uint8_t> reply;
+            const uint8_t status = online::call(online::kReport, std::move(body), &reply);
+            info("[session] Player Review: a report about %016llX sent: status %u%s", (unsigned long long)player, status,
+                 status == online::kOk && !reply.empty() ? reply[0] == 0 ? ", kept" : reply[0] == 2 ? ", reported already" : ", not kept" : "");
+            if (status == online::kOk && !reply.empty() && reply[0] != 1)
+                kernel::postNotice({ "REPORT SENT", reply[0] == 2 ? "You reported this player already. A moderator will look at it."
+                                                          : "A moderator will look at it. Thank you.", {} });
+            else if (status == online::kOk)
+                kernel::postNotice({ "REPORT NOT KEPT", "This session service keeps no reports.", {} });
+            else if (status == online::kNotMember)
+                kernel::postNotice({ "NO REPORT", "Only a player you played since your game connected can be reported.", {} });
+            else if (status == online::kLimit)
+                kernel::postNotice({ "NO REPORT", "You have sent as many reports as one connection may.", {} });
+            else
+                kernel::postNotice({ "NO REPORT", "The session service did not take it. Try again later.", {} });
+        }).detach();
+    });
+    if (asked) info("[session] Player Review: asking what happened, to report it");
+    else info("[session] Player Review: no window to ask in");
 }
 
 // u32 XamUserCreateStatsEnumerator(u32 TitleId, u32 Kind, u64 Pivot, u32 Rows, u32 SpecCount,
