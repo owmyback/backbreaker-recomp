@@ -213,4 +213,21 @@ namespace online::noise
         const uint64_t behind = highest_ - counter;
         if (behind < kSize) seen_[behind / 64] |= uint64_t(1) << (behind % 64);
     }
+
+    void workHash(uint8_t out[32], void* work, uint32_t memoryKiB, uint32_t passes, const uint8_t gameKey[32], uint64_t nonce,
+                  const uint8_t serviceKey[32])
+    {
+        uint8_t password[14 + 32 + 8];
+        std::memcpy(password, "bb-online work", 14);
+        std::memcpy(password + 14, gameKey, 32);
+        for (int i = 0; i < 8; i++) password[46 + i] = uint8_t(nonce >> (56 - 8 * i));
+        crypto::argon2id(out, work, memoryKiB, passes, password, sizeof password, serviceKey, 32);
+    }
+
+    bool solves(const uint8_t hash[32], unsigned bits)
+    {
+        for (unsigned i = 0; i < bits / 8; i++)
+            if (hash[i]) return false;
+        return bits % 8 == 0 || hash[bits / 8] >> (8 - bits % 8) == 0;
+    }
 }

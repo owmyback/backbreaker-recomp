@@ -80,7 +80,7 @@ file, fetch them on the instance itself (the repository is public), in the brows
 
 Then on the instance (`ssh -i ~/.ssh/KEY.pem ubuntu@SERVER_IP`, or the browser terminal):
 
-    sudo apt update && sudo apt install -y python3-cryptography
+    sudo apt update && sudo apt install -y python3-cryptography python3-argon2
     sudo install -d /opt/backbreaker-session
     sudo install -m 644 session_service.py online_noise.py /opt/backbreaker-session/
     sudo install -m 755 ban.py reports.py /opt/backbreaker-session/
@@ -101,7 +101,8 @@ tried on Ubuntu 24.04 in a container, then on the first test match's Lightsail i
 them as above (`install` replaces the old ones) and `sudo systemctl daemon-reload && sudo
 systemctl restart backbreaker-session`. The key stays in `/var/lib/backbreaker-session`, so the
 public key and the players' launch files stay the same; the journal's first lines after the
-restart print it to compare. A restart ends any session in progress, so look first: the journal's
+restart print it to compare. An update that adds a package (python3-argon2 for new installations'
+puzzle, 2026-12-04) needs the `apt install` line again first. A restart ends any session in progress, so look first: the journal's
 minute lines say how many are online. Games of different online revisions don't meet (2 since
 sessions step at 60 a second): players on older installers still reach the service, but only
 each other.

@@ -1317,6 +1317,125 @@ class ServiceTest(unittest.TestCase):
                      struct.pack('>BQB', 2, guest.xuid, 5) + b'abc'):
             self.assertEqual(host.request(ss.OP_REPORT, body)[0], ss.E_BAD_REQUEST, body[:12])
 
+    # ---- new installations ----
+    def puzzle(self, bits=4, memory=64):
+        """The service asks new installations for a small, quick puzzle; the wall clock is 2026-12-03 12:00 UTC."""
+        self.service.work_bits, self.service.work_memory = bits, memory
+        self.wall = DEC_3 + 12 * 3600
+        self.service.wall = lambda: self.wall
+
+    def solve(self, p):
+        """What a game's runtime does: asks for the puzzle, tries nonces until one solves it, answers."""
+        status, body = p.request(ss.OP_WORK, b'')
+        self.assertEqual(status, ss.OK)
+        bits, memory, passes = struct.unpack('>BIB', body)
+        service = noise.public_bytes(self.service.key)
+        static = noise.public_bytes(p.key)
+        nonce = next(n for n in range(1 << 20) if ss.solves(ss.work_hash(static, n, service, memory, passes), bits))
+        return p.request(ss.OP_WORK, struct.pack('>Q', nonce))
+
+    def test_a_new_installation_plays_strangers_once_it_solves_its_puzzle(self):
+        self.puzzle()
+        host, looker = self.player('Hosty'), self.player('Looky')
+        self.assertTrue(host.limits & ss.LIMIT_NEW and looker.limits & ss.LIMIT_NEW, 'neither is known')
+        self.assertEqual(self.solve(looker), (ss.OK, b''))
+        sid = host.create()
+        self.assertEqual(looker.search(), [], 'a new installation\'s match is found by nobody')
+        self.assertEqual(looker.request(ss.OP_JOIN, sid)[0], ss.OK, 'friend codes and invitations work at once')
+        looker.request(ss.OP_LEAVE, sid)
+        self.assertEqual(host.request(ss.OP_WORK, b''), (ss.OK, struct.pack('>BIB', 4, 64, 1)), 'what the puzzle is')
+        for _ in range(ss.WORK_TRIES):
+            self.assertEqual(host.request(ss.OP_WORK, struct.pack('>Q', 1 << 40))[0], ss.E_BAD_REQUEST, 'a wrong answer')
+        self.assertEqual(self.solve(host)[0], ss.E_BAD_REQUEST, 'after a few wrong ones nothing more is checked on this connection')
+        host = self.again(host)
+        self.assertTrue(host.limits & ss.LIMIT_NEW)
+        self.assertEqual(self.solve(host), (ss.OK, b''))
+        sid = host.create()
+        self.assertEqual(len(looker.search()), 1, 'found once its puzzle is solved')
+        self.assertEqual(host.request(ss.OP_WORK, b''), (ss.OK, b''), 'nothing more to solve')
+        self.assertFalse(self.again(host).limits & ss.LIMIT_NEW, 'and known at its next connection')
+        self.assertEqual(self.service.stats['newcomers'], 2)
+        self.assertEqual(self.player('Malformed').request(ss.OP_WORK, b'1234')[0], ss.E_BAD_REQUEST)
+        # Answers are checked a few a second for everyone together
+        self.service.work_checks = ss.Bucket(1, 1, self.now)
+        busy, waiting = self.player('Busy'), self.player('Waiting')
+        self.assertEqual(self.solve(busy)[0], ss.OK)
+        self.assertEqual(self.solve(waiting)[0], ss.E_FULL)
+        self.now += 1
+        self.assertEqual(self.solve(waiting)[0], ss.OK)
+
+    def test_the_puzzle_is_the_games(self):
+        """The same values as tests/noise_test.cpp's, from the game's Monocypher: whichever library
+        computes Argon2id here (cryptography, or argon2-cffi on a server), the two agree."""
+        self.assertEqual(ss.argon2id(bytes(54), bytes([1]) + bytes(31), 32768, 1).hex(),
+                         '2e0b650c7f888fcc85dff689efe4236ccf9681602db50d761ddd70b45134e8ed')
+        self.assertEqual(ss.work_hash(bytes(range(32)), 0x0102030405060708, bytes(range(32, 64)), 64, 1).hex(),
+                         '2887c62cf86fd40bf430c79e131d4e284b6b2c3407caaaa869a45098d9b82378')
+        zeros = bytes([0x00, 0x1F, 0xFF]) + bytes(29)
+        self.assertEqual([ss.solves(zeros, b) for b in (0, 8, 11, 12)], [True, True, True, False])
+
+    def test_without_a_puzzle_every_installation_plays_strangers_at_once(self):
+        host, looker = self.player('Hosty'), self.player('Looky')
+        self.assertFalse(host.limits & ss.LIMIT_NEW)
+        host.create()
+        self.assertEqual(len(looker.search()), 1)
+        self.assertEqual(host.request(ss.OP_WORK, b''), (ss.OK, b''))
+
+    def from_network(self, network, name):
+        self.count += 1
+        p = Player(self, (f'{network}.{self.count}', 40000 + self.count), name)
+        p.hello()
+        return p
+
+    def test_a_network_lets_in_five_new_installations_a_week(self):
+        self.puzzle()
+        for i in range(ss.NEW_PER_NETWORK):
+            self.assertEqual(self.solve(self.from_network('203.0.113', f'Home{i}'))[0], ss.OK)
+            self.wall += 3600
+        late = self.from_network('203.0.113', 'Late')
+        self.assertEqual(self.solve(late), (ss.E_LIMIT, struct.pack('>H', 7)), 'told how many days until it can')
+        self.assertEqual(self.solve(self.from_network('198.51.100', 'Elsewhere'))[0], ss.OK, 'another network is another count')
+        self.assertEqual(self.solve(self.from_network('203.0.113', 'Still'))[0], ss.E_LIMIT)
+        self.wall += ss.NEW_SECONDS - 4 * 3600
+        self.assertEqual(self.solve(late)[0], ss.OK, 'a week after the first of the five')
+        self.assertEqual(ss.network_of('2001:db8:aa:bbcc::1'), '2001:db8:aa:bb00::/56')
+        self.assertEqual(ss.network_of('::ffff:203.0.113.9'), '203.0.113.0/24')
+
+    def test_a_banned_installation_closes_its_network_to_new_ones(self):
+        self.puzzle()
+        banned = self.player('Banned', hello=False)
+        self.ban_file(ban_line(banned, 'all', '2026-12-13'))
+        self.wall = DEC_3 + 12 * 3600
+        self.assertEqual(banned.hello()[0], ss.A_BANNED)
+        fresh = self.from_network('203.0.113', 'Fresh')  # the same network: a new key is no way around the ban
+        self.assertEqual(self.solve(fresh), (ss.E_LIMIT, struct.pack('>H', 30)))
+        self.assertEqual(self.solve(self.from_network('198.51.100', 'Other'))[0], ss.OK)
+        self.wall += ss.CLOSED_SECONDS + 1
+        self.assertEqual(self.solve(fresh)[0], ss.OK, 'open again 30 days after the banned one last tried')
+
+    def test_the_identities_file_is_its_owners_only_and_kept_across_restarts(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, 'identities')
+        self.service.newcomers = ss.Newcomers(path, self.service.log)
+        self.assertIsNone(self.service.newcomers.check(), 'none yet')
+        self.puzzle()
+        p = self.player('Kept')
+        self.assertEqual(self.solve(p)[0], ss.OK)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        again = ss.Newcomers(path, self.service.log)
+        self.assertIsNone(again.check())
+        self.assertTrue(again.known(self.service.by_static[noise.public_bytes(p.key)].identity))
+        self.assertEqual(again.new[0][0], '203.0.113.0/24')
+        self.service.newcomers = again
+        self.assertFalse(self.again(p).limits & ss.LIMIT_NEW, 'known after a restart')
+        os.chmod(path, 0o644)
+        self.assertIn('chmod 600', ss.Newcomers(path, self.service.log).check())
+        with open(path, 'w') as f:
+            f.write('{"known": {"me": "x"}, "new": [], "closed": {}}')
+        os.chmod(path, 0o600)
+        self.assertIn('not one this service wrote', ss.Newcomers(path, self.service.log).check())
+
     # ---- bans ----
     def ban_file(self, *lines, mode=0o644):
         """The service reads a ban file holding these lines; the wall clock is 2026-12-03 12:00 UTC."""

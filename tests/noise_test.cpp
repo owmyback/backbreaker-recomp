@@ -15,6 +15,8 @@
 //     an answer from another key's holder is refused; a low-order service key is refused
 //   - the replay window against a plain model of it, over random and adversarial orders
 //   - the game's tag (game_tag.cpp) against the same hashes from Python's hashlib
+//   - Argon2id and a new installation's puzzle against tools/session_service.py's (Python's
+//     `cryptography`), and what solves it
 //   - the players' own keys: both sides get the same two, crossed; a datagram opens once, on the
 //     other side only, and not when a bit of it or its number is changed; low-order and own keys
 //     are refused
@@ -144,6 +146,19 @@ static void rfcExamples()
     crypto::hkdf2(ck, o2, ck, (const uint8_t*)"input key material", 18);
     ok(!memcmp(ck, o1, 64), "the HKDF's first output may replace the chaining key it came from");
     ok(crypto::equal(o1, ck, 64) && !crypto::equal(o1, o2, 64), "comparison");
+
+    // Argon2id, and a try at a new installation's puzzle, from Python (session_service.argon2id, work_hash)
+    std::vector<uint64_t> work(32768 * 128);
+    uint8_t argon[32], password[54] = {}, salt[32] = { 1 };
+    crypto::argon2id(argon, work.data(), 32768, 1, password, sizeof password, salt, sizeof salt);
+    ok(hex(argon, 32) == "2e0b650c7f888fcc85dff689efe4236ccf9681602db50d761ddd70b45134e8ed", "Argon2id, 32 MiB, one pass, one lane");
+    uint8_t gameKey[32], serviceKey[32];
+    for (int i = 0; i < 32; i++) gameKey[i] = uint8_t(i), serviceKey[i] = uint8_t(32 + i);
+    noise::workHash(argon, work.data(), 64, 1, gameKey, 0x0102030405060708ull, serviceKey);
+    ok(hex(argon, 32) == "2887c62cf86fd40bf430c79e131d4e284b6b2c3407caaaa869a45098d9b82378", "a try at the puzzle, as the service makes it");
+    const uint8_t zeros[32] = { 0x00, 0x1F, 0xFF };
+    ok(noise::solves(zeros, 0) && noise::solves(zeros, 8) && noise::solves(zeros, 11) && !noise::solves(zeros, 12),
+       "a hash solves a puzzle of as many zero bits as it starts with, and no more");
 }
 
 static void wycheproof(const std::string& dir)

@@ -23,6 +23,7 @@ import calendar
 import collections
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -53,13 +54,14 @@ A_WELCOME, A_FULL, A_NAME, A_UPDATE, A_ADDRESS, A_BANNED = 0, 2, 3, 4, 5, 6
 # what a welcome's limits byte can say
 LIMIT_STRANGERS = 0x01    # kept out of matches with strangers: no search finds anything for it or its sessions
 LIMIT_NAME = 0x02         # its name is hidden: others see shown_name() instead (a ban of scope name)
+LIMIT_NEW = 0x04          # a new installation: out of matches with strangers until it solves its puzzle (OP_WORK)
 FOR_GOOD = 0xFFFF         # the days left of a ban without an end
 
 # requests
 OP_CREATE, OP_JOIN, OP_LEAVE, OP_SEARCH, OP_SEARCH_ID, OP_QOS_SET, OP_QOS_GET = 1, 2, 3, 4, 5, 6, 7
-OP_MODIFY, OP_STATE, OP_CODE, OP_RESOLVE, OP_PEER_KEY, OP_REPORT = 8, 9, 10, 11, 12, 13
+OP_MODIFY, OP_STATE, OP_CODE, OP_RESOLVE, OP_PEER_KEY, OP_REPORT, OP_WORK = 8, 9, 10, 11, 12, 13, 14
 OP_NAMES = {1: 'create', 2: 'join', 3: 'leave', 4: 'search', 5: 'search by id', 6: 'qos set', 7: 'qos get',
-            8: 'modify', 9: 'state', 10: 'code', 11: 'resolve', 12: 'peer key', 13: 'report'}
+            8: 'modify', 9: 'state', 10: 'code', 11: 'resolve', 12: 'peer key', 13: 'report', 14: 'work'}
 # what a report is about (OP_REPORT's first byte)
 REPORT_FRAMING = 1        # a datagram from that player opened with the two players' key and failed the framing check: checked here
 REPORT_PLAYER = 2         # the player's own words about another one (Player Review): kept as they are
@@ -130,6 +132,18 @@ CRASH_MET_SIZE = 8        # an installation's matches that are remembered, the l
 MAX_REMEMBERED = 4096     # installations whose matches are remembered: the one longest unheard of goes first
 MAX_REPORTS_FILE = 64 << 20  # the reports file stops growing here (tools/reports.py prune makes room)
 MAX_GUESSERS = 4096
+# New installations (docs/online-protocol.md, "New installations"). An identity costs nothing to
+# make, so one the service doesn't know plays friends by friend code at once, and strangers once
+# it has solved a puzzle: Argon2id, memory-hard so that a graphics card can't make many at once.
+WORK_BITS = 11            # zero bits a solution's hash starts with: 2048 tries on average, about a minute of one core (--work-bits)
+WORK_MEMORY = 65536       # KiB of memory for each try
+WORK_PASSES = 1
+WORK_RATE, WORK_BURST = 2, 8  # answers checked a second for everyone together: each costs the service one try
+WORK_TRIES = 4            # wrong answers from one connection that are checked
+NEW_PER_NETWORK = 5       # new installations let in from one network (/24, /56) in a week
+NEW_SECONDS = 7 * 86400
+CLOSED_SECONDS = 30 * 86400  # a network a banned installation came from lets in no new ones this long
+MAX_NEWCOMER_FILE = 16 << 20
 
 # XSESSION_CREATE flags the service looks at
 FLAG_HOST = 0x01
@@ -549,6 +563,124 @@ class NameList:
         return name_refused(name, self.words, self.pieces)
 
 
+def argon2id(password, salt, memory, passes):
+    """Argon2id (RFC 9106; version 0x13, one lane, 32 bytes) from whichever library this Python has:
+    `cryptography` 44 or later, or argon2-cffi (Debian and Ubuntu's python3-argon2). None when neither."""
+    try:
+        from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    except ImportError:
+        pass
+    else:
+        return Argon2id(salt=salt, length=32, iterations=passes, lanes=1, memory_cost=memory).derive(password)
+    try:
+        from argon2.low_level import Type, hash_secret_raw
+    except ImportError:
+        return None
+    return hash_secret_raw(password, salt, time_cost=passes, memory_cost=memory, parallelism=1, hash_len=32, type=Type.ID, version=19)
+
+
+def work_hash(static, nonce, service_public, memory=WORK_MEMORY, passes=WORK_PASSES):
+    """One try at a new installation's puzzle: bound to its key and to this service's."""
+    return argon2id(b'bb-online work' + static + struct.pack('>Q', nonce), service_public, memory, passes)
+
+
+def solves(digest, bits):
+    """Whether a try's hash starts with `bits` zero bits."""
+    return digest is not None and int.from_bytes(digest, 'big') >> (256 - bits) == 0
+
+
+def network_of(address):
+    """The network an address is counted in for new installations: its /24, or an IPv6 address's
+    /56 (a household's, usually)."""
+    ip = ipaddress.ip_address(address)
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ipaddress.ip_network(f'{ip}/{24 if ip.version == 4 else 56}', strict=False))
+
+
+class Newcomers:
+    """The installations that solved their puzzle, the networks new ones came from this week (to
+    count them), and the networks closed to new ones because a banned installation came from
+    there (--identities-file). The file is JSON, written whole, readable by its owner only; without
+    one the same is kept in memory, and a restart forgets it (every installation solves again).
+    A network is kept a week after a new installation came from it, or 30 days after a banned one."""
+
+    def __init__(self, path, log):
+        self.path, self.log = path, log
+        self.known_ = {}   # identity -> the day it was let in (YYYY-MM-DD)
+        self.new = []      # [network, when (seconds)]: new installations let in, the last week's
+        self.closed = {}   # network -> until (seconds)
+
+    def check(self):
+        """At the start: None, or why the file can't be used. Reads it."""
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            return None
+        if os.name == 'posix' and st.st_mode & 0o077:
+            return 'others can read or write it (chmod 600)'
+        if st.st_size > MAX_NEWCOMER_FILE:
+            return 'it is larger than this service writes'
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+            known = {str(k): str(v) for k, v in data['known'].items()}
+            new = [[str(n), float(t)] for n, t in data['new']]
+            closed = {str(n): float(t) for n, t in data['closed'].items()}
+            if not all(BAN_IDENTITY.match(k) for k in known):
+                raise ValueError
+            for n in [n for n, _ in new] + list(closed):
+                ipaddress.ip_network(n)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            return f'it is not one this service wrote ({e.__class__.__name__})'
+        self.known_, self.new, self.closed = known, new, closed
+        return None
+
+    def save(self):
+        if not self.path:
+            return
+        tmp = f'{self.path}.{os.getpid()}.tmp'
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                json.dump({'known': self.known_, 'new': self.new, 'closed': self.closed}, f, sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except OSError as e:
+            self.log(f'the new installations file could not be written ({e.strerror}): kept in memory until it can')
+
+    def forget_old(self, wall):
+        self.new = [e for e in self.new if wall - e[1] < NEW_SECONDS]
+        self.closed = {n: t for n, t in self.closed.items() if t > wall}
+
+    def known(self, identity):
+        return identity in self.known_
+
+    def wait(self, network, wall):
+        """Seconds until a new installation from this network can be let in, or 0 now."""
+        self.forget_old(wall)
+        if network in self.closed:
+            return self.closed[network] - wall
+        times = sorted(t for n, t in self.new if n == network)
+        if len(times) < NEW_PER_NETWORK:
+            return 0
+        return times[-NEW_PER_NETWORK] + NEW_SECONDS - wall
+
+    def admit(self, identity, network, wall):
+        self.forget_old(wall)
+        self.known_[identity] = time.strftime('%Y-%m-%d', time.gmtime(wall))
+        self.new.append([network, wall])
+        self.save()
+
+    def close(self, network, wall):
+        until = wall + CLOSED_SECONDS
+        if self.closed.get(network, 0) < until - 3600:  # written once an hour at most, while it keeps trying
+            self.forget_old(wall)
+            self.closed[network] = until
+            self.save()
+
+
 class Pending:
     """A handshake this service answered. It becomes a client with the first packet that its key opens."""
 
@@ -558,6 +690,7 @@ class Pending:
         self.key_in, self.key_out, self.at = key_in, key_out, now
         self.kept = False         # out of matches with strangers (a ban, scope strangers)
         self.hidden = False       # its name hidden (a ban, scope name)
+        self.new = False          # an installation the service doesn't know: strangers once it solves its puzzle
 
 
 class Client:
@@ -584,11 +717,18 @@ class Client:
         self.rtt = collections.deque(maxlen=RTT_SAMPLES)  # ms, the service to this game and back
         self.identity = identity_of(p.static)
         self.kept = p.kept        # out of matches with strangers: it finds nobody, and nobody finds its sessions
+        self.new = p.new          # the same until it solves its puzzle (OP_WORK)
+        self.work_tries = 0       # wrong answers to it checked on this connection
         self.hidden = p.hidden    # its name hidden: others see shown_name()
         self.record = None        # Record of what the relay passed to it, made with the first datagram
         self.met = collections.OrderedDict()  # vaddr -> Met: whom it shared a session with, the latest last
         self.reports = 0          # sent on this connection
         self.reported = set()     # (identity, kind) reported on this connection: once each
+
+    @property
+    def closed(self):
+        """Out of matches with strangers: by a ban, or until a new installation solves its puzzle."""
+        return self.kept or self.new
 
     @property
     def shown(self):
@@ -645,7 +785,7 @@ def meet(c, other, sid, now):
 class Service:
     def __init__(self, sock, key, verbose=False, clock=time.monotonic, min_revision=0, matchmaking=True, list_file=None,
                  max_games=MAX_CLIENTS, max_per_address=MAX_PER_ADDRESS, bans=None, wall=time.time, names=None,
-                 reports=None):
+                 reports=None, work_bits=0, work_memory=WORK_MEMORY, newcomers=None):
         self.sock, self.verbose, self.clock = sock, verbose, clock
         self.wall = wall     # days, for the bans: the other clock only measures time
         self.bans = bans     # BanList, or None for none
@@ -675,6 +815,10 @@ class Service:
         # identity -> OrderedDict((session id, XUID) -> Met): the matches of the last day, for a
         # report after a crash, which comes from the game's next start on a new connection
         self.matches = collections.OrderedDict()
+        # New installations' puzzle (WORK_BITS): 0 for none, when every installation is as one that solved it
+        self.work_bits, self.work_memory = work_bits, work_memory
+        self.newcomers = newcomers or Newcomers(None, self.log)
+        self.work_checks = Bucket(WORK_RATE, WORK_BURST, clock())
         self.handshakes = Bucket(HANDSHAKE_RATE, HANDSHAKE_BURST, clock())
         self.stats = {'relayed': 0, 'dropped': 0, 'bytes': 0, 'largest': 0,
                       'hellos': 0,     # cookies given
@@ -683,7 +827,8 @@ class Service:
                       'ignored': 0,    # handshakes not answered: over a rate or a limit
                       'strange': 0,    # packets that named no game, did not open, or came twice
                       'limited': 0,    # requests over a game's rate
-                      'reports': 0}    # reports taken (kept or not)
+                      'reports': 0,    # reports taken (kept or not)
+                      'newcomers': 0}  # new installations that solved their puzzle
         self.reported, self.reported_at = dict(self.stats), clock()
 
     def log(self, text):
@@ -727,7 +872,7 @@ class Service:
             op, oq, fp, fq = s.open_slots()
             if s.started:
                 playing += 1
-            elif self.matchmaking and not s.host.kept and op > 0 and len(matches) < MAX_LISTED:
+            elif self.matchmaking and not s.host.closed and op > 0 and len(matches) < MAX_LISTED:
                 matches.append({'host': s.host.shown, 'ranked': s.kind == 0, 'players': fp + fq, 'slots': s.public + s.private,
                                 'minutes': int((now - s.created) // 60), 'code': s.code or ''})
         return {'updated': int(wall), 'protocol': PROTOCOL, 'matchmaking': self.matchmaking, 'online': len(self.by_index),
@@ -787,6 +932,8 @@ class Service:
         wall = self.wall()
         for c in list(self.by_index.values()):
             ban = self.bans.lookup(c.identity, wall)
+            if ban and ban.scope in ('all', 'strangers'):
+                self.newcomers.close(network_of(c.where[0]), wall)
             if ban and ban.scope == 'all':
                 self.drop_client(c, 'banned')
             else:
@@ -996,6 +1143,10 @@ class Service:
             refusal = bytes([A_FULL])
         elif static not in self.by_static and sum(c.where[0] == where[0] for c in self.by_index.values()) >= self.max_per_address:
             refusal = bytes([A_ADDRESS])
+        if ban and ban.scope in ('all', 'strangers'):
+            # A banned installation came from this network: no new ones from it for a while, so
+            # that making a new identity is no way around the ban (its household's existing ones play on)
+            self.newcomers.close(network_of(where[0]), self.wall())
         if refusal:
             self.stats['refused'] += 1
             # Encrypted like a welcome: only the holder of this service's key can refuse a game
@@ -1005,11 +1156,15 @@ class Service:
         # The welcome ends with what the game is kept from and for how many more days, so that
         # its player is told
         limits = LIMIT_STRANGERS if ban and ban.scope == 'strangers' else LIMIT_NAME if ban and ban.scope == 'name' else 0
+        new = bool(self.work_bits) and not self.newcomers.known(identity_of(static))
+        if new:
+            limits |= LIMIT_NEW
         days = ban.days_left(self.wall()) if ban else 0
         answer, key_in, key_out = responder.write(struct.pack('>BIIQBH', A_WELCOME, index, vaddr, xuid_of(static), limits, days))
         self.pending[index] = Pending(where, vaddr, static, match_key, name.decode(), game, revision, key_in, key_out, now)
         self.pending[index].kept = bool(ban and ban.scope == 'strangers')
         self.pending[index].hidden = bool(ban and ban.scope == 'name')
+        self.pending[index].new = new
         self.stats['welcomed'] += 1
         self.sock.sendto(bytes([ANSWER]) + answer, where)
 
@@ -1126,7 +1281,7 @@ class Service:
         if op == OP_SEARCH:
             mode, kind, limit = struct.unpack_from('>IIB', body)
             found = [s for s in self.sessions.values()
-                     if self.matchmaking and not c.kept and not s.host.kept
+                     if self.matchmaking and not c.closed and not s.host.closed
                      and s.mode == mode and s.kind == kind and same_game(s.host, c) and not s.started
                      and s.open_slots()[0] > 0 and c.vaddr not in s.members]
             found.sort(key=lambda s: s.created)
@@ -1228,7 +1383,39 @@ class Service:
         if op == OP_REPORT:
             return self.take_report(c, body, now)
 
+        if op == OP_WORK:
+            return self.take_work(c, body, now)
+
         return E_BAD_REQUEST, b''
+
+    def take_work(self, c, body, now):
+        """A new installation's puzzle (docs/online-protocol.md, "New installations"). Empty: what
+        the puzzle is. A u64: an answer. The network's limit is looked at before the answer, which
+        costs the service a try of its own, and the answer counts only if it solves the puzzle."""
+        if not c.new:
+            return OK, b''  # known already: nothing to solve
+        if not body:
+            return OK, struct.pack('>BIB', self.work_bits, self.work_memory, WORK_PASSES)
+        if len(body) != 8:
+            return E_BAD_REQUEST, b''
+        wall = self.wall()
+        network = network_of(c.where[0])
+        wait = self.newcomers.wait(network, wall)
+        if wait:
+            return E_LIMIT, struct.pack('>H', min(0xFFFF, -(-wait // 86400)))
+        if c.work_tries >= WORK_TRIES:
+            return E_BAD_REQUEST, b''
+        if not self.work_checks.take(now):
+            return E_FULL, b''  # many answers at once: try again in a few seconds
+        nonce, = struct.unpack('>Q', body)
+        if not solves(work_hash(c.static, nonce, noise.public_bytes(self.key), self.work_memory), self.work_bits):
+            c.work_tries += 1
+            return E_BAD_REQUEST, b''
+        self.newcomers.admit(c.identity, network, wall)
+        c.new = False
+        self.stats['newcomers'] += 1
+        self.log(f'{c.name} ({vaddr_text(c.vaddr)}) solved its puzzle: a new installation, let in to matches with strangers')
+        return OK, b''
 
     def remember(self, c, other, sid, now):
         """A match of c's with other, for a report after a crash (CRASH_SECONDS)."""
@@ -1381,8 +1568,19 @@ def main(service_class=None):
     ap.add_argument('--reports-file', metavar='FILE',
                     help='keep the reports games send there, for a person to review (tools/reports.py); without it they are '
                          'checked, answered and not kept')
+    ap.add_argument('--identities-file', metavar='FILE',
+                    help='the new installations let in, and the networks they came from this week (docs/online-protocol.md, '
+                         '"New installations"); without it they are kept in memory, and a restart makes every installation solve again')
+    ap.add_argument('--work-bits', type=int, default=WORK_BITS, metavar='N',
+                    help=f'how hard the puzzle of a new installation is: 2 to the N tries on average (default {WORK_BITS}, about a '
+                         'minute of one core); 0 for none, when every installation plays strangers at once and nothing is counted')
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
+    if not 0 <= args.work_bits <= 24:
+        ap.error('--work-bits is 0 to 24')
+    if args.work_bits and argon2id(b'password', b'saltsalt', 8, 1) is None:
+        ap.error("the new installations' puzzle needs Argon2id: Python's `cryptography` 44 or later, or argon2-cffi "
+                 '(apt install python3-argon2); or --work-bits 0 for no puzzle')
     if not 0 <= args.min_revision <= 0xFFFF:
         ap.error('--min-revision is 0 to 65535')
     if not 1 <= args.max_per_address <= args.max_games <= 65536:
@@ -1417,6 +1615,12 @@ def main(service_class=None):
         if why:
             ap.error(f'{args.reports_file} is not a reports file this service can use: {why}')
 
+    newcomers = Newcomers(args.identities_file, lambda text: print(f'[service] {text}', flush=True))
+    if args.identities_file:
+        why = newcomers.check()
+        if why:
+            ap.error(f'{args.identities_file} is not a new installations file this service can use: {why}')
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:  # room for a burst while one packet is worked on; the system may give less
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
@@ -1427,11 +1631,16 @@ def main(service_class=None):
     service = (service_class or Service)(sock, key, args.verbose, min_revision=args.min_revision,
                                          matchmaking=not args.no_matchmaking, list_file=args.list_file,
                                          max_games=args.max_games, max_per_address=args.max_per_address, bans=bans,
-                                         names=names, reports=reports)
+                                         names=names, reports=reports, work_bits=args.work_bits, newcomers=newcomers)
     if args.no_matchmaking:
         service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
     service.log(f'public key: {noise.public_bytes(key).hex()}')
+    if args.work_bits:
+        service.log(f'a new installation plays strangers once it has solved its puzzle ({args.work_bits} bits, '
+                    f'{len(newcomers.known_)} installation(s) let in so far)')
+    else:
+        service.log('no puzzle for new installations (--work-bits 0)')
     last_expiry = time.monotonic()
     errors, last_error = 0, 0.0
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # stopped by a script: the same goodbye

@@ -140,6 +140,14 @@ namespace online::crypto
         crypto_wipe(first, sizeof first);
     }
 
+    void argon2id(uint8_t out[32], void* work, uint32_t memoryKiB, uint32_t passes, const uint8_t* password, size_t passwordSize,
+                  const uint8_t* salt, size_t saltSize)
+    {
+        const crypto_argon2_config config{ CRYPTO_ARGON2_ID, memoryKiB, passes, 1 };
+        const crypto_argon2_inputs inputs{ password, salt, uint32_t(passwordSize), uint32_t(saltSize) };
+        crypto_argon2(out, 32, work, config, inputs, crypto_argon2_no_extras);
+    }
+
     bool equal(const uint8_t* a, const uint8_t* b, size_t size)
     {
         uint8_t diff = 0;

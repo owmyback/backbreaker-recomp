@@ -76,8 +76,10 @@ clientflags="${ONLINE_TEST_CLIENT_FLAGS:-}"
     { echo "$PYTHON has no 'cryptography' package, which the session service needs (pip install cryptography, or set ONLINE_TEST_PYTHON)" >&2; exit 2; }
 service_script=tools/session_service.py
 [ "$mode" = tamper ] && service_script=tests/tampering_service.py
-servicefiles=""
-[ "$mode" = crash ] && servicefiles="--reports-file $OUT/reports"
+# A small puzzle for new installations (4 bits: 16 tries on average, under a second), so that both
+# copies solve one before their Quick Match, as a player's game does in about a minute
+servicefiles="--work-bits 4 --identities-file $OUT/identities"
+[ "$mode" = crash ] && servicefiles="$servicefiles --reports-file $OUT/reports"
 # shellcheck disable=SC2086  # $servicefiles is a list of flags
 "$PYTHON" "$service_script" --port 0 --key-file "$OUT/service.key" --list-file "$OUT/hosting.json" $servicefiles --verbose >"$OUT/service.log" 2>&1 &
 service=$!
@@ -207,6 +209,8 @@ elif grep -aq 'did not open with the players' "$OUT/host.log" "$OUT/client.log";
 else
     echo "ok    all the match traffic opened with the players' key"
 fi
+check host.log "\\[online\\] this installation's puzzle is solved" "the first copy, new to the service, solved its puzzle"
+check client.log "\\[online\\] this installation's puzzle is solved" "the second copy too"
 check host.log '\[session\] hosting session' "the first copy hosts"
 if [ "${ONLINE_TEST_HOST_FPS:-30}" = 30 ]; then
     check host.log '\[game\] gameplay steps at 60 a second while in an online session' "the first copy, started at 30 fps, steps at 60 in the session"

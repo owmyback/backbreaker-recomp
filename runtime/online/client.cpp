@@ -25,7 +25,9 @@ constexpr socket_t kNoSocket = INVALID_SOCKET;
 #else
 #include <netdb.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 using socket_t = int;
 constexpr socket_t kNoSocket = -1;
@@ -64,6 +66,7 @@ namespace
     // What a welcome's limits byte can say: kept out of matches with strangers (a ban of that scope)
     constexpr uint8_t kLimitStrangers = 0x01;
     constexpr uint8_t kLimitName = 0x02; // its name hidden: others see "Player" and four digits of the XUID
+    constexpr uint8_t kLimitNew = 0x04;  // a new installation: strangers once it has solved its puzzle (solvePuzzle)
     constexpr uint16_t kForGood = 0xFFFF; // the days left of a ban without an end
 
     constexpr size_t kHelloSize = 32, kCookieSize = 16;
@@ -113,7 +116,7 @@ namespace
     // Which game this is (game_tag.h): two that differ can't read each other's packets, so the
     // service never shows one the other's sessions
     std::array<uint8_t, 16> g_game{};
-    uint8_t g_staticSecret[32], g_serviceKey[32];
+    uint8_t g_staticSecret[32], g_staticPublic[32], g_serviceKey[32];
     // For the players' own encryption. New with every handshake (the network thread makes it and
     // is the only one to use the secret): the keys two players share are then never the same on
     // two connections, so no number is ever used twice with a key.
@@ -515,6 +518,115 @@ namespace
         g_changed.notify_all();
     }
 
+    // ---- a new installation's puzzle (docs/online-protocol.md, "New installations") ----
+    // An identity costs nothing to make, so the service lets one it doesn't know play friends at
+    // once and strangers (Quick Match, the hosting list) once it has solved a puzzle: tries of
+    // Argon2id over its key and a number, until a hash starts with enough zero bits. About a
+    // minute of one core, once, on a thread of its own at a low priority, while the player is in
+    // the menus. Memory-hard, so that a graphics card makes new identities little faster.
+    std::atomic<bool> g_working{false}; // the puzzle's thread runs
+    // The last answer, and the puzzle it solves: sent again if a service that forgot this
+    // installation (started again without its file) asks the same puzzle (puzzle's thread only)
+    uint8_t g_solvedFor[6] = {};
+    uint64_t g_answer = 0;
+    bool g_haveAnswer = false;
+
+    // Until the service is connected; false when the game is ending
+    bool waitConnected()
+    {
+        while (!g_stop.load(std::memory_order_relaxed))
+        {
+            if (connected()) return true;
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        return false;
+    }
+
+    // Tries numbers from a random one on: true with the one that solves it, false when the game is ending
+    bool solve(unsigned bits, uint32_t memoryKiB, unsigned passes, uint64_t& nonce, uint64_t& tries)
+    {
+        std::unique_ptr<uint64_t[]> work(new (std::nothrow) uint64_t[size_t(memoryKiB) * 128]);
+        if (!work || !crypto::randomBytes((uint8_t*)&nonce, sizeof nonce))
+        {
+            warn("[online] no memory or no random number for this installation's puzzle: matches with strangers wait for the next start");
+            return false;
+        }
+        for (tries = 1; !g_stop.load(std::memory_order_relaxed); tries++, nonce++)
+        {
+            uint8_t hash[32];
+            noise::workHash(hash, work.get(), memoryKiB, passes, g_staticPublic, nonce, g_serviceKey);
+            if (noise::solves(hash, bits)) return true;
+        }
+        return false;
+    }
+
+    void solvePuzzle()
+    {
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+#else
+        setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 10); // this thread's alone (Linux keeps one for each)
+#endif
+        // Asked again if the answer is not taken: the service may have been started again with another puzzle
+        for (int round = 0; round < 3 && waitConnected(); round++)
+        {
+            std::vector<uint8_t> reply;
+            uint8_t status = call(kWork, {}, &reply);
+            if (status == kNoAnswer)
+            {
+                round--;
+                continue;
+            }
+            if (status == kOk && reply.empty()) break; // known already
+            if (status != kOk || reply.size() != 6 || reply[0] > 24 || get32(&reply[1]) < 8 || get32(&reply[1]) > 262144 ||
+                reply[5] < 1 || reply[5] > 4)
+            {
+                warn("[online] the session service asks for a puzzle this game won't solve (status %u, %zu bytes): matches with "
+                     "strangers wait", status, reply.size());
+                break;
+            }
+            const unsigned bits = reply[0], passes = reply[5];
+            const uint32_t memory = get32(&reply[1]);
+            const auto began = Clock::now();
+            uint64_t nonce = g_answer, tries = 0;
+            if (!(g_haveAnswer && !std::memcmp(g_solvedFor, reply.data(), 6)) && !solve(bits, memory, passes, nonce, tries)) break;
+            const double seconds = std::chrono::duration<double>(Clock::now() - began).count();
+            std::memcpy(g_solvedFor, reply.data(), 6);
+            g_answer = nonce;
+            g_haveAnswer = true;
+            // Again while the service is busy with others' answers, or after the connection came back
+            for (int sends = 0; sends < 60 && waitConnected(); sends++)
+            {
+                std::vector<uint8_t> body;
+                put64(body, nonce);
+                status = call(kWork, std::move(body), &reply);
+                if (status != kFull && status != kNoAnswer) break;
+                std::this_thread::sleep_for(std::chrono::seconds(5));
+            }
+            if (status == kOk)
+            {
+                if (tries)
+                    info("[online] this installation's puzzle is solved (%llu tries, %.0f s): Quick Match and the hosting list are open to it",
+                         (unsigned long long)tries, seconds);
+                else
+                    info("[online] the session service took this installation's answer again: Quick Match and the hosting list are open to it");
+                break;
+            }
+            if (status == kLimit && reply.size() >= 2)
+            {
+                const unsigned days = get16(reply.data());
+                warn("[online] the session service lets in only so many new installations from one network a week: matches with "
+                     "strangers open to this one in %u day(s) (friend codes work now)", days);
+                kernel::postNotice({ "NEW TO ONLINE PLAY",
+                                     "Only a few new players can start from one network each week. Friend codes work now; Quick Match "
+                                     "and the hosting list open for you in " + std::to_string(days) + (days == 1 ? " day." : " days."), {} });
+                break;
+            }
+            warn("[online] the session service did not take this installation's answer (status %u): asking what the puzzle is again", status);
+        }
+        g_working = false;
+    }
+
     std::string banLength(uint16_t days)
     {
         return days == kForGood ? "for good" : "for " + std::to_string(days) + (days == 1 ? " more day" : " more days");
@@ -610,6 +722,12 @@ namespace
                                 info("[online] the session service no longer hides the name \"%s\"", g_name.c_str());
                         }
                         g_limits = limits;
+                    }
+                    if ((payload[17] & kLimitNew) && !g_working.exchange(true))
+                    {
+                        info("[online] this installation is new to the session service: it plays friends by friend code now, and "
+                             "strangers once it has solved its puzzle (about a minute of one core, once, in the background)");
+                        std::thread(solvePuzzle).detach();
                     }
                     beginAgain(Link::Up);
                     g_toldRefusal = false;
@@ -819,7 +937,7 @@ bool start(const Config& config)
         closeSocket();
         return false;
     }
-    uint8_t staticPublic[32];
+    uint8_t (&staticPublic)[32] = g_staticPublic;
     if (!loadIdentity(config.identityFile, g_staticSecret))
     {
         warn("[online] no online play: the system gave no random bytes for a key");

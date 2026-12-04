@@ -39,7 +39,7 @@ namespace online
     enum Op : uint8_t
     {
         kCreate = 1, kJoin = 2, kLeave = 3, kSearch = 4, kSearchId = 5, kQosSet = 6, kQosGet = 7,
-        kModify = 8, kState = 9, kCode = 10, kResolve = 11, kPeerKey = 12, kReport = 13,
+        kModify = 8, kState = 9, kCode = 10, kResolve = 11, kPeerKey = 12, kReport = 13, kWork = 14,
     };
     // What a report is about (kReport's first byte; docs/online-protocol.md, "Reports"), and what
     // its reply says: u8 kept (0) or not (1), or reported already (2), then u8 what the service's

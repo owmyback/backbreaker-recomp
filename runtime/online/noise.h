@@ -80,6 +80,15 @@ namespace online::noise
     // before, or its tag is wrong; the window takes the number only when all is right.
     bool openDatagram(uint8_t* out, const uint8_t key[32], ReplayWindow& window, const uint8_t* packet, size_t size);
 
+    // One try at a new installation's puzzle (docs/online-protocol.md, "New installations"):
+    // Argon2id of "bb-online work", the game's public key and the number (u64, big-endian), salted
+    // with the service's public key. `work` is memoryKiB KiB, 8-byte aligned. The service's is
+    // work_hash in tools/session_service.py; tests/noise_test.cpp holds the two to one value.
+    void workHash(uint8_t out[32], void* work, uint32_t memoryKiB, uint32_t passes, const uint8_t gameKey[32], uint64_t nonce,
+                  const uint8_t serviceKey[32]);
+    // Whether a try's hash starts with `bits` zero bits: it solves the puzzle
+    bool solves(const uint8_t hash[32], unsigned bits);
+
     // Which packet numbers have been taken, so that a recorded packet sent again is dropped.
     // Packets may arrive out of order: one up to 255 behind the newest is still taken, once.
     class ReplayWindow

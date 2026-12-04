@@ -79,7 +79,8 @@ with random keys, and the two-copy test, where two games really connect.
   carry, u32 the game's virtual address, u64 its XUID as the service computed it (the game
   compares it with its own), u8 limits and u16 days: limits bit 0 set means the game is kept
   out of matches with strangers, bit 1 that its name is hidden ("Names" below), for that many
-  more days (0xFFFF: for good). Or a first byte that says why not: 2 the service is full, 3 the
+  more days (0xFFFF: for good); bit 2 that the service doesn't know this installation, which
+  plays strangers once it has solved its puzzle ("New installations" below). Or a first byte that says why not: 2 the service is full, 3 the
   name (its length or letters, or the word list below), 4 the game's online code is older than
   the service takes, then u16 the revision it wants, 5 too many games are connected from the
   game's address, 6 the game is banned, then u16 the days left (0xFFFF: for good).
@@ -176,6 +177,7 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 | 11 | resolve a code | 6 characters, either case | the session; with status 7, the 16-byte tag of the host's game and u16 its revision |
 | 12 | a player's key | u32 virtual address of another member of the asker's session | 32 bytes: that member's public key for the players' own encryption |
 | 13 | report | u8 what about, then what that needs ("Reports") | u8 kept (0), not kept (1) or reported already (2), u8 what the check found |
+| 14 | a new installation's puzzle | nothing (what is it), or u64 an answer ("New installations") | u8 bits, u32 KiB, u8 passes; nothing for an answer taken, or for an installation the service knows; status 6 with u16 days |
 
 A session in a reply: id (8), key (16), u32 the host's virtual address, u64 the host's XUID, u8 open
 public slots, u8 open private slots, u8 filled public slots, u8 filled private slots, u32 flags, u8
@@ -273,9 +275,10 @@ secret key is in a file only its owner can read (`--key-file`; the service refus
 that others can read). Once a minute, when there was anything to count, it logs a line of
 numbers and no names: games and sessions, hellos, handshakes welcomed, refused and ignored,
 packets relayed and dropped, packets that named no game or did not open, requests over a
-game's rate, and reports. That line is where a flood shows. The ban list and the names word list,
-if there are any, are the only other files it reads ("Bans", "Names"), and the reports file the
-only other one it writes ("Reports").
+game's rate, reports, and new installations let in. That line is where a flood shows. The ban
+list and the names word list, if there are any, are the only other files it reads ("Bans",
+"Names"), and the reports file and the new installations file the only other ones it writes
+("Reports", "New installations").
 
 For each game it remembers, while the game is connected, a keyed hash of each of the last 1024
 datagrams relayed to it, who sent each and when (the key is made at each start, and the hashes
@@ -357,6 +360,40 @@ hidden with a ban of scope `name`: the game keeps playing, and others see `Playe
 digits in its place, the last four of the XUID's lower 48 bits as a decimal number, which the
 game works out too, so its own player sees the same name and is told why (limits bit 1). The
 service's log still has the name the game gave, for whoever reviews.
+
+## New installations
+
+A game's identity is a key it makes for itself, so a new one costs nothing: deleting one file
+gives a player a new identity, and a banned one a way back. So an installation the service doesn't
+know (welcome limits bit 2) plays friends by friend code at once, and strangers (Quick Match, the
+hosting list: no search finds it and nobody finds its matches) once it has solved a puzzle that
+costs about a minute of one core. Its runtime does that once, on a thread of its own at a low
+priority, while its player is in the menus (`runtime/online/client.cpp`, solvePuzzle).
+
+**The puzzle**: request 14 with nothing gives u8 bits, u32 memory in KiB and u8 passes (11, 65536
+and 1 by default: `--work-bits`). A try is Argon2id (RFC 9106, version 0x13, one lane, 32 bytes)
+of the 14 bytes `bb-online work`, the game's public key and a u64 number (big-endian), salted
+with the service's public key; it solves the puzzle when its hash starts with that many zero
+bits (2048 tries on average). Argon2id needs its memory for every try, so a graphics card
+makes identities little faster than a processor. The answer is that u64: bound to the game's key
+and this service's, it is good for nothing else. The service checks it with one try of its own,
+at most two a second for everyone together (eight at once; status 3 past that: the game asks
+again a few seconds later) and four wrong answers a connection (status 1).
+
+**A limit for each network**: at most 5 new installations are let in from one network a week
+(an IPv4 address's /24, an IPv6 address's /56: a household's, usually), and a network that a
+banned installation came from (scope `all` or `strangers`) lets in no new one for 30 days after
+the banned one last tried. Past either the answer is refused with status 6 and u16 the days
+until it may be taken, and the player is told on the screen; friend codes work meanwhile.
+Installations the service knows play on whatever their network does.
+
+With `--identities-file FILE` the service keeps there (JSON, readable by its owner only,
+written whole) the identities of the installations it let in and the day of each, the
+networks new ones came from for a week, and the closed networks for their 30 days; without it
+the same is kept in memory, and a restart makes every installation solve again. `--work-bits 0`
+turns all of this off: every installation plays strangers at once, and nothing is counted. The
+service needs Argon2id for it: Python's `cryptography` 44 or later, or argon2-cffi (Debian and
+Ubuntu's `python3-argon2`); it says so and doesn't start without one, unless `--work-bits 0`.
 
 ## Reports
 

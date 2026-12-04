@@ -1,7 +1,7 @@
 #pragma once
 // The three primitives the online protocol is made of, and nothing else of a cryptography
 // library: X25519, ChaCha20-Poly1305 (RFC 8439) and BLAKE2b, with HMAC and Noise's HKDF on top
-// of the last. crypto.cpp is the only file that knows which library computes them (Monocypher
+// of the last; and Argon2id (RFC 9106), for a new installation's puzzle. crypto.cpp is the only file that knows which library computes them (Monocypher
 // 4.0.2, runtime/online/monocypher/), so changing the library changes one file, and
 // tests/noise_test.cpp holds whichever it is to the RFCs' vectors and Project Wycheproof's.
 #include <cstddef>
@@ -39,5 +39,8 @@ namespace online::crypto
     void hkdf2(uint8_t out1[64], uint8_t out2[64], const uint8_t chainingKey[64], const uint8_t* input, size_t inputSize);
 
     bool equal(const uint8_t* a, const uint8_t* b, size_t size); // in constant time
+    // Argon2id, version 0x13, one lane, 32 bytes of output. `work` is memoryKiB KiB, 8-byte aligned.
+    void argon2id(uint8_t out[32], void* work, uint32_t memoryKiB, uint32_t passes, const uint8_t* password, size_t passwordSize,
+                  const uint8_t* salt, size_t saltSize);
     void wipe(void* secret, size_t size);
 }

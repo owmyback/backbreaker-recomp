@@ -2,12 +2,14 @@
 # service: alone, unprivileged, and shut in. docs/online-protocol.md, "A public instance", says
 # what to put where.
 #
-# It needs: Python 3 with the `cryptography` package, tools/session_service.py,
+# It needs: Python 3 with the `cryptography` package, and Argon2id for new installations' puzzle
+# (`cryptography` 44 or later, or python3-argon2), tools/session_service.py,
 # tools/online_noise.py and tools/ban.py in /opt/backbreaker-session, and one UDP port open in
 # the firewall.
-# It gets: a user of its own that exists only while it runs, its key and the ban list in
-# /var/lib/backbreaker-session (the list written by root with ban.py), the "who's hosting" list
-# in /run/backbreaker-session (for the web server to read), and nothing else of the machine.
+# It gets: a user of its own that exists only while it runs, its key, the ban list, the reports
+# and the new installations it let in in /var/lib/backbreaker-session (the list written by root
+# with ban.py), the "who's hosting" list in /run/backbreaker-session (for the web server to
+# read), and nothing else of the machine.
 
 [Unit]
 Description=backbreaker-recomp session service and relay
@@ -26,6 +28,7 @@ ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py \
     --ban-file /var/lib/backbreaker-session/bans \
     --names-file /var/lib/backbreaker-session/names \
     --reports-file /var/lib/backbreaker-session/reports \
+    --identities-file /var/lib/backbreaker-session/identities \
     --list-file /run/backbreaker-session/hosting.json \
     --no-matchmaking
 Restart=on-failure

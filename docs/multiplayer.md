@@ -955,9 +955,14 @@ someone who was sent away can come back under a new name. Decided by the maintai
   others see `Player` and four digits, and its player is told on the screen
   (docs/online-protocol.md, "Names"). A reported name is hidden by a maintainer, like every
   other report. **Built 2026-12-04.**
-- **The service may keep what moderation needs on disk**: the ban list, and later what the limit
-  per range of addresses needs. A ban that covers a range of addresses keeps that range for up
-  to 30 days. The privacy statement of a public instance says so.
+- **The service may keep what moderation needs on disk**: the ban list, and what the limit per
+  network needs. **New installations, built 2026-12-04**: a new identity plays friends by friend
+  code at once and strangers once it has solved a puzzle (Argon2id, about a minute of one core,
+  once, in the background while its player is in the menus); at most 5 new installations a week
+  are let in from one network (/24, /56), and a network a banned installation came from lets in
+  no new one for 30 days (docs/online-protocol.md, "New installations"). The service keeps the
+  identities it let in, and a network for a week (30 days for a closed one). The privacy
+  statement of a public instance says so.
 - **No report bans anyone by itself.** A report the service can check (the game's runtime saw
   a datagram that opened with the players' key and failed its checks, and the relay's short
   record shows the other player sent it) is flagged for review the same as one it can't check
