@@ -135,7 +135,7 @@ class CheckTest(unittest.TestCase):
             "[rt] [online] this installation's puzzle is solved (32 tries, 41 s): Quick Match and the hosting list are open to it\n"
             '[rt] [session] Player Review: asking what happened, to report it\n'
             '[rt] [session] Player Review: a report about 0009000000000002 sent: status 0, kept\n'
-            '[rt] [session] the other player is gone from a match that had started: View + B or F4 reports them\n'
+            '[rt] [session] the match is over: View + B or F4 reports the other player\n'
             '[rt] [session] Report a player: asking what happened, to report it\n'
             '[rt] [session] Report a player: a report about 0009000000000002 sent: status 0, reported already\n'
             '[rt] [online] the game crashed in a match with another player: the next start asks whether to report it\n'
@@ -156,7 +156,7 @@ class CheckTest(unittest.TestCase):
                      'the next start asks whether to report it', 'a report after the crash, about 0009000000000002: status 0',
                      'solved its puzzle: a new installation', 'about ffeeddcc: player, can not be checked; kept for review',
                      'report notices go to a Discord channel', 'a new installation plays strangers',
-                     'the other player is gone from a match', 'Report a player: a report about 0009000000000002 sent: status 0'):
+                     'the match is over: View + B or F4', 'Report a player: a report about 0009000000000002 sent: status 0'):
             self.assertIn(line, out)
 
         bad = GOOD_LOG + new + (

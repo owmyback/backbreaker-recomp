@@ -71,6 +71,7 @@ namespace
         uint32_t hostAddress = 0;
         uint64_t nonce = 0;
         State state = State::Lobby;
+        bool told = false; // the notice that says how to report the other player was given, for this match
         std::vector<Member> members;
         Session() : Object(Type::Session) {}
         // A session the game lets go of without deleting it: the frame rate is its own again
@@ -387,6 +388,17 @@ namespace
         });
     }
 
+    // The game's own Player Review is on the results screen of a whole match, and a match the
+    // other player left goes back to the menus without it: this says how to report them, once a
+    // match, when it ends (XSessionEnd: the other player quit to their menus, or the match is
+    // played out) or when the other player is gone from it first (the connection to the host was
+    // lost). Not when this game leaves the session: the other player is still in it until then.
+    void tellHowToReport(const char* why)
+    {
+        info("[session] %s: View + B or F4 reports the other player", why);
+        kernel::postNotice({ "MATCH OVER", "To report the other player, hold View and press B at the menus (F4 on a keyboard).", {} });
+    }
+
     // The messages that carry { obj; u32 flags; u64 nonce }: delete, start, end
     uint32_t stateChange(uint32_t overlapped, uint32_t buf, uint32_t msg)
     {
@@ -395,6 +407,7 @@ namespace
         std::vector<uint8_t> body;
         online::Op op;
         const char* what;
+        bool over = false; // a match that was being played has ended
         {
             std::lock_guard guard(g_lock);
             if (!s->created) return X_ONLINE_E_SESSION_WRONG_STATE;
@@ -415,10 +428,13 @@ namespace
                 op = online::kState;
                 what = msg == 0x000B0014 ? "started" : "ended";
                 online::put8(body, msg == 0x000B0014 ? 1 : 0);
+                if (msg == 0x000B0014) s->told = false;
+                else if (s->state == State::InGame && !s->told) over = s->told = true;
                 s->state = msg == 0x000B0014 ? State::InGame : State::Reporting;
             }
         }
         info("[session] session %s %s", hex(body.data(), 8).c_str(), what);
+        if (over) tellHowToReport("the match is over");
         if (op == online::kLeave) frame_rate::onlineSession(false);
         // The game's side of these is done whatever the service says: a session that is gone
         // there is deleted here all the same
@@ -437,7 +453,7 @@ namespace
         if (count > 16 || (xuids && !span(xuids, count * 8ull)) || (indices && !span(indices, count * 4ull)) ||
             (slots && !span(slots, count * 4ull)) || (!xuids && !indices))
             return ERROR_INVALID_PARAMETER;
-        bool overEarly = false; // the other player left a match that had started, with this game still in it
+        bool overEarly = false; // the other player is gone from a match being played, with this game still in it
         {
             std::lock_guard guard(g_lock);
             if (!s->created) return X_ONLINE_E_SESSION_WRONG_STATE;
@@ -449,9 +465,9 @@ namespace
                 m.xuid = m.local ? online::xuid() : read64(xuids + i * 8);
                 m.privateSlot = slots && read32(slots + i * 4) != 0;
                 auto it = std::find_if(s->members.begin(), s->members.end(), [&](const Member& o) { return o.xuid == m.xuid; });
-                if (!m.local && !join && it != s->members.end() && (s->state == State::InGame || s->state == State::Reporting) &&
+                if (!m.local && !join && it != s->members.end() && s->state == State::InGame && !s->told &&
                     std::any_of(s->members.begin(), s->members.end(), [](const Member& o) { return o.local; }))
-                    overEarly = true;
+                    overEarly = s->told = true;
                 if (join && it == s->members.end()) s->members.push_back(m);
                 else if (!join && it != s->members.end()) s->members.erase(it);
                 if (!m.local && join) g_lastPlayer = m.xuid;
@@ -462,13 +478,7 @@ namespace
                      join ? "joined" : "left", (unsigned long long)m.xuid, s->members.size());
             }
         }
-        // The game's own Player Review is on the results screen after a whole match, and a match
-        // the other player left goes back to the menus without it: this says how to report them
-        if (overEarly)
-        {
-            info("[session] the other player is gone from a match that had started: View + B or F4 reports them");
-            kernel::postNotice({ "MATCH OVER", "To report the other player, hold View and press B at the menus (F4 on a keyboard).", {} });
-        }
+        if (overEarly) tellHowToReport("the other player is gone from a match that was being played");
         return ERROR_SUCCESS;
     }
 

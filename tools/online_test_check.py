@@ -129,7 +129,7 @@ def check_game_log(path, text, report):
     # and the one after a crash (a note when it crashed, the question at the next start:
     # docs/online-protocol.md, "Reports")
     for l in lines:
-        if ('[session] Player Review:' in l or '[session] Report a player:' in l or '[session] the other player is gone' in l
+        if ('[session] Player Review:' in l or '[session] Report a player:' in l or 'View + B or F4 reports the other player' in l
                 or 'the game crashed in a match with another player' in l
                 or '[session] the game crashed in an online match' in l or 'the last crash in an online match was' in l or '[online] the session service kept the report' in l
                 or '[online] the session service already had the report' in l or '[online] the session service keeps no' in l
