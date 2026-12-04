@@ -20,4 +20,5 @@ namespace frame_rate
     // and the client plays one back for each of its own, so the two must step at the same rate
     // (docs/multiplayer.md, "How a match is played over the network")
     void onlineSession(bool begins);
+    bool inOnlineSession(); // one made or joined and not deleted yet (the count above)
 }

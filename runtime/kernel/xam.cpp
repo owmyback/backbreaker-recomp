@@ -362,8 +362,10 @@ GUEST_IMPORT(XamUserGetName)
     uint32_t buf = ctx.r4.u32, size = ctx.r5.u32;
     if (size)
     {
-        // Online the name is the one the player chose for other players to see
-        const char* gamertag = online::connected() ? online::name().c_str() : kGamertag;
+        // Online the name is the one the player chose for other players to see (it can change while
+        // the game runs: kernel/online_name.cpp)
+        const std::string name = online::connected() ? online::name() : std::string(kGamertag);
+        const char* gamertag = name.c_str();
         const size_t n = std::min<size_t>(strlen(gamertag), size - 1);
         char text[32] = {};
         memcpy(text, gamertag, std::min(n, sizeof text - 1));

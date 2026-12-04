@@ -1,7 +1,7 @@
-// Checks runtime/hid/code_chord.h, View held with Y pressed for the friend-code panel (#223): the
-// chord fires and the game sees neither button, a tap of View reaches the game late, View held
-// reaches it after the window, and nothing is held back while the chord can't open the panel. No
-// game files, no generated headers:
+// Checks runtime/hid/code_chord.h, View held with Y pressed for the friend-code panel (#223) and
+// with X for the online name's: the chord fires and the game sees neither button, a tap of View
+// reaches the game late, View held reaches it after the window, and nothing is held back while the
+// chord can't open the panel. No game files, no generated headers:
 //   clang++ -std=c++20 -Wall -Wextra -O2 tests/code_chord_test.cpp -o build/code_chord_test
 #include "../runtime/hid/code_chord.h"
 
@@ -23,7 +23,7 @@ static void check(bool ok, const char* what)
 
 namespace
 {
-    constexpr uint16_t kBack = CodeChord::kBack, kY = CodeChord::kY, kA = 0x1000;
+    constexpr uint16_t kBack = CodeChord::kBack, kX = CodeChord::kX, kY = CodeChord::kY, kA = 0x1000;
     constexpr double kLook = 1.0 / 60; // the presenter looks once a frame
 
     struct Run
@@ -31,16 +31,21 @@ namespace
         CodeChord chord;
         double t = 10;
         bool fired = false;
+        uint16_t which = 0; // the button of the last chord
         uint16_t seen = 0;
         // Holds `buttons` for `seconds`, looking every kLook; what the game saw, ORed and ANDed
         uint16_t any = 0, all = 0xFFFF;
-        void hold(uint16_t buttons, double seconds, bool armed = true)
+        void hold(uint16_t buttons, double seconds, uint16_t armed = kX | kY)
         {
             any = 0;
             all = 0xFFFF;
             for (double end = t + seconds; t < end - 1e-9; t += kLook)
             {
-                fired |= chord.step(t, buttons, armed, seen);
+                if (const uint16_t b = chord.step(t, buttons, armed, seen))
+                {
+                    fired = true;
+                    which = b;
+                }
                 any |= seen;
                 all &= seen;
             }
@@ -50,6 +55,26 @@ namespace
 
 int main()
 {
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack, 0.1);
+        r.hold(kBack | kX, 0.3);
+        check(r.fired && r.which == kX, "View held, then X: the name chord");
+        check(!(r.any & (kBack | kX)), "the game sees neither button of the name chord");
+        r.hold(kBack, 0.2);
+        check(!(r.any & kBack), "View stays hidden after the chord until it is let go");
+        r.hold(0, 0.2);
+        r.fired = false;
+        r.hold(kX, 0.1);
+        r.hold(kX | kBack, 0.2);
+        check(!r.fired, "X first and View after: no chord, X has reached the game");
+        r.hold(0, 0.2);
+        r.hold(kBack, 0.1);
+        r.hold(kBack | kX | kY, 0.2);
+        check(r.which == kY, "X and Y together: the friend code's chord");
+        check(!(r.any & kY) && (r.any & kX), "only the chord's button is held back: X goes to the game");
+    }
     {
         Run r;
         r.hold(0, 0.5);
@@ -118,15 +143,26 @@ int main()
     }
     {
         Run r;
-        r.hold(0, 0.5, false);
-        r.hold(kBack, 0.05, false);
+        r.hold(0, 0.5, 0);
+        r.hold(kBack, 0.05, 0);
         check(r.all & kBack, "not armed (a match, offline): View reaches the game at once");
-        r.hold(kBack | kY, 0.2, false);
+        r.hold(kBack | kY, 0.2, 0);
         check(!r.fired && (r.all & kY), "and View with Y is the game's");
-        r.hold(0, 0.2, false);
-        r.hold(kBack, 0.1, false);
-        r.hold(kBack | kY, 0.2, true);
+        r.hold(0, 0.2, 0);
+        r.hold(kBack, 0.1, 0);
+        r.hold(kBack | kY, 0.2, kX | kY);
         check(!r.fired, "armed only after View went down: no chord");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5, kY);
+        r.hold(kBack, 0.1, kY);
+        r.hold(kBack | kX, 0.3, kY);
+        check(!r.fired && (r.any & kX), "only Y armed (a match lobby): View with X is the game's");
+        r.hold(0, 0.2, kY);
+        r.hold(kBack, 0.1, kY);
+        r.hold(kBack | kY, 0.2, kY);
+        check(r.fired && r.which == kY, "and View with Y still opens the friend-code panel");
     }
     {
         Run r;

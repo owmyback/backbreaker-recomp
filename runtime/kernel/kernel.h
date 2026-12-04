@@ -120,6 +120,15 @@ namespace kernel
     // The last run crashed in a match with another player (online/crash_note.h): asks the player,
     // once the window is up, whether to report it. Once, after online play has started.
     void offerCrashReport();
+    // The online name (online_name.cpp), once online play has started: with none chosen yet (the
+    // first start, or the service refused the one in the settings), the player is asked for one
+    // once the window is up and the panel is free. `save` keeps a name the service took (in
+    // settings.ini), or is empty (headless runs, which don't read the file).
+    void startOnlineName(std::function<bool(const std::string&)> save);
+    // The overlay's "change your online name" (F3, View held with X pressed): the same panel.
+    // In a match lobby it says the name changes only at the menus.
+    void askOnlineName();
+    bool canChangeOnlineName(); // connected, no match or session, no change on its way
 
     // Patch variable and function-pointer import slots in the loaded image.
     void patchImports();

@@ -1655,7 +1655,8 @@ most; without an answer the game runs as it does offline, and the log says so). 
 the service's public key, 64 hexadecimal characters, as the service prints it when it starts:
 the game makes its handshake against that key and believes nobody who doesn't hold the secret
 half, so without it there is no online play. `--online-name` is
-the name other players see, 15 printable ASCII characters at most; without it, "Player".
+the name other players see, 15 printable ASCII characters at most; without it, the one in
+`settings.ini`, and without that the game asks (below).
 `--online-join CODE` joins the match with that friend code once the game is up (below). For
 tests, `CODE@SECONDS` gives the game the code that many seconds after its start instead (a
 player typing it at the main menu), and `ask@SECONDS` opens the code's panel then, as F2 does.
@@ -1680,6 +1681,29 @@ into a PNG and exits. Notices are `kernel::postNotice` (`runtime/kernel/xam_keyb
 which the overlay polls as it does the game's keyboard requests; the runtime's own question is
 `kernel::askText`, and the friend code's is `kernel::askFriendCode` (`runtime/kernel/xsession.cpp`).
 
+**The online name** (`runtime/kernel/online_name.cpp`). A game that connects without a name
+(no `--online-name`, no `online_name` in `settings.ini`) plays as `Player` and four digits made
+from its XUID, and once the window is up its player is asked, in the friend code's text-entry
+panel: CHOOSE YOUR ONLINE NAME, up to 15 letters, digits, spaces and signs. A name the service
+refuses (its word list, docs/online-protocol.md, "Names") opens the panel again with
+`"…" isn't allowed`; so does one with a character outside printable ASCII, since other games
+show only those. The same name twice ends it, with a notice: `--keyboard-text` gives the same
+answer every time. A name the service takes goes to `settings.ini` (`online_name`, and every later
+save of the file in that run keeps it: `settings::chooseOnlineName`), and the next start uses it
+without asking. A name in `settings.ini` that the service refuses at the start is set aside the
+same way: the game connects as `Player` and four digits and asks. Cancel leaves the player
+unnamed for that run, says how to choose one, and the next start asks again. At the menus F3,
+or View held with X pressed (the friend code's chord with X, `runtime/hid/code_chord.h`), opens
+the panel again to change the name; not in a match lobby, where the old connection's end would
+take the session with it (F3 says so there; View with X is the game's). A change is a new
+handshake under the new name (`online::rename`, `runtime/online/client.cpp`): the service checks
+it as it does at the start, and the old name stays if it refuses. The game reads its name with
+`XamUserGetName` when it searches for or hosts a match, each time, so a new name is the one the
+next match shows. Headless runs ask too, answered with `--keyboard-text` (`--online-name` takes
+the question away), and write nothing to `settings.ini`, which they don't read. With
+`--user-dir` the sandbox lets the game write `settings.ini` only where the file was there at the
+start: a fresh folder keeps the name for that run only, and the notice says so.
+
 **The list of hosted matches** is the game's own: Xbox LIVE, Exhibition, Player Match, Custom
 Match, then Search (A) shows AVAILABLE MATCHES, with every open public match of the same game
 that the service knows; A joins the one under the cursor. The runtime's part is small: a search
@@ -1700,7 +1724,7 @@ checks and keeps.
 
 In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
 `online_server=HOST[:PORT]` does what `--online` does, `online_server_key=` what `--online-key`
-does, and `online_name=` what `--online-name` does. `online` is 0 unless the player sets it, because 1 means every start of the game contacts
+does, and `online_name=` what `--online-name` does (the game asks for it, above). `online` is 0 unless the player sets it, because 1 means every start of the game contacts
 that server, and `online_server` has no default: the project runs no service yet. An IPv6
 address goes in brackets (`[2001:db8::7]:31000`). `runtime/settings.cpp` drops a name, a server
 or a key with any other character in it. `online_record=1` (or `--online-record` for one run)

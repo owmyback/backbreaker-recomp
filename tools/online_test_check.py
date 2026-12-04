@@ -9,8 +9,8 @@ backbreaker-session -o cat > service.log), as files or folders; it tells them ap
 them. For each it says what happened: who connected to which service with which build, the
 sessions hosted and joined, round trips, sealed traffic that did not open, datagrams the framing
 check dropped, how each run ended; for a recording, how many datagrams over how long, and the
-longest silence; each installation's puzzle, the reports sent and kept, and the question after a
-crash. Then, under "To look at", each thing that is not what a good match leaves.
+longest silence; each installation's puzzle, the online name asked for and changed, the reports
+sent and kept, and the question after a crash. Then, under "To look at", each thing that is not what a good match leaves.
 
 With --datagram-check (or build/datagram_check_test when it exists) it also runs the framing check
 as it is now over the recordings (tests/fuzz/datagram_check_test.cpp): every datagram must pass.
@@ -33,6 +33,9 @@ RECORD_HEAD = 12
 # game sends 30 to 60 a second while a match is played (loading screens and menus are quieter)
 LONG_SILENCE_MS = 3000
 
+# The online name (docs/runtime.md, "The online name"): asked for, refused, chosen, changed
+NAME_LINE = re.compile(r'\[online\] (no online name chosen|the session service does not take the name|changing the name other '
+                       r'players see|the name other players see is|the name did not change|the online name was not)')
 CRASH_BANNER = re.compile(r'exception 0x|indirect call|Segmentation|Abort|Illegal|Bus error|Floating')
 
 
@@ -114,6 +117,14 @@ def check_game_log(path, text, report):
                        for l in lines):
         say('the puzzle was not solved in this log: Quick Match stays closed to this installation until it is')
 
+    # The online name. A name the word list refuses is the list doing its work; one the service did
+    # not answer about is to look at
+    for l in lines:
+        if NAME_LINE.search(l):
+            say('  ' + strip(l))
+        if '[online] the name did not change to' in l:
+            report.flag(path, strip(l).replace('WARNING: ', ''))
+
     # Reports: the runtime's own (a datagram out of the framing), Player Review's, and the one after a crash
     # (a note when it crashed, the question at the next start: docs/online-protocol.md, "Reports")
     for l in lines:
@@ -134,6 +145,8 @@ def check_game_log(path, text, report):
         if ('WARNING' in l or 'ERROR' in l) and ('[online]' in l or '[session]' in l or '[net]' in l):
             if 'did not open with the players' in l or 'not in the game\'s framing' in l:
                 continue  # counted below
+            if NAME_LINE.search(l):
+                continue  # said above
             if 'new installations from one network a week' in l or "this installation's puzzle" in l \
                     or "this installation's answer" in l or 'did not take the report' in l:
                 say('  ' + strip(l))

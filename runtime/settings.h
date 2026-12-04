@@ -60,9 +60,10 @@ namespace settings
         // Online play (roadmap phase 12; docs/multiplayer.md). Off unless the player turns it on,
         // because on means every start of the game contacts the session service that
         // online_server names (host or host:port; there is no default: the project runs none
-        // yet). online_name is what other players see: 1 to 15 printable ASCII characters,
-        // "Player" without one. Windowed runs only; --online and --online-name override them for
-        // one run.
+        // yet). online_name is what other players see: 1 to 15 printable ASCII characters. The
+        // game asks for it at the first online start, and the player can change it at the menus
+        // (kernel/online_name.cpp); without one, other players see "Player" and four digits.
+        // Windowed runs only; --online and --online-name override them for one run.
         bool online = false;
         std::string onlineName;
         std::string onlineServer;
@@ -89,4 +90,9 @@ namespace settings
 
     // false (and a warning) when the file cannot be written
     bool save(const Settings& s, const std::string& path = kPath);
+
+    // The online name the player chose in the game (kernel/online_name.cpp): written to the file
+    // now, and kept by every later save in this run (the window's, when it closes, writes the
+    // settings it read at the start). Any thread.
+    bool chooseOnlineName(const std::string& name, const std::string& path = kPath);
 }

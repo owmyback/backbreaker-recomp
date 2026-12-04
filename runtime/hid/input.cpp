@@ -338,12 +338,13 @@ namespace
     // The overlay's presses from real controllers (g_captured, above). kGuideMask is outside the
     // XINPUT_GAMEPAD_* buttons the game sees.
     constexpr uint16_t kGuideMask = 0x0400, kCodeChordMask = 0x0800;
+    constexpr uint32_t kNameChordMask = 0x10000; // View held with X pressed: past the 16 bits of a controller's buttons
     uint16_t g_menuHeld[kMaxUsers] = {};
     double g_menuRepeat[kMaxUsers] = {};      // when a held direction counts as pressed again
     uint16_t g_heldAtRelease[kMaxUsers] = {}; // buttons the game doesn't see until they are let go
     std::atomic<uint32_t> g_menuPresses{0};
-    hid::CodeChord g_chord[kMaxUsers];        // View held with Y pressed: the friend-code panel
-    std::atomic<bool> g_chordArmed{false};
+    hid::CodeChord g_chord[kMaxUsers];        // View held with Y pressed: the friend-code panel; with X, the name's
+    std::atomic<uint16_t> g_chordArmed{0}; // the buttons that make a chord with View now: Y, X or both
 }
 
 namespace hid
@@ -427,9 +428,10 @@ namespace hid
             h.connected = true;
             Pad raw = readSdl(g_open[u]);
             const bool captured = g_captured.load(std::memory_order_relaxed);
-            // View held with Y pressed, for the friend-code panel: what the game gets of the two
+            // View held with Y pressed, for the friend-code panel, or with X, for the name's: what the
+            // game gets of the two
             uint16_t chordSeen = raw.buttons;
-            const bool chord = g_chord[u].step(t, raw.buttons, !captured && g_chordArmed.load(std::memory_order_relaxed), chordSeen);
+            const uint16_t chord = g_chord[u].step(t, raw.buttons, captured ? 0 : g_chordArmed.load(std::memory_order_relaxed), chordSeen);
             // Menu presses for the overlay: button edges, the Guide (PS) button, and the left stick
             // pushed past half way counted as the d-pad
             uint16_t menu = raw.buttons;
@@ -448,8 +450,8 @@ namespace hid
                 presses |= directions;
                 g_menuRepeat[u] = t + 0.125;
             }
-            if (chord) presses |= kCodeChordMask;
-            g_menuPresses.fetch_or(uint32_t(presses), std::memory_order_relaxed);
+            if (chord == hid::CodeChord::kY) presses |= kCodeChordMask;
+            g_menuPresses.fetch_or(uint32_t(presses) | (chord == hid::CodeChord::kX ? kNameChordMask : 0), std::memory_order_relaxed);
             g_menuHeld[u] = menu;
             // What the overlay was closed with (B on the list, A on the keyboard's Done) is still
             // down when the game gets the controllers back: it stays released until it is let go,
@@ -492,7 +494,10 @@ namespace hid
         g_captured = captured;
     }
 
-    void setCodeChordArmed(bool armed) { g_chordArmed.store(armed, std::memory_order_relaxed); }
+    void setCodeChordsArmed(bool friendCode, bool name)
+    {
+        g_chordArmed.store(uint16_t((friendCode ? hid::CodeChord::kY : 0) | (name ? hid::CodeChord::kX : 0)), std::memory_order_relaxed);
+    }
 
     uint32_t takeMenuPresses()
     {

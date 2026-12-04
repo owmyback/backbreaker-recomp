@@ -501,7 +501,7 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
 - **A pending call can be cancelled** (`XCancelOverlapped`): it completes as aborted, and the
   reply, when it comes, writes nothing into memory the game may have freed.
 - **Sign-in**: with a connection to the service the profile counts as signed in to LIVE (state 2,
-  an online XUID made from this installation's identity file, the name from `--online-name`), the
+  an online XUID made from this installation's identity file, the name the player chose), the
   link is up, and the "connection established" notification is sent; when the service stops
   answering, "connection lost".
 - **Friend codes.** Every hosted session, public or private (Create Match, Availability: private),
@@ -543,6 +543,13 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   already running: the invitation reaches a game at its main menu the same way as one that was
   started with the code. A code is six characters of 31 (887 million); after five wrong ones an
   address waits between tries, 2 seconds doubling to ten minutes (docs/online-protocol.md).
+- **The online name** (2026-12-04; docs/runtime.md, "The online name"). The first online start
+  asks the player for the name other players see, in the same panel as a friend code, and
+  `settings.ini` keeps it. Until then, or after Cancel, the player is `Player` and four digits. A
+  name the service's word list refuses asks again, saying it isn't allowed. At the menus F3, or
+  View held with X pressed, changes it: the game connects again under the new name, which the
+  service checks as at the start. RecompLauncher gives a game no account name, so the game can't
+  take one from it.
 - **Sealed between the players** (the same day). The match traffic the service relays is sealed
   by one game for the other with keys made from a key pair each game makes per connection; the
   service passes the public halves between members of a session and holds no secret. A relay

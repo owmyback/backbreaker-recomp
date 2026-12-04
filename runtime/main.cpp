@@ -814,6 +814,10 @@ int main(int argc, char** argv)
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
             kernel::offerCrashReport(); // a note the last run left, if it crashed in a match
+            // No name chosen yet: the player is asked for one. Headless runs don't read
+            // settings.ini, so a name chosen in one isn't written there either.
+            if (headless) kernel::startOnlineName(nullptr);
+            else kernel::startOnlineName([](const std::string& name) { return settings::chooseOnlineName(name, paths::settingsFile()); });
             if (onlineRecord || file.onlineRecord)
                 online::record::start(paths::logs(), game.data());
             if (const size_t at = onlineJoin.find('@'); at != std::string::npos)

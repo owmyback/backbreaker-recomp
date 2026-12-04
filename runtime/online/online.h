@@ -58,7 +58,7 @@ namespace online
     struct Config
     {
         std::string server; // host or host:port
-        std::string name;   // the gamertag other players see
+        std::string name;   // the gamertag other players see; empty: none chosen yet (nameChosen())
         std::string identityFile; // where this installation's identity (its secret key) is kept
         std::string serviceKey;   // the service's public key, 64 hexadecimal characters: nothing is believed without it
         std::array<uint8_t, 16> game{}; // which game this is (game_tag.h): the service keeps different ones apart
@@ -84,7 +84,20 @@ namespace online
     int64_t socketHandle(); // the one socket to the service, or -1 (for the sandbox's check)
     uint32_t address(); // this game's virtual address, as the guest holds one (10.x.y.z = 0x0Axxyyzz)
     uint64_t xuid();    // this installation's online XUID
-    const std::string& name(); // what other players see: the name chosen, or "Player NNNN" while the service hides it
+    // What other players see: the name chosen, or this installation's "Player NNNN" while there is
+    // none (a first start, or the service refused the one given) or while the service hides it
+    std::string name();
+    bool nameChosen();          // the player has a name the service took
+    std::string refusedName();  // the name start() was given and the service refused, or empty
+    // Changes the name other players see (kernel/online_name.cpp): the game connects again under
+    // it, a new handshake as at the start, so the service checks it the same way, and the old
+    // connection ends. Only outside a session. `done` runs once, on the network thread, with 0 when
+    // the service took the name, kNameNotTaken when it does not take that name (the old one stays,
+    // and the game connects again under it), kNoAnswer, or another refusal of the game. False
+    // when not connected, the name is not 1 to kMaxName printable ASCII characters, or a change
+    // is on its way.
+    constexpr uint8_t kNameNotTaken = 3;
+    bool rename(const std::string& name, std::function<void(uint8_t status)> done);
     const uint8_t* game(); // this game's tag, 16 bytes
     // Called (on the network thread) when connected() changes after start()
     void onConnectionChange(std::function<void(bool)> callback);

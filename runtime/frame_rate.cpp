@@ -112,6 +112,12 @@ namespace frame_rate
 
     double longestFrame() { return g_consoleClamp ? 1.0 / 30 : double(kLongestFrame); }
 
+    bool inOnlineSession()
+    {
+        std::lock_guard guard(g_lock);
+        return g_sessions > 0;
+    }
+
     void onlineSession(bool begins)
     {
         std::lock_guard guard(g_lock);

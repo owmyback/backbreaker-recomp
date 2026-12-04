@@ -174,6 +174,24 @@ class CheckTest(unittest.TestCase):
             self.assertIn(what, look)
         self.assertNotIn('can not be checked; kept for review', look, "the players' own reports are the test's")
 
+    def test_the_online_name(self):
+        asked = GOOD_LOG + (
+            '[rt] WARNING: [online] the session service does not take the name "Rude": playing as Player 1234 until another is chosen\n'
+            '[rt] [online] the session service does not take the name in the settings: the player is asked for one once the window is up\n'
+            '[rt] [online] asking for the online name\n'
+            '[rt] [online] changing the name other players see from "Player 1234" to "Hosty": connecting again under it\n'
+            '[rt] [online] the name other players see is "Hosty" now\n')
+        self.write('host/backbreaker.log', asked)
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 0, out)
+        for line in ('playing as Player 1234 until another is chosen', 'the name other players see is "Hosty" now'):
+            self.assertIn(line, out)
+        self.write('host/backbreaker.log', GOOD_LOG + (
+            '[rt] WARNING: [online] the name did not change to "Hosty" (the session service did not answer): it stays "Player 1234"\n'))
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 1, out)
+        self.assertIn('the name did not change to "Hosty"', out.split('== To look at', 1)[1])
+
     def test_a_log_without_online_play_says_so(self):
         self.write('backbreaker.log', '[rt] built from 0123abc (main, built 2026-12-03)\n[rt] [gpu] something\n')
         code, out = self.run_check(self.dir.name)

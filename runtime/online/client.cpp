@@ -61,7 +61,7 @@ namespace
     enum : uint8_t { kRequest = 2, kData = 3, kPing = 4, kBye = 5, kEcho = 6 };
     enum : uint8_t { kReply = 1, kDataIn = 2, kPong = 3 };
     // The first byte of a handshake's answer; kRefusedProtocol is the unencrypted refusal's reason
-    enum : uint8_t { kWelcome = 0, kRefusedProtocol = 1, kRefusedFull = 2, kRefusedName = 3, kRefusedUpdate = 4, kRefusedAddress = 5,
+    enum : uint8_t { kWelcome = 0, kRefusedProtocol = 1, kRefusedFull = 2, kRefusedName = kNameNotTaken, kRefusedUpdate = 4, kRefusedAddress = 5,
                      kRefusedBanned = 6, kRefusedIdentity = 0xFE };
     // What a welcome's limits byte can say: kept out of matches with strangers (a ban of that scope)
     constexpr uint8_t kLimitStrangers = 0x01;
@@ -112,7 +112,21 @@ namespace
     std::atomic<bool> g_saidGoodbye{false};
     std::atomic<uint32_t> g_address{0};
     uint64_t g_xuid = 0;
-    std::string g_name, g_server;
+    std::string g_server;
+    // The name: written by start() and then by the network thread alone (a change of name is
+    // applied there), so that thread reads it as it is; any other thread reads it under g_nameLock,
+    // which is never held while another lock is taken
+    std::mutex g_nameLock;
+    std::string g_name, g_refusedName;
+    bool g_nameChosen = false;
+    struct Rename
+    {
+        bool active = false, applied = false; // asked for; the network thread has begun the new handshake
+        std::string name, previous;
+        std::function<void(uint8_t)> done;
+    } g_rename;
+    bool g_knockNow = false; // network thread: say hello now, not at the next knock
+    Clock::time_point g_renameSince{}; // network thread: when the handshake under a new name began
     // Which game this is (game_tag.h): two that differ can't read each other's packets, so the
     // service never shows one the other's sessions
     std::array<uint8_t, 16> g_game{};
@@ -510,6 +524,31 @@ namespace
         g_init.clear();
     }
 
+    // A change of name (rename()) ends here: `status` 0 when the service took it. Network thread.
+    // Anything else puts the old name back, and the game connects again under it.
+    void endRename(uint8_t status)
+    {
+        std::function<void(uint8_t)> done;
+        std::string name;
+        {
+            std::lock_guard guard(g_nameLock);
+            if (status != 0) g_name = g_rename.previous;
+            else
+            {
+                g_nameChosen = true;
+                g_refusedName.clear();
+            }
+            name = g_rename.name;
+            done = std::move(g_rename.done);
+            g_rename = {};
+        }
+        if (status == 0) info("[online] the name other players see is \"%s\" now", name.c_str());
+        else if (status == kRefusedName) warn("[online] the session service does not take the name \"%s\": the name stays \"%s\"", name.c_str(), g_name.c_str());
+        else warn("[online] the name did not change to \"%s\" (%s): it stays \"%s\"", name.c_str(),
+                  status == kNoAnswer ? "the session service did not answer" : "the session service refused the game", g_name.c_str());
+        if (done) done(status);
+    }
+
     void refuse(uint8_t reason, uint16_t detail = 0)
     {
         std::lock_guard guard(g_lock);
@@ -731,6 +770,7 @@ namespace
                     }
                     beginAgain(Link::Up);
                     g_toldRefusal = false;
+                    if (g_rename.applied) endRename(0);
                     g_lastHeard = now;
                     sendSealed(kPing); // the first packet under the new keys: it tells the service the handshake was ours
                     std::lock_guard guard(g_lock);
@@ -740,7 +780,25 @@ namespace
                 else if (!payload.empty() && payload[0] != kWelcome)
                 {
                     beginAgain(Link::Hello);
-                    refuse(payload[0], payload.size() >= 3 ? get16(payload.data() + 1) : 0);
+                    const bool renaming = g_rename.applied;
+                    if (renaming) endRename(payload[0]); // the old name again
+                    if (payload[0] == kRefusedName && (renaming || g_nameChosen))
+                    {
+                        // Not that name: connected again at once, under the old one or (at the start)
+                        // the one made from the XUID, and the player is asked for another
+                        // (kernel/online_name.cpp)
+                        if (!renaming)
+                        {
+                            warn("[online] the session service does not take the name \"%s\": playing as %s until another is chosen",
+                                 g_name.c_str(), g_hiddenName.c_str());
+                            std::lock_guard guard(g_nameLock);
+                            g_refusedName = g_name;
+                            g_name = g_hiddenName;
+                            g_nameChosen = false;
+                        }
+                        g_knockNow = true;
+                    }
+                    else refuse(payload[0], payload.size() >= 3 ? get16(payload.data() + 1) : 0);
                 }
                 crypto::wipe(&keys, sizeof keys);
             }
@@ -803,6 +861,29 @@ namespace
                     }
                 }
             }
+            if (g_link == Link::Up)
+            {
+                // A change of name asked for: a new handshake under it. The service ends the old
+                // connection once the new one is made; until then nothing is lost but a ping.
+                std::lock_guard guard(g_nameLock);
+                if (g_rename.active && !g_rename.applied)
+                {
+                    g_rename.applied = true;
+                    g_name = g_rename.name;
+                    g_renameSince = now;
+                    beginAgain(Link::Hello);
+                    g_knockNow = true;
+                }
+            }
+            else if (g_rename.applied && now - g_renameSince > kSilence)
+            {
+                // No answer to the new name: the old one, and the connection is lost, as after
+                // any silence that long
+                endRename(kNoAnswer);
+                beginAgain(Link::Hello);
+                forgetPairs();
+                setConnected(false);
+            }
             if (g_link != Link::Up)
             {
                 uint8_t reason;
@@ -824,8 +905,9 @@ namespace
                     else
                         warn("[online] the session service does not take this game back (reason %u): not connected", unsigned(reason));
                 }
-                if (now - lastKnock >= (refused ? kSilence : kHelloEvery))
+                if (g_knockNow || now - lastKnock >= (refused ? kSilence : kHelloEvery))
                 {
+                    g_knockNow = false;
                     lastKnock = now;
                     if (g_link == Link::Init && now - g_initSince > kHandshakeFor) beginAgain(Link::Hello);
                     if (g_link == Link::Hello) sendPacket(hello, sizeof hello);
@@ -912,10 +994,6 @@ bool start(const Config& config)
         return false;
     }
 
-    g_name.clear();
-    for (char c : config.name)
-        if (c >= 0x20 && c < 0x7F && g_name.size() < kMaxName) g_name += c;
-    if (g_name.empty()) g_name = "Player";
     g_game = config.game;
     g_server = config.server;
 
@@ -951,6 +1029,18 @@ bool start(const Config& config)
         std::snprintf(shown, sizeof shown, "Player %04u", unsigned((g_xuid & 0xFFFFFFFFFFFFull) % 10000));
         g_hiddenName = shown;
     }
+    {
+        // No name chosen yet: the one made from the XUID, which the service shows for a hidden
+        // name too, until the player chooses one (kernel/online_name.cpp)
+        std::lock_guard guard(g_nameLock);
+        g_name.clear();
+        for (char c : config.name)
+            if (c >= 0x20 && c < 0x7F && g_name.size() < kMaxName) g_name += c;
+        g_nameChosen = !g_name.empty();
+        if (g_name.empty()) g_name = g_hiddenName;
+        g_refusedName.clear();
+        g_rename = {};
+    }
 
     if (config.beforeFirstPacket) config.beforeFirstPacket();
     g_stop = false;
@@ -966,8 +1056,8 @@ bool start(const Config& config)
     {
         g_connected = true;
         std::atexit([] { goodbye(); }); // exit(); the paths that end in _exit call it themselves (main.cpp)
-        info("[online] connected to the session service at %s as \"%s\" (XUID %016llX, address %u.%u.%u.%u); encrypted, the service's key is %.8s...",
-             config.server.c_str(), g_name.c_str(), (unsigned long long)g_xuid, a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF,
+        info("[online] connected to the session service at %s as \"%s\"%s (XUID %016llX, address %u.%u.%u.%u); encrypted, the service's key is %.8s...",
+             config.server.c_str(), name().c_str(), nameChosen() ? "" : " (no name chosen yet)", (unsigned long long)g_xuid, a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF,
              config.serviceKey.c_str());
         return true;
     }
@@ -985,7 +1075,7 @@ bool start(const Config& config)
              config.server.c_str());
     else if (refused)
         warn("[online] the session service at %s refused this game (%s): no online play", config.server.c_str(),
-             refused == kRefusedFull ? "it is full" : refused == kRefusedName ? "it does not take the name: choose another with --online-name or online_name in settings.ini"
+             refused == kRefusedFull ? "it is full" : refused == kRefusedName ? "it does not take the name"
              : refused == kRefusedAddress ? "too many games are connected from this address" : "no reason given");
     else
         warn("[online] the session service at %s did not answer, or is not the holder of the key %.8s...: no online play", config.server.c_str(),
@@ -1035,7 +1125,38 @@ bool connected() { return g_connected.load(std::memory_order_relaxed); }
 int64_t socketHandle() { return g_socket == kNoSocket ? -1 : int64_t(g_socket); }
 uint32_t address() { return g_address.load(std::memory_order_relaxed); }
 uint64_t xuid() { return g_xuid; }
-const std::string& name() { return g_nameHidden ? g_hiddenName : g_name; }
+std::string name()
+{
+    std::lock_guard guard(g_nameLock);
+    return g_nameHidden ? g_hiddenName : g_name;
+}
+
+bool nameChosen()
+{
+    std::lock_guard guard(g_nameLock);
+    return g_nameChosen;
+}
+
+std::string refusedName()
+{
+    std::lock_guard guard(g_nameLock);
+    return g_refusedName;
+}
+
+bool rename(const std::string& name, std::function<void(uint8_t status)> done)
+{
+    if (!connected() || name.empty() || name.size() > kMaxName) return false;
+    for (char c : name)
+        if (c < 0x20 || c >= 0x7F) return false;
+    std::lock_guard guard(g_nameLock);
+    if (g_rename.active) return false;
+    g_rename.active = true;
+    g_rename.name = name;
+    g_rename.previous = g_name;
+    g_rename.done = std::move(done);
+    info("[online] changing the name other players see from \"%s\" to \"%s\": connecting again under it", g_name.c_str(), name.c_str());
+    return true;
+}
 const uint8_t* game() { return g_game.data(); }
 
 void onConnectionChange(std::function<void(bool)> callback)

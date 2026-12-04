@@ -337,8 +337,19 @@ gives the game the same name (XamUserGetName). The service takes 1 to 15 printab
 characters, and with `--names-file FILE` holds them up against a word list, read at the start and
 again within a second whenever the file changes, with the ban file's rules (gone, unreadable,
 writable by others or with a line that is no entry: the list read before stays, and at the start
-such a file stops the service). A name it refuses gets refusal 3, and the game says to choose
-another. The log names neither the word nor the name.
+such a file stops the service). A name it refuses gets refusal 3. The log names neither the word
+nor the name.
+
+A game without a name (its player hasn't chosen one yet) gives `Player` and four digits, the
+name it would be shown under if its own were hidden (below), and its player is asked for one. A
+game whose name gets refusal 3 at its start connects again at once under that name, and its
+player is asked for another. A change of name is a new handshake under the new name, so the
+service checks it the same way: the new connection replaces the old one when it is made, as
+any new connection from the same identity does, and refusal 3 leaves the old one up (the
+game makes it again under the old name). The game changes its name only outside a session,
+since the old connection's session ends with it. The game reads its name and address again for
+each match it searches for or hosts, so the new connection's address is no problem for it.
+Which name the game asks for, and how: docs/runtime.md, "The online name".
 
 One entry to a line, lowercase letters only (`#` begins a comment):
 

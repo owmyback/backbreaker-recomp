@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <optional>
 
 namespace settings
 {
@@ -176,23 +178,48 @@ namespace settings
         return s;
     }
 
+    namespace
+    {
+        std::mutex g_saveLock;
+        std::optional<std::string> g_chosenName; // the online name chosen in this run
+
+        bool write(const Settings& s, const std::string& path)
+        {
+            FILE* f = std::fopen(path.c_str(), "w");
+            if (!f)
+            {
+                warn("cannot write %s: %s", path.c_str(), std::strerror(errno));
+                return false;
+            }
+            std::fprintf(f, "width=%d\nheight=%d\nx=%d\ny=%d\nfullscreen=%d\nresolution_scale=%u\nfps=%u\nanisotropy=%u\nnative_720p=%d\nskip_intro=%d\n"
+                            "show_fps=%d\nshow_achievements=%d\ntiming_reports=%d\nmemory_export=%s\n",
+                         s.width, s.height, s.x, s.y, int(s.fullscreen), s.resolutionScale, s.fps, s.anisotropy, int(s.native720p),
+                         int(s.skipIntro), int(s.showFps), int(s.showAchievements), int(s.timingReports), name(s.memoryExport));
+            // A value that was never valid is not written: the file's lines are read back as settings
+            std::fprintf(f, "online=%d\nonline_name=%s\nonline_server=%s\nonline_server_key=%s\nonline_record=%d\n", int(s.online),
+                         validOnlineName(s.onlineName) ? s.onlineName.c_str() : "", validOnlineServer(s.onlineServer) ? s.onlineServer.c_str() : "",
+                         validOnlineServerKey(s.onlineServerKey) ? s.onlineServerKey.c_str() : "", int(s.onlineRecord));
+            std::fclose(f);
+            return true;
+        }
+    }
+
     bool save(const Settings& s, const std::string& path)
     {
-        FILE* f = std::fopen(path.c_str(), "w");
-        if (!f)
-        {
-            warn("cannot write %s: %s", path.c_str(), std::strerror(errno));
-            return false;
-        }
-        std::fprintf(f, "width=%d\nheight=%d\nx=%d\ny=%d\nfullscreen=%d\nresolution_scale=%u\nfps=%u\nanisotropy=%u\nnative_720p=%d\nskip_intro=%d\n"
-                        "show_fps=%d\nshow_achievements=%d\ntiming_reports=%d\nmemory_export=%s\n",
-                     s.width, s.height, s.x, s.y, int(s.fullscreen), s.resolutionScale, s.fps, s.anisotropy, int(s.native720p),
-                     int(s.skipIntro), int(s.showFps), int(s.showAchievements), int(s.timingReports), name(s.memoryExport));
-        // A value that was never valid is not written: the file's lines are read back as settings
-        std::fprintf(f, "online=%d\nonline_name=%s\nonline_server=%s\nonline_server_key=%s\nonline_record=%d\n", int(s.online),
-                     validOnlineName(s.onlineName) ? s.onlineName.c_str() : "", validOnlineServer(s.onlineServer) ? s.onlineServer.c_str() : "",
-                     validOnlineServerKey(s.onlineServerKey) ? s.onlineServerKey.c_str() : "", int(s.onlineRecord));
-        std::fclose(f);
-        return true;
+        std::lock_guard guard(g_saveLock);
+        if (!g_chosenName) return write(s, path);
+        Settings chosen = s;
+        chosen.onlineName = *g_chosenName;
+        return write(chosen, path);
+    }
+
+    bool chooseOnlineName(const std::string& name, const std::string& path)
+    {
+        if (!validOnlineName(name)) return false;
+        std::lock_guard guard(g_saveLock);
+        g_chosenName = name;
+        Settings s = load(path);
+        s.onlineName = name;
+        return write(s, path);
     }
 }

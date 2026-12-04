@@ -270,6 +270,13 @@ stutter, a message, a player who is somewhere else):
    Within a minute that player's log says the service keeps the game out of matches with
    strangers; Quick Match no longer pairs them, and a friend code still does. Then `... remove
    IDENTITY`, and the line in the log says it is lifted.
+11. **The online name**, optional, once on each computer, with a controller. Start the game once
+   with a copy of the launch file that has no `--online-name "Name"`: once it is online it asks
+   CHOOSE YOUR ONLINE NAME. Pick a name with the D-pad and A, and Done (Start); a notice says
+   what other players see. Then at the main menu hold View and press X (F3 on a keyboard), and
+   try `admin`: it should say it isn't allowed and ask again. The next match's lobby shows the
+   new name on the other player's screen. The name is kept in `settings.ini` until the released
+   game rewrites that file, and the launch file's `--online-name` wins over it at every start.
 
 After each pairing, collect the logs (step 5) before playing on: the game keeps only its last
 three logs (`backbreaker.log`, `.1.log`, `.2.log`), and each start makes a new one.

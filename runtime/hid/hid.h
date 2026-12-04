@@ -25,13 +25,13 @@ namespace hid
     // and a button held when the capture ends stays released for the game until it is let go.
     // takeMenuPresses() returns the buttons newly pressed on any real controller since the last
     // call: XINPUT_GAMEPAD_* masks (the left stick counts as the d-pad, and a direction kept held
-    // presses again), plus 0x0400 for the Guide (PS) button and 0x0800 for View (Back) held with Y
-    // pressed (hid/code_chord.h). Scripted presses (--press) that begin while captured go to the
+    // presses again), plus 0x0400 for the Guide (PS) button, 0x0800 for View (Back) held with Y
+    // pressed and 0x10000 for View held with X pressed (hid/code_chord.h). Scripted presses (--press) that begin while captured go to the
     // overlay as well, and not to the game.
     void setInputCaptured(bool captured);
     uint32_t takeMenuPresses();
-    // Whether View with Y opens the friend-code panel now: the overlay says so every frame. While it
-    // does, a press of View waits up to half a second for Y before the game gets it, and the game
-    // sees neither button of the chord (hid/code_chord.h).
-    void setCodeChordArmed(bool armed);
+    // Whether View with Y opens the friend-code panel now (and View with X the name's): the overlay
+    // says so every frame. While it does, a press of View waits up to half a second for Y or X
+    // before the game gets it, and the game sees neither button of the chord (hid/code_chord.h).
+    void setCodeChordsArmed(bool friendCode, bool name);
 }

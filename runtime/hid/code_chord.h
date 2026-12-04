@@ -1,8 +1,10 @@
 #pragma once
 // View (Back) held with Y pressed: the controller's way to the friend-code panel (#223), where it
 // was the Guide button until 2026-12-04. Steam and the system take Guide for themselves, so a
-// press of it opened both. The chord counts only while the panel can be opened (online play
-// connected, no match or practice being played, the overlay closed): input.cpp asks with `armed`.
+// press of it opened both. View held with X pressed, the same way, opens the panel that changes
+// the online name (kernel/online_name.cpp). A chord counts only while its panel can be opened
+// (online play connected, no match or practice being played, the overlay closed; for the name,
+// no match lobby either): input.cpp says which of Y and X make one now with `armed`.
 //
 // The game should not see the chord, so a press of View is held back from it for up to kWindow:
 // Y pressed in that time (or with View, in the same look at the controller) is the chord, and the
@@ -19,7 +21,7 @@ namespace hid
 {
     struct CodeChord
     {
-        static constexpr uint16_t kBack = 0x0020, kY = 0x8000; // XINPUT_GAMEPAD_BACK, _Y
+        static constexpr uint16_t kBack = 0x0020, kX = 0x4000, kY = 0x8000; // XINPUT_GAMEPAD_BACK, _X, _Y
         static constexpr double kWindow = 0.5; // seconds a press of View waits for Y before the game gets it
         static constexpr double kTap = 0.1;    // seconds the game gets a tap of View, once let go
 
@@ -29,26 +31,28 @@ namespace hid
         uint16_t hidden = 0;      // View and Y after the chord, until each is let go
         uint16_t last = 0;        // the buttons at the previous look
 
-        // One look at the controller: `now` is what is held. Returns whether the chord was pressed
-        // this time; `seen` is what the game is to get.
-        bool step(double t, uint16_t now, bool armed, uint16_t& seen)
+        // One look at the controller: `now` is what is held, `armed` the buttons that make a chord
+        // with View now (kY, kX, both or neither). Returns the button that made a chord this time
+        // (kY when both came at once), or 0; `seen` is what the game is to get.
+        uint16_t step(double t, uint16_t now, uint16_t armed, uint16_t& seen)
         {
+            armed &= kX | kY;
             const uint16_t pressed = now & uint16_t(~last);
             last = now;
             hidden &= now;
-            bool fired = false;
-            if ((pressed & kBack) && armed && (!(now & kY) || (pressed & kY)))
+            uint16_t fired = 0;
+            if ((pressed & kBack) && armed && (!(now & armed) || (pressed & armed)))
             {
                 waitingSince = t;
                 viewDown = true;
             }
             if (!(now & kBack)) viewDown = false;
-            if (viewDown && armed && (pressed & kY))
+            if (viewDown && (pressed & armed))
             {
+                fired = (pressed & armed & kY) ? kY : kX;
                 waitingSince = -1;
                 viewDown = false;
-                hidden |= kBack | kY;
-                fired = true;
+                hidden |= kBack | fired;
             }
             if (waitingSince >= 0)
             {
