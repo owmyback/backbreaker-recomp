@@ -144,14 +144,18 @@ They do have to take their steps at the same rate, which on the console was alwa
 the host sends a frame for each step and the client plays one back for each of its own. In the
 first match between two people (a PC at 60 fps hosting a Steam Deck at 30) the client fell behind
 and then caught up in jumps, as the rules above for frames that wait say it would. So online
-sessions take 30 gameplay steps a second on both machines whatever the players chose: from the
-moment a session is made or joined (the lobby, then the match) until it is deleted, the runtime
-sets the game's tick to 1/30 s, and the player's own comes back after (`runtime/frame_rate.cpp`).
-The screen keeps the player's rate: at 60 every other frame takes a step, at full speed, and the
-menus, the lobby and what the player does are drawn at 60. The log says so: `[game] gameplay steps
-at 30 a second while in an online session`. Both stepping at 60 might work, but it is untested, a
-machine that can't keep it would fall behind the same way, and players at either rate can play
-each other this way.
+sessions take the same number of gameplay steps a second on both machines whatever the players
+chose: from the moment a session is made or joined (the lobby, then the match) until it is
+deleted, the runtime sets the game's tick for it, and the player's own comes back after
+(`runtime/frame_rate.cpp`). That was 30, the console's rate, until 2026-12-04; it is 60 since,
+because a match at 30 felt slow beside the game at 60 offline (the player switch's camera, for
+one, moves once a step: it lasts the same 1.3 seconds at either rate, but at 30 it moves 30 times
+a second). The screen keeps the player's rate: at 30 each frame takes two steps, at full speed.
+The log says so when the player chose 30: `[game] gameplay steps at 60 a second while in an online
+session`. A machine that can't keep 60 steps a second falls behind, and a slow host slows the
+match for both. Games that step at different rates can't play each other: the session service
+only lets games of the same online revision meet (`kRevision`, 2 since the change;
+docs/online-protocol.md, "The way in"), and a friend code of the other kind says so.
 
 The client's rule also keeps it behind the host on purpose: the count of frames waiting is the word
 at `0x82B7E514`, and with two or three waiting it still plays only one. Once a hiccup has left two
@@ -163,10 +167,11 @@ joining game takes two steps while two or three wait as well, and settles at non
 (`runtime/online/playback.cpp`). What that costs: a frame of the host's that comes late holds the
 match for a step, which a frame in reserve would have hidden, and the next step catches up. Two
 games on one PC, both at 60, held a step up to once a second that way. So after a step that found
-nothing waiting the joining game keeps one frame in reserve (the game's rule keeps up to two), and
-tries none again after 30 seconds without a late frame: at most one held step every 30 seconds, and
-never more than a frame behind (in the same test, a late frame about every 30 seconds kept the
-reserve on, and the client 25 to 32 ms behind). `--online-catch-up 0` keeps the game's own rule.
+nothing waiting the joining game keeps 1/30 s of frames in reserve (one frame at 30 steps a
+second, two at 60; the game's rule keeps up to two), and tries none again after 30 seconds without
+a late frame: at most one held step every 30 seconds, and never more than 1/30 s behind (in the
+same test at 30 steps, a late frame about every 30 seconds kept the reserve on, and the client 25
+to 32 ms behind). `--online-catch-up 0` keeps the game's own rule.
 The game's step can't simply be told to take more: its loop pops a frame for each step whether one
 is there or not, and the pop ends the game (a write to address 0) when the count goes below none.
 So the runtime calls the step a second time, and each call takes its steps from the count as it is

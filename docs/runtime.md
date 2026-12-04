@@ -1115,13 +1115,12 @@ the frame's own time. The log says so the first time: `[game] a frame took 48.2 
 clock counts it as 48.2 ms, not the console's 33.3`. `--console-frame-clamp` keeps the console's
 way. A test can make every frame slow with `BB_TEST_PRESENT_INTERVAL=3` (20 fps) or `4` (15).
 
-**Online sessions step at 30** on both machines, whatever the setting: from the moment one is made
-or joined until it is deleted, the game object's tick is set back to 1/30 s, and to 1/60 s after.
-The tick is read every frame, so the change takes effect at the next one. The swap keeps the
-player's interval: the simulation runs on the game clock, not on the swaps, so at 60 frames a
-second every other frame takes a step and the game keeps its speed (two games on one PC, both at
-60, in a match: 60 frames a second, and by the game's own count 300 steps in each 10 seconds of
-play). Why: docs/multiplayer.md, "How a match is played over the network".
+**Online sessions step at 60** on both machines, whatever the setting: from the moment one is made
+or joined until it is deleted, the game object's tick is 1/60 s, and the player's own after. The
+tick is read every frame, so the change takes effect at the next one. The swap keeps the
+player's interval: the simulation runs on the game clock, not on the swaps, so at 30 frames a
+second each frame takes two steps and the game keeps its speed. Sessions stepped at 30 until
+2026-12-04. Why one rate for both: docs/multiplayer.md, "How a match is played over the network".
 
 Code that counts ticks rather than time runs twice as fast at 60. Tackle Alley's between-attempts
 sequence raced a time-based fade that way and never finished (#139, fixed: "Fixes to the game's own

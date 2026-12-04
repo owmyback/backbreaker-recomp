@@ -23,9 +23,9 @@
 #
 # Each copy records the match datagrams it receives (--online-record, in OUT/host/logs and
 # OUT/client/logs): tests/fuzz/datagram_check_test.cpp reads those files.
-# ONLINE_TEST_HOST_FPS=60: the first copy starts at 60 frames a second (--fps), and must step at 30
-# in the session like the second (runtime/frame_rate.cpp). ONLINE_TEST_CLIENT_FPS=60: the second
-# does. ONLINE_TEST_CLIENT_FLAGS: more options for the second copy (--online-catch-up 0, say).
+# Both copies start at 30 frames a second (a headless run's default) and must step at 60 in the
+# session (runtime/frame_rate.cpp). ONLINE_TEST_HOST_FPS=60: the first copy starts at 60 and steps
+# at 60 throughout; ONLINE_TEST_CLIENT_FPS=60: the second does. ONLINE_TEST_CLIENT_FLAGS: more options for the second copy (--online-catch-up 0, say).
 # ONLINE_TEST_CAPTURE=DIR: each copy also writes DIR/host.capture or DIR/client.capture 40 seconds
 # before its end, in the match, and the datagrams it is given after that to .seeds/ beside it
 # (--fuzz-capture, for tests/fuzz; #214). A capture holds the game's memory: keep it in .local/.
@@ -188,11 +188,15 @@ else
     echo "ok    all the match traffic opened with the players' key"
 fi
 check host.log '\[session\] hosting session' "the first copy hosts"
-if [ "${ONLINE_TEST_HOST_FPS:-}" = 60 ]; then
-    check host.log '\[game\] gameplay steps at 30 a second while in an online session' "the first copy, started at 60 fps, steps at 30 in the session"
+if [ "${ONLINE_TEST_HOST_FPS:-30}" = 30 ]; then
+    check host.log '\[game\] gameplay steps at 60 a second while in an online session' "the first copy, started at 30 fps, steps at 60 in the session"
+else
+    check host.log '\[game\] gameplay tick 1/60 s' "the first copy steps at 60"
 fi
-if [ "${ONLINE_TEST_CLIENT_FPS:-}" = 60 ]; then
-    check client.log '\[game\] gameplay steps at 30 a second while in an online session' "the second copy, started at 60 fps, steps at 30 in the session"
+if [ "${ONLINE_TEST_CLIENT_FPS:-30}" = 30 ]; then
+    check client.log '\[game\] gameplay steps at 60 a second while in an online session' "the second copy, started at 30 fps, steps at 60 in the session"
+else
+    check client.log '\[game\] gameplay tick 1/60 s' "the second copy steps at 60"
 fi
 if [ $mode = quick ] || [ $mode = tamper ]; then
     check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"

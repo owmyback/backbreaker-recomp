@@ -98,8 +98,11 @@ with random keys, and the two-copy test, where two games really connect.
   changed on purpose (docs/multiplayer.md, "Compatibility check"). A game with files in its mods
   folder doesn't go online at all.
 - **The revision** is a number in the game's source (`kRevision`, `runtime/online/online.h`) that
-  is raised by the change that fixes a hole. A service started with `--min-revision N` tells
-  older games to update, so a player who hasn't is out of reach of whoever read the fix.
+  is raised by the change that fixes a hole, and by one that changes how two games play each
+  other (2: sessions step at 60 a second). A service started with `--min-revision N` tells older
+  games to update, so a player who hasn't is out of reach of whoever read the fix. Games of
+  different revisions never meet: a search doesn't find the other's sessions, it can't join or
+  look one up, and resolving its friend code gets status 7 with the host's tag and u16 revision.
 - **Another protocol version**: a hello with one gets type 0x85, u8 reason 1, u16 the service's
   version. This one refusal is not encrypted (there is no handshake across versions); the game
   believes it only while it is not connected, and all it does is leave the game offline.
@@ -170,7 +173,7 @@ A session is an 8-byte id (the first byte is 0xAE, as for a console's online ses
 | 8 | modify | id, u32 flags, u8 public slots, u8 private slots | nothing |
 | 9 | state | id, u8 started (1) or ended (0) | nothing |
 | 10 | friend code | id | the session's code, 6 characters |
-| 11 | resolve a code | 6 characters, either case | the session; with status 7, the 16-byte tag of the host's game |
+| 11 | resolve a code | 6 characters, either case | the session; with status 7, the 16-byte tag of the host's game and u16 its revision |
 | 12 | a player's key | u32 virtual address of another member of the asker's session | 32 bytes: that member's public key for the players' own encryption |
 | 13 | report | u8 what about, then what that needs ("Reports") | u8 kept (0), not kept (1) or reported already (2), u8 what the check found |
 
@@ -243,7 +246,7 @@ What the relay carries is sealed by the game that sends it for the game it is ad
   possible without trusting those.
 
 The service's limits:
-- from one game: 240 data packets a second with 480 at once (the game sends 30 to 60), and 20
+- from one game: 480 data packets a second with 960 at once (the game sends 60 to 180), and 20
   requests a second with 60 at once;
 - from one address: 5 handshakes a second with 10 at once, 4 handshakes waiting for their first
   packet, and 8 games connected (`--max-per-address`), so one computer can't fill the service. A

@@ -16,7 +16,7 @@ namespace frame_rate
     // The longest a frame counts as on the game clock, in seconds: 1/15, or 1/30 with that
     double longestFrame();
     // An online session made or joined (true) or deleted (false). While there is one, the game
-    // steps at 30 a second whatever the player chose: the host sends a frame for each gameplay step
+    // steps at 60 a second whatever the player chose: the host sends a frame for each gameplay step
     // and the client plays one back for each of its own, so the two must step at the same rate
     // (docs/multiplayer.md, "How a match is played over the network")
     void onlineSession(bool begins);

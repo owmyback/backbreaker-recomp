@@ -15,14 +15,16 @@
 // base runs at the console's rate (kernel/system.cpp). Before that, every frame measured 1/30 s or
 // more, and 60 frames a second played at twice the speed.
 //
-// Online sessions take their gameplay steps at 30 a second on both machines whatever the players
+// Online sessions take their gameplay steps at 60 a second on both machines whatever the players
 // chose: the host sends a frame for each step and the client plays one back for each of its own, so
-// a client stepping at 30 behind a host stepping at 60 fell behind and caught up in jumps. Only the
-// tick has to change for that. The screen stays at the player's rate: the simulation runs on the game
-// clock, not on the swaps, so at 60 frames a second with a 1/30 s tick every other frame takes a step
-// (each step drawn twice) at full speed, and the menus, the lobby and the client's input are drawn
-// at 60. The tick is read every frame, so it can change while the game runs: it is in the game
-// object, which is made once and rewritten here.
+// a client stepping at 30 behind a host stepping at 60 fell behind and caught up in jumps. They took
+// 30, the console's rate, until 2026-12-04, and a match at 30 felt slow to players who play at 60
+// offline (the player switch's camera, say, moves 30 times a second). Only the tick has to change.
+// The screen stays at the player's rate: the simulation runs on the game clock, not on the swaps,
+// so at 30 frames a second with a 1/60 s tick each frame takes two steps, at full speed. The tick is
+// read every frame, so it can change while the game runs: it is in the game object, which is made
+// once and rewritten here. Games whose sessions step at different rates can't play each other: the
+// session service keeps them apart by the online code's revision (online/online.h, kRevision).
 //
 // Frames slower than 30 a second. The game clock's advance (sub_823F8F68, once a frame) counts a
 // frame as at most 1/30 s: on the console that kept a slow frame to one step, and below 30 frames a
@@ -64,6 +66,7 @@ namespace
     std::mutex g_lock;                         // what follows, and changes to g_fps
     uint32_t g_chosen = 30;                    // the player's: settings.ini or --fps
     int g_sessions = 0;                        // online sessions made or joined and not deleted yet
+    constexpr uint32_t kSessionSteps = 60;     // gameplay steps a second in an online session, on both machines
     std::atomic<uint32_t> g_gameObject{ 0 };   // the game object's guest address, once it is made
     std::atomic<bool> g_consoleClamp{ false }; // --console-frame-clamp
 
@@ -100,7 +103,7 @@ namespace frame_rate
         std::lock_guard guard(g_lock);
         g_chosen = fps;
         g_present = fps;
-        g_fps = g_sessions > 0 ? 30 : fps;
+        g_fps = g_sessions > 0 ? kSessionSteps : fps;
     }
 
     uint32_t get() { return g_fps; }
@@ -115,13 +118,13 @@ namespace frame_rate
         const bool before = g_sessions > 0;
         g_sessions = std::max(0, g_sessions + (begins ? 1 : -1));
         const bool now = g_sessions > 0;
-        if (before == now || g_chosen == 30) return;
-        g_fps = now ? 30 : g_chosen;
+        if (before == now || g_chosen == kSessionSteps) return;
+        g_fps = now ? kSessionSteps : g_chosen;
         setTick(mem::base, g_fps);
         if (now)
-            info("[game] gameplay steps at 30 a second while in an online session, the console's rate: both games must "
-                 "step at the same rate (the screen stays at %u frames a second; %u steps again once it is over)",
-                 g_chosen, g_chosen);
+            info("[game] gameplay steps at %u a second while in an online session: both games must step at the same rate "
+                 "(the screen stays at %u frames a second; %u steps again once it is over)",
+                 kSessionSteps, g_chosen, g_chosen);
         else info("[game] %u gameplay steps a second again: the online session is over", g_chosen);
     }
 }

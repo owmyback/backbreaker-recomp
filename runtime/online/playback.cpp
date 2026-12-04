@@ -10,8 +10,10 @@
 // or three wait as well, so it settles at none behind. A frame of the host's that comes late then
 // holds the match for a step (and the next step catches up), where a frame in reserve would have
 // hidden it, and on one PC that was up to once a second. So after a step that found nothing
-// waiting the client keeps one frame in reserve, as the game's rule does after a hiccup (it keeps
-// up to two), and tries none again once 30 seconds have passed without one.
+// waiting the client keeps 1/30 s of frames in reserve (one at 30 steps a second, two at 60), as
+// the game's rule does after a hiccup (it keeps up to two), and tries none again once 30 seconds
+// have passed without one. Sessions step at 60 a second (runtime/frame_rate.cpp), so the counts
+// here are worked out from the rate, which is the same all match.
 //
 // The game's step can't be told to take more: the loop pops one frame for each step it takes
 // whether one is there or not, and the pop ends the game (a write to address 0) if the count goes
@@ -24,6 +26,7 @@
 // that left the game on average.
 #include "playback.h"
 
+#include "../frame_rate.h"
 #include "../log.h"
 
 #if BB_TU2
@@ -41,9 +44,8 @@ namespace
 {
     constexpr uint32_t kClientFlag = 0x82B7A88B; // byte: this machine joined a session (docs/multiplayer.md)
     constexpr uint32_t kWaiting = 0x82B7E514;    // u32: the host's frames that arrived and haven't been played
-    constexpr uint32_t kReport = 900;            // steps: 30 seconds at the console's 30 a second
-
-    constexpr uint32_t kCalm = 900;              // steps: 30 seconds without a late frame before keeping none in reserve
+    constexpr uint32_t kReportSeconds = 30;      // between the log's lines
+    constexpr uint32_t kCalmSeconds = 30;        // without a late frame before keeping none in reserve
 
     bool g_catchUp = true; // set before the first match, read by the game's thread
 
@@ -58,8 +60,9 @@ namespace
 
     // How many steps the game takes for that many waiting (the rule in sub_82275908)
     uint32_t gameSteps(uint32_t waiting) { return waiting <= 1 ? waiting : waiting <= 3 ? 1 : waiting <= 5 ? 2 : waiting; }
-    // Frames to keep in reserve: one for 30 seconds after a frame of the host's came late, else none
-    uint32_t reserve() { return g_wasLate && g_step - g_lateAt < kCalm ? 1 : 0; }
+    uint32_t stepsASecond() { return std::max<uint32_t>(frame_rate::get(), 30); }
+    // Frames to keep in reserve: 1/30 s of them for 30 seconds after a frame of the host's came late, else none
+    uint32_t reserve() { return g_wasLate && g_step - g_lateAt < kCalmSeconds * stepsASecond() ? stepsASecond() / 30 : 0; }
     // And with the catch-up: two steps while two or three wait, if that leaves the reserve
     uint32_t stepsFor(uint32_t waiting)
     {
@@ -82,15 +85,15 @@ PPC_FUNC(sub_82275908)
     const uint32_t steps = stepsFor(waiting);
     g_seen[std::min<uint32_t>(waiting, 7)]++;
     g_left += waiting - steps;
-    if (++g_steps == kReport)
+    if (++g_steps >= kReportSeconds * stepsASecond())
     {
         const double behind = double(g_left) / g_steps;
         info("[online] the host's frames waiting at each step, last 30 s: none %u, 1: %u, 2: %u, 3: %u, 4: %u, 5: %u, "
              "6: %u, more: %u; %.2f left waiting after a step on average (%.0f ms behind the host)%s",
              g_seen[0], g_seen[1], g_seen[2], g_seen[3], g_seen[4], g_seen[5], g_seen[6], g_seen[7], behind,
-             behind * 1000.0 / 30.0,
+             behind * 1000.0 / stepsASecond(),
              !g_catchUp ? "; the game's own rule (--online-catch-up 0)"
-             : reserve() ? "; keeping a frame in reserve (one came late)" : "");
+             : reserve() ? "; keeping 1/30 s of frames in reserve (one came late)" : "");
         g_seen = {};
         g_left = 0;
         g_steps = 0;

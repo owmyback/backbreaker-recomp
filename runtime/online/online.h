@@ -24,8 +24,10 @@ namespace online
     constexpr uint16_t kProtocol = 3;
     // The revision of this build's online code. Raise it in the same change that fixes a hole
     // another player or a service could use: a service is then told (--min-revision) to take no
-    // game older than the fix, so that players who have not updated are kept out of reach.
-    constexpr uint16_t kRevision = 1;
+    // game older than the fix, so that players who have not updated are kept out of reach. And in
+    // a change to how two games play each other: the service only lets games of one revision meet.
+    // 2: sessions step at 60 a second (runtime/frame_rate.cpp), not 30.
+    constexpr uint16_t kRevision = 2;
     constexpr uint16_t kDefaultPort = 31000;
     constexpr size_t kMaxPayload = 1300; // what the service relays for one datagram of match traffic
     // One datagram of the game's own (its are 1264 at most): the payload less the number and the

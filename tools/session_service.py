@@ -102,8 +102,8 @@ MAX_REPLY = 1290          # a reply's body: with its packet around it, one datag
 MAX_CONTEXTS = 32         # a session's contexts (the game sets 7)
 CONTEXT_GAME_TYPE, CONTEXT_GAME_MODE = 0x800A, 0x800B  # ranked or standard; 11v11 or Tackle Alley
 CLIENT_TIMEOUT = 20.0     # seconds without a packet: the client is gone, and its sessions with it
-DATA_RATE = 240           # match packets a second from one client (the game sends 30 to 60), with
-DATA_BURST = 480          # this many allowed at once
+DATA_RATE = 480           # match packets a second from one client (the game sends 60 to 180 at 60 steps a second), with
+DATA_BURST = 960          # this many allowed at once
 REQUEST_RATE = 20         # requests a second from one client
 REQUEST_BURST = 60
 HELLO_RATE = 5            # handshakes a second from one address (each costs four X25519 operations)
@@ -116,8 +116,8 @@ CODE_FREE_TRIES = 5
 CODE_WAIT, CODE_WAIT_MAX = 2.0, 600.0
 CODE_FORGET = 3600.0
 # Reports (docs/online-protocol.md, "Reports")
-RECORD_SIZE = 1024        # datagrams relayed to a game that are remembered (a keyed hash, who sent it, when): half a
-                          # minute at the game's own rate, four seconds at the most the relay passes from one player
+RECORD_SIZE = 1024        # datagrams relayed to a game that are remembered (a keyed hash, who sent it, when): six
+                          # seconds or more at the game's own rate, two at the most the relay passes from one player
 RECORD_SECONDS = 30.0     # a report about a datagram relayed longer ago than this is not confirmed
 MET_SIZE = 16             # the players a game shared a session with on this connection that it can still report
 MAX_REPORTS = 8           # reports from one connection
@@ -621,6 +621,13 @@ class Session:
         return len(self.members) >= self.public + self.private
 
 
+def same_game(a, b):
+    """Two games that can play each other: the same executable and update archive (the tag), and
+    the same revision of the runtime's online code, which is also how two games play (revision 2:
+    sessions step at 60 a second, and a game that steps at 30 can't play one that steps at 60)."""
+    return a.game == b.game and a.revision == b.revision
+
+
 def meet(c, other, sid, now):
     c.met.pop(other.vaddr, None)
     c.met[other.vaddr] = Met(other, sid, now)
@@ -1083,7 +1090,7 @@ class Service:
                 return E_NO_SESSION, b''
             if c.vaddr in s.members:
                 return OK, self.result(s)
-            if s.host.game != c.game:
+            if not same_game(s.host, c):
                 return E_NO_SESSION, b''
             if s.full():
                 return E_FULL, b''
@@ -1108,7 +1115,7 @@ class Service:
             mode, kind, limit = struct.unpack_from('>IIB', body)
             found = [s for s in self.sessions.values()
                      if self.matchmaking and not c.kept and not s.host.kept
-                     and s.mode == mode and s.kind == kind and s.host.game == c.game and not s.started
+                     and s.mode == mode and s.kind == kind and same_game(s.host, c) and not s.started
                      and s.open_slots()[0] > 0 and c.vaddr not in s.members]
             found.sort(key=lambda s: s.created)
             results = []
@@ -1121,7 +1128,7 @@ class Service:
 
         if op == OP_SEARCH_ID:
             s = self.sessions.get(bytes(body[:8]))
-            if s is None or len(body) < 8 or s.host.game != c.game:
+            if s is None or len(body) < 8 or not same_game(s.host, c):
                 return E_NO_SESSION, b''
             return OK, self.result(s)
 
@@ -1140,7 +1147,7 @@ class Service:
 
         if op == OP_QOS_GET:
             s = self.sessions.get(bytes(body[:8]))
-            if s is None or len(body) < 8 or s.host.game != c.game:
+            if s is None or len(body) < 8 or not same_game(s.host, c):
                 return E_NO_SESSION, b''
             return OK, struct.pack('>H', len(s.qos)) + s.qos + struct.pack('>HH', *self.between(c, s.host))
 
@@ -1189,10 +1196,10 @@ class Service:
             if s is None:
                 self.wrong_code(c.where[0], now)
                 return E_NO_SESSION, b''
-            if s.host.game != c.game:
+            if not same_game(s.host, c):
                 # The code is right and the two games are not the same one: the asker is told
-                # the host's tag, so that its game can say which part differs
-                return E_OTHER_GAME, s.host.game
+                # the host's tag and revision, so that its game can say which differs
+                return E_OTHER_GAME, s.host.game + struct.pack('>H', s.host.revision)
             return OK, self.result(s)
 
         if op == OP_PEER_KEY:

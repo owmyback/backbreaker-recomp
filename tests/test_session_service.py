@@ -730,6 +730,21 @@ class ServiceTest(unittest.TestCase):
         for op in (ss.OP_JOIN, ss.OP_SEARCH_ID, ss.OP_QOS_GET):
             self.assertEqual(other.request(op, sid)[0], ss.E_NO_SESSION)
 
+    def test_games_of_another_revision_do_not_meet(self):
+        """Revision 2 changed how two games play (sessions step at 60): a game of another
+        revision finds none of the host's sessions, can't join or look one up, and resolving a
+        code tells it the host's revision."""
+        host = self.player('Hosty')
+        sid = host.create(public=2)
+        code = host.request(ss.OP_CODE, sid)[1]
+        older = self.player('Older', revision=6)
+        self.assertEqual(older.search(), [])
+        for op in (ss.OP_JOIN, ss.OP_SEARCH_ID, ss.OP_QOS_GET):
+            self.assertEqual(older.request(op, sid)[0], ss.E_NO_SESSION)
+        self.assertEqual(older.request(ss.OP_RESOLVE, code), (ss.E_OTHER_GAME, GAME + struct.pack('>H', 7)))
+        same = self.player('Same')
+        self.assertEqual([r['id'] for r in same.search()], [sid])
+
     def test_a_started_session_is_not_found(self):
         host = self.player('Hosty')
         sid = host.create(public=4)
@@ -921,7 +936,7 @@ class ServiceTest(unittest.TestCase):
         # Another game with the right code is told so, and which game the host's is; that is no wrong code
         other = self.player('Other', game=OTHER_GAME)
         for _ in range(ss.CODE_FREE_TRIES + 3):
-            self.assertEqual(other.request(ss.OP_RESOLVE, code), (ss.E_OTHER_GAME, GAME))
+            self.assertEqual(other.request(ss.OP_RESOLVE, code), (ss.E_OTHER_GAME, GAME + struct.pack('>H', 7)))
         host.request(ss.OP_LEAVE, sid)
         self.assertEqual(friend.request(ss.OP_RESOLVE, code)[0], ss.E_NO_SESSION, 'the code goes with the session')
 

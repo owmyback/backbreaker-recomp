@@ -635,7 +635,17 @@ namespace kernel
                                             : online::call(online::kResolve, std::vector<uint8_t>(code.begin(), code.end()), &reply);
         if (status != online::kOk || !resultLength(reply.data(), reply.size()))
         {
-            if (status == online::kOtherGame && reply.size() == online::kGameTagSize)
+            if (status == online::kOtherGame && reply.size() == online::kGameTagSize + 2 &&
+                !online::gameTagDifference(online::game(), reply.data()))
+            {
+                // The same game, and another version of the runtime's online play
+                const unsigned theirs = unsigned(reply[online::kGameTagSize]) << 8 | reply[online::kGameTagSize + 1];
+                reason = "That match is hosted by another version of Backbreaker Recompiled. Both players need the same one.";
+                warn("[session] friend code %s: that match is hosted by a game whose online play is revision %u, and this one's is %u: "
+                     "both players need the same version of Backbreaker Recompiled", code.c_str(), theirs, unsigned(online::kRevision));
+                return false;
+            }
+            if (status == online::kOtherGame && reply.size() >= online::kGameTagSize)
             {
                 const char* what = online::gameTagDifference(online::game(), reply.data());
                 reason = "That match is hosted by a game that is not the same as yours.";
