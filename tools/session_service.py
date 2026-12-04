@@ -822,6 +822,87 @@ def post_to_discord(url, body):
         return None, getattr(e, 'reason', None) or e.__class__.__name__
 
 
+# In the key file's folder (the unit's state directory), with --alerts-webhook-file
+ALERT_MARKER = 'running'         # there while the service runs
+ALERT_COPY = 'alerts-webhook'    # the alerts webhook, for the stop hook: systemd takes the credential away before it runs
+
+
+def send_alert(url, text, post=None, pause=time.sleep):
+    """One message in the alerts channel: True when Discord took it. Tried twice at most, the
+    second after a wait of 5 s at most, so that a stop hook never holds up a restart for long."""
+    post = post or post_to_discord
+    for attempt in range(2):
+        status, detail = post(url, {'content': text, 'username': 'Backbreaker session service',
+                                    'allowed_mentions': {'parse': []}})
+        if status in (200, 204):
+            return True
+        if status != 429 or attempt:
+            break
+        pause(min(5.0, detail if isinstance(detail, (int, float)) else 5.0))
+    print(f'[service] an alert did not reach Discord ({status or detail})', flush=True)
+    return False
+
+
+def keep_alert_copy(path, url):
+    """The alerts webhook where the stop hook finds it (ALERT_COPY), readable by the service's own
+    user only; taken away when there is none, so that removing the credential ends the alerts.
+    Kept by every start, before anything that can stop it, so that a start that fails still has
+    its stop reported."""
+    try:
+        if url is None:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        part = path + '.part'
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            os.write(fd, (url + '\n').encode())
+        finally:
+            os.close(fd)
+        os.replace(part, path)
+    except OSError as e:
+        print(f'[service] the copy of the alerts webhook for the stop hook could not be kept ({e.strerror})', flush=True)
+
+
+def start_alert(marker):
+    """The alert a start sends, and the marker it leaves until the stop hook takes it away: one
+    there already means the last run never got to its stop hook (the machine went down)."""
+    never_stopped = os.path.exists(marker)
+    try:
+        with open(marker, 'w') as f:
+            f.write(f'{int(time.time())}\n')
+    except OSError:
+        pass
+    text = '🟢 The session service is **up**: games can connect.'
+    if never_stopped:
+        text += (' Its last run never stopped: the machine went down, lost power or was reset, and players could not '
+                 'play online until now.')
+    return text
+
+
+def stop_alert(marker, env):
+    """The alert the stop hook (the unit's ExecStopPost) sends, from what systemd tells it about the
+    stop ($SERVICE_RESULT, $EXIT_CODE, $EXIT_STATUS); it takes the start's marker away."""
+    try:
+        os.remove(marker)
+    except OSError:
+        pass
+    result, code, status = env.get('SERVICE_RESULT', ''), env.get('EXIT_CODE', ''), env.get('EXIT_STATUS', '')
+    if result == 'success':
+        return ('🟠 The session service **stopped**: someone stopped or restarted it, or the machine is shutting down '
+                'or restarting. Games reconnect by themselves once it is up again.')
+    why = {'exit-code': f'it stopped with an error (exit status {status})',
+           'signal': f'it was killed (signal {status})',
+           'core-dump': f'it crashed (signal {status})',
+           'oom-kill': 'it was killed for using too much memory',
+           'timeout': 'it did not start or stop in time',
+           'watchdog': 'it stopped answering systemd'}.get(
+        result, f'it stopped ({", ".join(x for x in (result, code, status) if x) or "no reason given"})')
+    return (f'🔴 The session service is **down**: {why}. Nobody can play online until it is back. systemd starts it '
+            'again in 2 seconds unless it keeps failing; if no "up" follows, its log says why: '
+            '`sudo journalctl -u backbreaker-session -e`')
+
+
 class Pending:
     """A handshake this service answered. It becomes a client with the first packet that its key opens."""
 
@@ -1721,23 +1802,58 @@ def main(service_class=None):
     ap.add_argument('--discord-webhook-file', metavar='FILE',
                     help="a file holding a Discord channel's webhook URL, readable by its owner only: a line there for each "
                          'report kept, saying only its kind and whom it is about. No file there: no notices')
+    ap.add_argument('--alerts-webhook-file', metavar='FILE',
+                    help="a file holding another Discord channel's webhook URL, readable by its owner only: a message there "
+                         'when the service starts and when it stops, saying why (--alert-stopped). No file there: no alerts')
+    ap.add_argument('--alert-stopped', action='store_true',
+                    help="the unit's stop hook (ExecStopPost): send the stop's alert, from systemd's $SERVICE_RESULT, "
+                         '$EXIT_CODE and $EXIT_STATUS, through the webhook the last start kept beside --key-file, and stop')
     ap.add_argument('--discord-test', action='store_true',
-                    help="send one notice through --discord-webhook-file's webhook, say whether Discord took it, and stop")
+                    help='send one message through each webhook given (--discord-webhook-file, --alerts-webhook-file), say '
+                         'whether Discord took it, and stop')
     ap.add_argument('--verbose', action='store_true', help='log every request')
     args = ap.parse_args()
-    webhook = None
-    if args.discord_webhook_file:
+    state = os.path.dirname(os.path.abspath(args.key_file))
+    marker, alert_copy = os.path.join(state, ALERT_MARKER), os.path.join(state, ALERT_COPY)
+    if args.alert_stopped:
+        # The unit's stop hook. systemd has taken the credential away by now, from root too, so the
+        # webhook is the copy the last start kept. It never fails the unit.
         try:
-            webhook = load_webhook(args.discord_webhook_file)
-        except (OSError, ValueError) as e:
-            ap.error(f'{args.discord_webhook_file} is not a webhook file this service can use: {e}')
+            url = load_webhook(alert_copy)
+        except (OSError, ValueError):
+            url = None
+        text = stop_alert(marker, os.environ)
+        if url:
+            send_alert(url, text)
+        sys.exit(0)
+    webhook = alerts = None
+    for option in ('discord_webhook_file', 'alerts_webhook_file'):
+        path = getattr(args, option)
+        if path:
+            try:
+                url = load_webhook(path)
+            except (OSError, ValueError) as e:
+                ap.error(f'{path} is not a webhook file this service can use: {e}')
+            if option == 'alerts_webhook_file':
+                alerts = url
+            else:
+                webhook = url
     if args.discord_test:
-        if not webhook:
-            ap.error('--discord-test needs --discord-webhook-file, and a webhook in it')
-        notices = ReportNotices(webhook, print, '')
-        took = notices.send('The session service can post report notices here: a line for each report kept, nothing more.')
-        print('Discord took the test notice' if took else 'Discord did not take the test notice (see the line above)')
+        if not webhook and not alerts:
+            ap.error('--discord-test needs --discord-webhook-file or --alerts-webhook-file, and a webhook in it')
+        took = True
+        if webhook:
+            notices = ReportNotices(webhook, print, '')
+            ok = notices.send('The session service can post report notices here: a line for each report kept, nothing more.')
+            print('Discord took the test notice' if ok else 'Discord did not take the test notice (see the line above)')
+            took = took and ok
+        if alerts:
+            ok = send_alert(alerts, 'The session service can post its alerts here: when it starts, and when it stops and why.')
+            print('Discord took the test alert' if ok else 'Discord did not take the test alert (see the line above)')
+            took = took and ok
         sys.exit(0 if took else 1)
+    if args.alerts_webhook_file:
+        keep_alert_copy(alert_copy, alerts)
     if not 0 <= args.work_bits <= 24:
         ap.error('--work-bits is 0 to 24')
     if args.work_bits and argon2id(b'password', b'saltsalt', 8, 1) is None:
@@ -1805,6 +1921,12 @@ def main(service_class=None):
         service.log('matchmaking is off: friend codes only')
     service.log(f'listening on {args.bind}:{sock.getsockname()[1]} (protocol {PROTOCOL})')
     service.log(f'public key: {noise.public_bytes(key).hex()}')
+    if alerts:
+        text = start_alert(marker)
+        threading.Thread(target=send_alert, args=(alerts, text), name='start alert', daemon=True).start()
+        service.log('alerts go to a Discord channel when the service starts and stops (--alerts-webhook-file)')
+    elif args.alerts_webhook_file:
+        service.log(f'no webhook file at {args.alerts_webhook_file}: no alerts when the service starts or stops')
     if notices:
         notices.start()
         service.log('report notices go to a Discord channel (--discord-webhook-file)')

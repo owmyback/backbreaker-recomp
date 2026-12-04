@@ -9,7 +9,7 @@
 # It gets: a user of its own that exists only while it runs, its key, the ban list, the reports
 # and the new installations it let in in /var/lib/backbreaker-session (the list written by root
 # with ban.py), the "who's hosting" list in /run/backbreaker-session (for the web server to
-# read), the moderators' Discord webhook if there is one (below), and nothing else of the machine.
+# read), the moderators' Discord webhooks if there are any (below), and nothing else of the machine.
 
 [Unit]
 Description=backbreaker-recomp session service and relay
@@ -34,6 +34,7 @@ ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py \
     --identities-file /var/lib/backbreaker-session/identities \
     --list-file /run/backbreaker-session/hosting.json \
     --discord-webhook-file ${CREDENTIALS_DIRECTORY}/backbreaker-session-discord-webhook \
+    --alerts-webhook-file ${CREDENTIALS_DIRECTORY}/backbreaker-session-alerts-webhook \
     $MATCHMAKING
 Restart=on-failure
 RestartSec=2
@@ -43,6 +44,16 @@ RestartSec=2
 # service as a credential when it starts (systemd 254 or later). No file there: no notices, and
 # the service runs the same (docs/test-match.md, "Report notices").
 ImportCredential=backbreaker-session-discord-webhook
+
+# Alerts in another channel when the service starts and when it stops, and why (crashed, killed,
+# out of memory, stopped by someone): that channel's webhook, the same way, in
+# /etc/credstore/backbreaker-session-alerts-webhook. systemd takes credentials away before a stop
+# hook runs, so each start keeps a copy in the state directory, readable by the service alone, and
+# the stop hook below reads that; a start without the credential removes it. "-": the hook never
+# fails the unit (docs/test-match.md, "Server alerts").
+ImportCredential=backbreaker-session-alerts-webhook
+ExecStopPost=-/usr/bin/python3 -I /opt/backbreaker-session/session_service.py --alert-stopped \
+    --key-file /var/lib/backbreaker-session/session_service.key
 
 # A user of its own, made for the run. The key outlives it in the state directory.
 DynamicUser=yes

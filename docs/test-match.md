@@ -124,6 +124,21 @@ restart the journal says `report notices go to a Discord channel`. To stop them,
 and restart. A new webhook replaces the old one the same way (Discord's Delete Webhook makes the
 old URL worthless).
 
+**Server alerts**, optional: a message in another Discord channel when the service starts, and
+when it stops and why: someone stopped or restarted it, or it crashed, was killed or ran out of
+memory, in which case systemd starts it again within seconds and an "up" follows. No "up" after
+a "down" means it keeps failing: `sudo journalctl -u backbreaker-session -e` says why. The
+channel's webhook goes on the instance the same way, as its own file:
+
+    sudo sh -c 'umask 077; systemd-ask-password -n "Webhook URL:" > /etc/credstore/backbreaker-session-alerts-webhook'
+    sudo python3 -I /opt/backbreaker-session/session_service.py --discord-test \
+        --alerts-webhook-file /etc/credstore/backbreaker-session-alerts-webhook
+    sudo systemctl restart backbreaker-session
+
+The restart posts the first "stopped" and "up". What the service can't say is the machine itself
+going down or off the network: the next start says the last run never stopped, but only once the
+machine is back.
+
 **The machine's own firewall**, optional, behind Lightsail's: `sudo nft -f nftables.conf` loads
 the rules of `packaging/service/nftables.conf` until the next reboot. They keep SSH open (six new
 connections a minute) and the session you're in, but read the file first; if anything goes wrong,

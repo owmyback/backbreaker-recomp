@@ -418,6 +418,15 @@ minute, twice), the service logs that once and keeps the report all the same. No
 notices. `--discord-test` sends one test notice through the file's webhook and says whether
 Discord took it.
 
+**Server alerts.** With `--alerts-webhook-file FILE` (another channel's webhook, the same kind
+of file) the service posts in that channel when it starts, saying so if its last run never
+stopped (a marker it leaves beside its key while it runs is still there: the machine went down).
+The unit's stop hook (`--alert-stopped`, its `ExecStopPost`) posts when it stops, and why, from
+what systemd tells it: stopped by someone, an error and its exit status, a crash or a kill and
+the signal, out of memory. systemd takes a unit's credentials away before its stop hook runs, so
+each start keeps a copy of the webhook beside the key, readable by the service's user alone, and
+removes it when it is given none. `--discord-test` tests this webhook too.
+
 **A datagram (1)**: u32 the accused's virtual address, the 32-byte key the game opened it with,
 then the datagram as the relay delivered it (its number, the sealed body and the tag). A game's
 runtime sends one when a datagram from another player opens with the key the two share and is
@@ -495,7 +504,8 @@ says so when the list is more than a minute old.
                              [--list-file FILE] [--no-matchmaking] [--max-games N]
                              [--max-per-address N] [--ban-file FILE] [--names-file FILE]
                              [--reports-file FILE] [--identities-file FILE] [--work-bits N]
-                             [--discord-webhook-file FILE [--discord-test]] [--verbose]
+                             [--discord-webhook-file FILE] [--alerts-webhook-file FILE]
+                             [--discord-test] [--alert-stopped] [--verbose]
 
 It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the first run
 (`session_service.key` in the current folder) and prints the public half:

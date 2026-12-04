@@ -7,6 +7,8 @@ recorded packet of its accepted a second time.
 
 Needs the `cryptography` package, as the service does."""
 import collections
+import contextlib
+import io
 import json
 import os
 import random
@@ -2071,6 +2073,97 @@ class ReportNoticeTest(unittest.TestCase):
         status, why = ss.post_to_discord(url, {'content': 'gone'})
         self.assertIsNone(status)
         self.assertTrue(why)
+
+
+class AlertTest(unittest.TestCase):
+    """The alerts channel (--alerts-webhook-file): a message when the service starts, and one from
+    the unit's stop hook (--alert-stopped) when it stops, saying why."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.marker = os.path.join(self.folder, ss.ALERT_MARKER)
+
+    def test_a_start_after_a_run_that_never_stopped_says_so(self):
+        self.assertNotIn('never stopped', ss.start_alert(self.marker))
+        self.assertTrue(os.path.exists(self.marker), 'the marker stays while the service runs')
+        self.assertIn('never stopped: the machine went down', ss.start_alert(self.marker))
+        ss.stop_alert(self.marker, {'SERVICE_RESULT': 'success', 'EXIT_CODE': 'exited', 'EXIT_STATUS': '0'})
+        self.assertFalse(os.path.exists(self.marker), 'the stop hook takes it away')
+        self.assertIn('**up**', ss.start_alert(self.marker))
+        self.assertNotIn('never stopped', ss.start_alert(self.marker + '-other'))
+
+    def test_the_stop_says_why(self):
+        def why(result, code='', status=''):
+            return ss.stop_alert(self.marker, {'SERVICE_RESULT': result, 'EXIT_CODE': code, 'EXIT_STATUS': status})
+        self.assertIn('**stopped**: someone stopped or restarted it', why('success', 'exited', '0'))
+        self.assertIn('**down**: it stopped with an error (exit status 2)', why('exit-code', 'exited', '2'))
+        self.assertIn('it crashed (signal SEGV)', why('core-dump', 'dumped', 'SEGV'))
+        self.assertIn('it was killed (signal KILL)', why('signal', 'killed', 'KILL'))
+        self.assertIn('too much memory', why('oom-kill', 'killed', 'KILL'))
+        self.assertIn('it stopped (resources)', why('resources'))
+        self.assertIn('no reason given', ss.stop_alert(self.marker, {}))
+        self.assertIn('journalctl -u backbreaker-session', why('exit-code', 'exited', '1'))
+
+    def test_an_alert_is_tried_twice_at_most_and_never_waits_long(self):
+        posted, paused = [], []
+
+        def post(url, body):
+            posted.append(body)
+            return (429, 30.0) if len(posted) == 1 else (204, None)
+        self.assertTrue(ss.send_alert(HOOK, 'x', post=post, pause=paused.append))
+        self.assertEqual((len(posted), paused), (2, [5.0]))
+        self.assertEqual(posted[0]['allowed_mentions'], {'parse': []})
+        posted.clear()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(ss.send_alert(HOOK, 'x', post=lambda url, body: (posted.append(body), (500, None))[1]))
+        self.assertEqual(len(posted), 1, 'not again after an error that is not a wait')
+        self.assertIn('did not reach Discord (500)', out.getvalue())
+
+    def run_main(self, *argv, env=None):
+        posted = []
+        with unittest.mock.patch.object(sys, 'argv', ['session_service.py', *argv]), \
+                unittest.mock.patch.object(ss, 'post_to_discord', lambda url, body: (posted.append((url, body)), (204, None))[1]), \
+                unittest.mock.patch.dict(os.environ, env or {}), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as stop:
+                ss.main()
+        return stop.exception.code, posted
+
+    def test_the_stop_hook_posts_through_the_copy_the_start_kept_and_never_fails(self):
+        key = os.path.join(self.folder, 'session_service.key')
+        copy = os.path.join(self.folder, ss.ALERT_COPY)
+        stop = {'SERVICE_RESULT': 'core-dump', 'EXIT_CODE': 'dumped', 'EXIT_STATUS': 'SEGV'}
+        code, posted = self.run_main('--alert-stopped', '--key-file', key, env=stop)
+        self.assertEqual((code, posted), (0, []), 'no copy: nothing, and no failure')
+        ss.keep_alert_copy(copy, HOOK)
+        self.assertEqual(os.stat(copy).st_mode & 0o777, 0o600)
+        with open(self.marker, 'w') as f:
+            f.write('1\n')
+        code, posted = self.run_main('--alert-stopped', '--key-file', key, env=stop)
+        self.assertEqual(code, 0)
+        (url, body), = posted
+        self.assertEqual(url, HOOK)
+        self.assertIn('it crashed (signal SEGV)', body['content'])
+        self.assertFalse(os.path.exists(self.marker), "the start's marker is taken away")
+        os.chmod(copy, 0o666)
+        self.assertEqual(self.run_main('--alert-stopped', '--key-file', key, env=stop), (0, []),
+                         'a copy others can write is not used, and fails nothing either')
+        ss.keep_alert_copy(copy, None)
+        self.assertFalse(os.path.exists(copy), 'no credential at the start: no copy, so no alerts')
+        ss.keep_alert_copy(copy, None)
+
+    def test_the_alerts_webhook_takes_a_test_message(self):
+        hook = os.path.join(self.folder, 'alerts')
+        with open(hook, 'w') as f:
+            f.write(HOOK)
+        os.chmod(hook, 0o600)
+        code, posted = self.run_main('--discord-test', '--alerts-webhook-file', hook, '--key-file',
+                                     os.path.join(self.folder, 'session_service.key'))
+        self.assertEqual(code, 0)
+        self.assertIn('its alerts here', posted[0][1]['content'])
+        self.assertFalse(os.path.exists(os.path.join(self.folder, ss.ALERT_COPY)), 'a test keeps no copy')
 
 
 class LoopTest(unittest.TestCase):
