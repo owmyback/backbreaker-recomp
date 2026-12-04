@@ -1,5 +1,5 @@
-// Checks runtime/hid/code_chord.h, View held with Y pressed for the friend-code panel (#223) and
-// with X for the online name's: the chord fires and the game sees neither button, a tap of View
+// Checks runtime/hid/code_chord.h, View held with Y pressed for the friend-code panel (#223), with
+// X for the online name's and with B for a report's: the chord fires and the game sees neither button, a tap of View
 // reaches the game late, View held reaches it after the window, and nothing is held back while the
 // chord can't open the panel. No game files, no generated headers:
 //   clang++ -std=c++20 -Wall -Wextra -O2 tests/code_chord_test.cpp -o build/code_chord_test
@@ -23,7 +23,7 @@ static void check(bool ok, const char* what)
 
 namespace
 {
-    constexpr uint16_t kBack = CodeChord::kBack, kX = CodeChord::kX, kY = CodeChord::kY, kA = 0x1000;
+    constexpr uint16_t kBack = CodeChord::kBack, kB = CodeChord::kB, kX = CodeChord::kX, kY = CodeChord::kY, kA = 0x1000;
     constexpr double kLook = 1.0 / 60; // the presenter looks once a frame
 
     struct Run
@@ -35,7 +35,7 @@ namespace
         uint16_t seen = 0;
         // Holds `buttons` for `seconds`, looking every kLook; what the game saw, ORed and ANDed
         uint16_t any = 0, all = 0xFFFF;
-        void hold(uint16_t buttons, double seconds, uint16_t armed = kX | kY)
+        void hold(uint16_t buttons, double seconds, uint16_t armed = kB | kX | kY)
         {
             any = 0;
             all = 0xFFFF;
@@ -163,6 +163,26 @@ int main()
         r.hold(kBack, 0.1, kY);
         r.hold(kBack | kY, 0.2, kY);
         check(r.fired && r.which == kY, "and View with Y still opens the friend-code panel");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack, 0.1);
+        r.hold(kBack | kB, 0.3);
+        check(r.fired && r.which == kB, "View held, then B: the report chord");
+        check(!(r.any & (kBack | kB)), "the game sees neither button of the report chord (B is its Back)");
+        r.hold(0, 0.2);
+        r.hold(kBack, 0.1);
+        r.hold(kBack | kB | kX, 0.2);
+        check(r.which == kX, "X and B together: the name's chord, and B goes to the game");
+        check(!(r.any & kX) && (r.any & kB), "only the chord's button is held back");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5, kX | kY);
+        r.hold(kBack, 0.1, kX | kY);
+        r.hold(kBack | kB, 0.3, kX | kY);
+        check(!r.fired && (r.any & kB), "B not armed (nobody to report): View with B is the game's");
     }
     {
         Run r;

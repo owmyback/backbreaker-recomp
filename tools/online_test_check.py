@@ -125,16 +125,18 @@ def check_game_log(path, text, report):
         if '[online] the name did not change to' in l:
             report.flag(path, strip(l).replace('WARNING: ', ''))
 
-    # Reports: the runtime's own (a datagram out of the framing), Player Review's, and the one after a crash
-    # (a note when it crashed, the question at the next start: docs/online-protocol.md, "Reports")
+    # Reports: the runtime's own (a datagram out of the framing), Player Review's, View + B's (F4),
+    # and the one after a crash (a note when it crashed, the question at the next start:
+    # docs/online-protocol.md, "Reports")
     for l in lines:
-        if ('[session] Player Review:' in l or 'the game crashed in a match with another player' in l
+        if ('[session] Player Review:' in l or '[session] Report a player:' in l or '[session] the other player is gone' in l
+                or 'the game crashed in a match with another player' in l
                 or '[session] the game crashed in an online match' in l or 'the last crash in an online match was' in l or '[online] the session service kept the report' in l
                 or '[online] the session service already had the report' in l or '[online] the session service keeps no' in l
                 or 'the crash is not reported' in l or 'a report after the crash' in l or 'asking whether to report the crash' in l
                 or 'the crash was not offered for a report' in l):
             say('  ' + strip(l))
-        m = re.search(r'(Player Review: a report about [0-9A-F]+ sent|a report after the crash, about [0-9A-F]+): status (\d+)', l)
+        m = re.search(r'((?:Player Review|Report a player): a report about [0-9A-F]+ sent|a report after the crash, about [0-9A-F]+): status (\d+)', l)
         if m and m.group(2) != '0':
             report.flag(path, f'a report the service did not take: {strip(l)}')
         elif m and 'not kept' in l:

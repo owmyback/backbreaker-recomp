@@ -95,6 +95,10 @@ namespace
     // made; a code the player gave becomes an invitation the player accepted, which the game takes
     // as on the console (XN_LIVE_INVITE_ACCEPTED, XInviteGetAcceptedInfo, search by ID, join).
     std::string g_friendCode;                 // of the session this game hosts
+    // The other player this game was last in a session with (a remote member that joined), whom
+    // View + B or F4 reports (kernel::askReport): the console's Recent Players, one deep. 0 until
+    // there is one. The service takes a report only about a player of a session on this connection.
+    uint64_t g_lastPlayer = 0;
     bool g_haveInvite = false, g_inviteTold = false;
     uint8_t g_invite[kServiceResultSize] = {}; // the session, as the service described it
     constexpr uint32_t XN_LIVE_INVITE_ACCEPTED = 0x02000002;
@@ -433,23 +437,37 @@ namespace
         if (count > 16 || (xuids && !span(xuids, count * 8ull)) || (indices && !span(indices, count * 4ull)) ||
             (slots && !span(slots, count * 4ull)) || (!xuids && !indices))
             return ERROR_INVALID_PARAMETER;
-        std::lock_guard guard(g_lock);
-        if (!s->created) return X_ONLINE_E_SESSION_WRONG_STATE;
-        for (uint32_t i = 0; i < count; i++)
+        bool overEarly = false; // the other player left a match that had started, with this game still in it
         {
-            Member m{};
-            m.local = xuids == 0;
-            m.userIndex = m.local ? read32(indices + i * 4) : 0xFE; // XUSER_INDEX_NONE for a remote one
-            m.xuid = m.local ? online::xuid() : read64(xuids + i * 8);
-            m.privateSlot = slots && read32(slots + i * 4) != 0;
-            auto it = std::find_if(s->members.begin(), s->members.end(), [&](const Member& o) { return o.xuid == m.xuid; });
-            if (join && it == s->members.end()) s->members.push_back(m);
-            else if (!join && it != s->members.end()) s->members.erase(it);
-            // A crash from here until the other player leaves is one the next start asks about
-            if (!m.local && join) online::crash_note::arm(s->id, m.xuid);
-            else if (!m.local) online::crash_note::disarm(m.xuid);
-            info("[session] %s %s: XUID %016llX (%zu in the session)", m.local ? "local player" : "remote player",
-                 join ? "joined" : "left", (unsigned long long)m.xuid, s->members.size());
+            std::lock_guard guard(g_lock);
+            if (!s->created) return X_ONLINE_E_SESSION_WRONG_STATE;
+            for (uint32_t i = 0; i < count; i++)
+            {
+                Member m{};
+                m.local = xuids == 0;
+                m.userIndex = m.local ? read32(indices + i * 4) : 0xFE; // XUSER_INDEX_NONE for a remote one
+                m.xuid = m.local ? online::xuid() : read64(xuids + i * 8);
+                m.privateSlot = slots && read32(slots + i * 4) != 0;
+                auto it = std::find_if(s->members.begin(), s->members.end(), [&](const Member& o) { return o.xuid == m.xuid; });
+                if (!m.local && !join && it != s->members.end() && (s->state == State::InGame || s->state == State::Reporting) &&
+                    std::any_of(s->members.begin(), s->members.end(), [](const Member& o) { return o.local; }))
+                    overEarly = true;
+                if (join && it == s->members.end()) s->members.push_back(m);
+                else if (!join && it != s->members.end()) s->members.erase(it);
+                if (!m.local && join) g_lastPlayer = m.xuid;
+                // A crash from here until the other player leaves is one the next start asks about
+                if (!m.local && join) online::crash_note::arm(s->id, m.xuid);
+                else if (!m.local) online::crash_note::disarm(m.xuid);
+                info("[session] %s %s: XUID %016llX (%zu in the session)", m.local ? "local player" : "remote player",
+                     join ? "joined" : "left", (unsigned long long)m.xuid, s->members.size());
+            }
+        }
+        // The game's own Player Review is on the results screen after a whole match, and a match
+        // the other player left goes back to the menus without it: this says how to report them
+        if (overEarly)
+        {
+            info("[session] the other player is gone from a match that had started: View + B or F4 reports them");
+            kernel::postNotice({ "MATCH OVER", "To report the other player, hold View and press B at the menus (F4 on a keyboard).", {} });
         }
         return ERROR_SUCCESS;
     }
@@ -602,6 +620,56 @@ namespace kernel
         return g_friendCode;
     }
 
+    // The report panel: Player Review's (the game's Feedback button) and View + B's. `how` names it
+    // in the log. The player says in a few words what happened, and the session service keeps it
+    // for a person to review (docs/online-protocol.md, "Reports").
+    void reportPlayer(uint64_t player, const char* how)
+    {
+        TextEntryRequest request;
+        request.title = u"REPORT THIS PLAYER";
+        request.description = u"Say in a few words what happened (an offensive name, cheating, abuse). A moderator reads every "
+                              u"report, and nothing happens on its own. Cancel to send nothing.";
+        request.maxLength = online::kMaxReportWords;
+        const std::string what = how;
+        const bool asked = askText(std::move(request), [player, what](bool accepted, const std::u16string& text) {
+            if (!accepted) return;
+            std::string words;
+            for (char16_t c : text)
+                if (c >= 0x20 && c < 0x7F && words.size() < online::kMaxReportWords) words += char(c);
+            while (!words.empty() && words.back() == ' ') words.pop_back();
+            while (!words.empty() && words.front() == ' ') words.erase(words.begin());
+            if (words.empty())
+            {
+                postNotice({ "NOTHING SENT", "A report needs a few words of what happened.", {} });
+                return;
+            }
+            // On a thread of its own, like a friend code: this is the thread that draws the window
+            std::thread([player, words, what] {
+                std::vector<uint8_t> body{ online::kReportPlayer };
+                for (int i = 7; i >= 0; i--) body.push_back(uint8_t(player >> (i * 8)));
+                body.push_back(uint8_t(words.size()));
+                body.insert(body.end(), words.begin(), words.end());
+                std::vector<uint8_t> reply;
+                const uint8_t status = online::call(online::kReport, std::move(body), &reply);
+                info("[session] %s: a report about %016llX sent: status %u%s", what.c_str(), (unsigned long long)player, status,
+                     status == online::kOk && !reply.empty() ? reply[0] == 0 ? ", kept" : reply[0] == 2 ? ", reported already" : ", not kept" : "");
+                if (status == online::kOk && !reply.empty() && reply[0] != 1)
+                    postNotice({ "REPORT SENT", reply[0] == 2 ? "You reported this player already. A moderator will look at it."
+                                                               : "A moderator will look at it. Thank you.", {} });
+                else if (status == online::kOk)
+                    postNotice({ "REPORT NOT KEPT", "This session service keeps no reports.", {} });
+                else if (status == online::kNotMember)
+                    postNotice({ "NO REPORT", "Only a player you played since your game connected can be reported.", {} });
+                else if (status == online::kLimit)
+                    postNotice({ "NO REPORT", "You have sent as many reports as one connection may.", {} });
+                else
+                    postNotice({ "NO REPORT", "The session service did not take it. Try again later.", {} });
+            }).detach();
+        });
+        if (asked) info("[session] %s: asking what happened, to report it", how);
+        else info("[session] %s: no window to ask in", how);
+    }
+
     namespace
     {
         // A match or a practice is being played: the game manager's current stage (the slot at +212
@@ -623,6 +691,29 @@ namespace kernel
     // Not while a match is being played: the panel would cover it, and joining another match from
     // one can't work anyway
     bool canJoinByCode() { return online::connected() && !gameUnderway(); }
+
+    bool canReportPlayer()
+    {
+        if (!canJoinByCode()) return false;
+        std::lock_guard guard(g_lock);
+        return g_lastPlayer != 0;
+    }
+
+    void askReport()
+    {
+        if (!online::connected()) return;
+        uint64_t player;
+        {
+            std::lock_guard guard(g_lock);
+            player = g_lastPlayer;
+        }
+        if (!player)
+        {
+            postNotice({ "NO ONE TO REPORT", "Only a player you played since the game started can be reported.", {} });
+            return;
+        }
+        reportPlayer(player, "Report a player");
+    }
 
     // The code as people say it: ABC-234
     std::string spoken(const std::string& code)
@@ -928,57 +1019,15 @@ GUEST_IMPORT(XamShowGamerCardUIForXUID)
 
 // u32 XamShowPlayerReviewUI(u32 UserIndex, XUID Player): Player Review, the console's way to rate
 // or report someone after a match (a Feedback button, on what looks like the online results
-// screen). Here it reports: the player says in a few words what happened, and the session service
-// keeps it for a person to review (docs/online-protocol.md, "Reports"). The service takes a report
-// only about a player this game shared a session with on this connection, and nothing happens to
-// anyone on its own.
+// screen). Here it reports, in the panel View + B opens too (kernel::reportPlayer): the player says
+// in a few words what happened, and the session service keeps it for a person to review
+// (docs/online-protocol.md, "Reports"). The service takes a report only about a player this game
+// shared a session with on this connection, and nothing happens to anyone on its own.
 GUEST_IMPORT(XamShowPlayerReviewUI)
 {
     ctx.r3.u64 = 0;
     if (!online::connected()) return;
-    const uint64_t player = ctx.r4.u64;
-    kernel::TextEntryRequest request;
-    request.title = u"REPORT THIS PLAYER";
-    request.description = u"Say in a few words what happened (an offensive name, cheating, abuse). A moderator reads every "
-                          u"report, and nothing happens on its own. Cancel to send nothing.";
-    request.maxLength = online::kMaxReportWords;
-    const bool asked = kernel::askText(std::move(request), [player](bool accepted, const std::u16string& text) {
-        if (!accepted) return;
-        std::string words;
-        for (char16_t c : text)
-            if (c >= 0x20 && c < 0x7F && words.size() < online::kMaxReportWords) words += char(c);
-        while (!words.empty() && words.back() == ' ') words.pop_back();
-        while (!words.empty() && words.front() == ' ') words.erase(words.begin());
-        if (words.empty())
-        {
-            kernel::postNotice({ "NOTHING SENT", "A report needs a few words of what happened.", {} });
-            return;
-        }
-        // On a thread of its own, like a friend code: this is the thread that draws the window
-        std::thread([player, words] {
-            std::vector<uint8_t> body{ online::kReportPlayer };
-            for (int i = 7; i >= 0; i--) body.push_back(uint8_t(player >> (i * 8)));
-            body.push_back(uint8_t(words.size()));
-            body.insert(body.end(), words.begin(), words.end());
-            std::vector<uint8_t> reply;
-            const uint8_t status = online::call(online::kReport, std::move(body), &reply);
-            info("[session] Player Review: a report about %016llX sent: status %u%s", (unsigned long long)player, status,
-                 status == online::kOk && !reply.empty() ? reply[0] == 0 ? ", kept" : reply[0] == 2 ? ", reported already" : ", not kept" : "");
-            if (status == online::kOk && !reply.empty() && reply[0] != 1)
-                kernel::postNotice({ "REPORT SENT", reply[0] == 2 ? "You reported this player already. A moderator will look at it."
-                                                          : "A moderator will look at it. Thank you.", {} });
-            else if (status == online::kOk)
-                kernel::postNotice({ "REPORT NOT KEPT", "This session service keeps no reports.", {} });
-            else if (status == online::kNotMember)
-                kernel::postNotice({ "NO REPORT", "Only a player you played since your game connected can be reported.", {} });
-            else if (status == online::kLimit)
-                kernel::postNotice({ "NO REPORT", "You have sent as many reports as one connection may.", {} });
-            else
-                kernel::postNotice({ "NO REPORT", "The session service did not take it. Try again later.", {} });
-        }).detach();
-    });
-    if (asked) info("[session] Player Review: asking what happened, to report it");
-    else info("[session] Player Review: no window to ask in");
+    kernel::reportPlayer(ctx.r4.u64, "Player Review");
 }
 
 // u32 XamUserCreateStatsEnumerator(u32 TitleId, u32 Kind, u64 Pivot, u32 Rows, u32 SpecCount,

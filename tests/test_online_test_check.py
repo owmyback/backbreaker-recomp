@@ -135,6 +135,9 @@ class CheckTest(unittest.TestCase):
             "[rt] [online] this installation's puzzle is solved (32 tries, 41 s): Quick Match and the hosting list are open to it\n"
             '[rt] [session] Player Review: asking what happened, to report it\n'
             '[rt] [session] Player Review: a report about 0009000000000002 sent: status 0, kept\n'
+            '[rt] [session] the other player is gone from a match that had started: View + B or F4 reports them\n'
+            '[rt] [session] Report a player: asking what happened, to report it\n'
+            '[rt] [session] Report a player: a report about 0009000000000002 sent: status 0, reported already\n'
             '[rt] [online] the game crashed in a match with another player: the next start asks whether to report it\n'
             '[rt] [session] the game crashed in an online match 2 minute(s) ago (signal 11 at guest 82676AF8): asking whether to '
             'report it\n'
@@ -152,13 +155,15 @@ class CheckTest(unittest.TestCase):
         for line in ('puzzle is solved (32 tries, 41 s)', 'Player Review: a report about 0009000000000002 sent: status 0, kept',
                      'the next start asks whether to report it', 'a report after the crash, about 0009000000000002: status 0',
                      'solved its puzzle: a new installation', 'about ffeeddcc: player, can not be checked; kept for review',
-                     'report notices go to a Discord channel', 'a new installation plays strangers'):
+                     'report notices go to a Discord channel', 'a new installation plays strangers',
+                     'the other player is gone from a match', 'Report a player: a report about 0009000000000002 sent: status 0'):
             self.assertIn(line, out)
 
         bad = GOOD_LOG + new + (
             '[rt] WARNING: [online] the session service lets in only so many new installations from one network a week: matches '
             'with strangers open to this one in 3 day(s) (friend codes work now)\n'
-            '[rt] [session] Player Review: a report about 0009000000000002 sent: status 4\n')
+            '[rt] [session] Player Review: a report about 0009000000000002 sent: status 4\n'
+            '[rt] [session] Report a player: a report about 0009000000000002 sent: status 6\n')
         self.write('host/backbreaker.log', bad)
         self.write('service.log', service + (
             '[service] report from ffeeddcc about 00112233: framing, confirmed; kept for review\n'
@@ -169,6 +174,7 @@ class CheckTest(unittest.TestCase):
         self.assertIn('the puzzle was not solved in this log', out)
         look = out.split('== To look at', 1)[1]
         for what in ('new installations from one network a week', 'a report the service did not take: [session] Player Review',
+                     'a report the service did not take: [session] Report a player',
                      "a datagram out of the game's framing was reported", 'a report was not kept',
                      'a report notice did not reach Discord'):
             self.assertIn(what, look)

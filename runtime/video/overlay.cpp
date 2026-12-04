@@ -40,6 +40,7 @@ namespace overlay
                            kLs = 0x0040, kLb = 0x0100, kRb = 0x0200, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000,
                            kGuide = 0x0400, kCodeChord = 0x0800; // kCodeChord: View held with Y pressed (hid.h)
         constexpr uint32_t kNameChord = 0x10000;                  // View held with X pressed (hid.h)
+        constexpr uint32_t kReportChord = 0x20000;                // View held with B pressed (hid.h)
 
         // ---- what is shown ----
         bool g_listOpen = false;
@@ -893,6 +894,11 @@ namespace overlay
             if (!e.key.repeat) kernel::askOnlineName(); // in a match lobby, a notice that it can't be now
             return true;
         }
+        if (k == SDLK_F4 && !(e.key.mod & SDL_KMOD_ALT) && kernel::canJoinByCode() && !g_entryOpen) // Alt+F4 closes the window
+        {
+            if (!e.key.repeat) kernel::askReport(); // with nobody to report, a notice that says so
+            return true;
+        }
         if (k == SDLK_F1)
         {
             if (!g_showAchievements) return false; // the list is off (show_achievements): not our key
@@ -935,7 +941,8 @@ namespace overlay
                 info("[overlay] %s", now ? "the friend-code panel can be opened now (F2, or View + Y)"
                                          : "the friend-code panel can't be opened now (a match is being played, or online play isn't connected)");
             }
-            hid::setCodeChordsArmed(!g_entryOpen && !g_listOpen && now, !g_entryOpen && !g_listOpen && kernel::canChangeOnlineName());
+            const bool free = !g_entryOpen && !g_listOpen;
+            hid::setCodeChordsArmed(free && now, free && kernel::canChangeOnlineName(), free && kernel::canReportPlayer());
         }
         if (!presses) return;
         if (g_entryOpen)
@@ -956,6 +963,11 @@ namespace overlay
         if ((presses & kNameChord) && !g_entryOpen && kernel::canChangeOnlineName())
         {
             kernel::askOnlineName();
+            return;
+        }
+        if ((presses & kReportChord) && !g_entryOpen && kernel::canReportPlayer())
+        {
+            kernel::askReport();
             return;
         }
         if ((presses & kGuide) && g_showAchievements) { setOpen(!g_listOpen); return; }

@@ -235,7 +235,9 @@ stutter, a message, a player who is somewhere else):
 6. **Tackle Alley**: one match of it by friend code, to the end. No test so far has played it
    online.
 7. **A player leaves**: in a match, one player closes the game. What does the other's game do?
-   Then both start again and meet by friend code once more.
+   It should say MATCH OVER and how to report the other player: at the menus, hold View and
+   press B (F4 on a keyboard), type `test report` and Done, and it says REPORT SENT. Then both
+   start again and meet by friend code once more.
 8. **Quick Match**, once, Linux with Windows is enough, after both logs say the puzzle is solved.
    Turn matchmaking on at the server, every other option staying as it is:
 

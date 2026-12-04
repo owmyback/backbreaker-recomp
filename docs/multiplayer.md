@@ -986,6 +986,11 @@ someone who was sent away can come back under a new name. Decided by the maintai
   each installation's last 8 matches for a day, in memory, for this. **Report notices, built
   2026-12-04**: each report kept puts a line in the moderators' Discord channel (its kind and
   whom it is about, nothing the player wrote), so nobody has to watch the server for them.
+  **Reporting a player who left, built 2026-12-04**: the game's Player Review is on the results
+  screen of a whole match only, and a match the other player leaves goes back to the menus
+  without it (the maintainer's test with the Steam Deck). At the menus, View held with B pressed
+  (F4) reports the other player this game was last in a session with, and a notice (MATCH OVER)
+  says so when one leaves a match that had started: the console's Recent Players, one deep.
 - **Quick Match and the list open** only when the ban list and these reports work, and after
   the sandbox (#213). Until then a public instance runs with `--no-matchmaking`, as
   `packaging/service` does: friend codes only.

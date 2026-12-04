@@ -1720,7 +1720,13 @@ outside the game: docs/online-protocol.md, "The 'who's hosting' list".
 **Reports.** The game's Player Review (`XamShowPlayerReviewUI`, which the game calls with the other
 player's XUID from a Feedback button on what looks like the online results screen) opens the
 text-entry panel: the player says in a few words what happened, the runtime sends it to the
-service as a report, and a notice says whether it was kept. The runtime also reports by itself a
+service as a report, and a notice says whether it was kept. The game offers that only after a
+whole match: one the other player left goes back to the menus without it. So at the menus F4, or
+View held with B pressed, opens the same panel about the other player this game was last in a
+session with (`kernel::askReport`; the chord counts only once there is one, and B is the game's
+otherwise), and when the other player is gone from a match that had started, a notice, MATCH
+OVER, says so. The service takes it as it takes Player Review's: about a player of a session on
+this connection. The runtime also reports by itself a
 datagram from another player that opens with the key the two share and is not in the game's
 framing, once a player a connection, with the line `a datagram from ... is not in the game's
 framing: it is dropped, and reported`. docs/online-protocol.md, "Reports", has what the service

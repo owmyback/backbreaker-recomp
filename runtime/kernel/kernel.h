@@ -129,6 +129,13 @@ namespace kernel
     // In a match lobby it says the name changes only at the menus.
     void askOnlineName();
     bool canChangeOnlineName(); // connected, no match or session, no change on its way
+    // Reports (xsession.cpp). reportPlayer: the panel that asks what happened and sends it to the
+    // service, for Player Review and the overlay's. askReport: the overlay's (F4, View held with B
+    // pressed), about the other player this game was last in a session with, which the game
+    // itself offers only on the results screen of a whole match.
+    void reportPlayer(uint64_t player, const char* how);
+    void askReport();
+    bool canReportPlayer(); // connected, no match being played, and a player to report
 
     // Patch variable and function-pointer import slots in the loaded image.
     void patchImports();
