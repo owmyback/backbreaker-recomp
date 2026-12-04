@@ -146,6 +146,10 @@ Command Prompt in the unzipped folder):
     ./Backbreaker-Recompiled-online-test-x86_64.AppImage title-update /path/to/TU_134U1UQ_0000008000000.00000000000G2
     Backbreaker-Recompiled.exe title-update C:\path\to\TU_134U1UQ_0000008000000.00000000000G2
 
+**Newer test installers** over an older install: replace the AppImage (on Windows, unzip the new
+zip and put the launch file below in its folder), keep the launch file, and start as before:
+`play` rebuilds what changed, and a new runtime only relinks, in seconds.
+
 Both players need the same disc release and the same update: the service matches games by a
 hash of the two, and a friend code for a game that differs says which one does. Nothing may be
 in the mods folder (`mods` beside `saves`): a game with mods stays offline and its log says so.
@@ -168,15 +172,15 @@ On Windows `play-online-test.bat`, in the unzipped folder:
     pause
 
 Start the game with that file; options after its name go to the game too (`./play-online-test.sh
---fps 30`). `--online-record` writes the match recording to the logs folder
+--show-fps 1`). `--online-record` writes the match recording to the logs folder
 (an `online-record-*.bin` per run, about 7 MB a match). On Windows leave the console window
 open: it is the game's.
 
-**The frame rate.** Both games must take a match's steps at the same rate, and the game now
-takes 30 a second in online sessions by itself (the screen keeps its 60). Test installers built
-before that (be78a51 and e12b9df among them) don't: a game at 60 (the default in a window) hosting or joining one at 30 falls
-behind and catches up in jumps. With one of those, add `--fps 30` to the end of the launch file's
-command on every player's machine (or after the file's name, with the `"$@"` or `%*` above).
+**The frame rate.** Online sessions take 60 steps a second, whatever the screen draws: a game
+drawing fewer frames takes two steps in some of them, so both keep time. That is online revision
+2 (test installers from 9c403a9 on). Older test installers are revision 1, and the service never
+puts a game of one revision in a session with the other: both players need installers of the
+same revision, best the same build.
 
 **Is it online?** The log (`backbreaker.log` in `~/.local/share/backbreaker-recomp/logs` or
 `%LOCALAPPDATA%\backbreaker-recomp\logs`) has `[online] connected to the session service at
@@ -186,6 +190,14 @@ game has locked itself out of (docs/multiplayer.md, "The sandbox"); on Windows a
 Windows:` line, and once the first frame is up one that says the game is at low integrity. If
 something doesn't work that did before (no sound, a controller or an overlay missing), add
 `--no-sandbox` to the launch file once and note whether that changes it.
+
+**The first start** on each computer (once for each installation, whichever installer): the log
+says `this installation is new to the session service: it plays friends by friend code now`,
+and the game solves a puzzle in the background, about a minute on a desktop processor, at low
+priority (docs/online-protocol.md, "New installations"). Friend codes work meanwhile; Quick Match
+waits for `this installation's puzzle is solved (N tries, S s)`. The service remembers the
+installation after that, and later starts don't ask. It lets in 5 new installations a week from
+one network: a sixth says NEW TO ONLINE PLAY and plays by friend code only.
 
 ## 4. What to play
 
@@ -199,25 +211,41 @@ stutter, a message, a player who is somewhere else):
    and joins.
 2. **A whole match** to the final whistle, with the shortest quarters the game offers. This is
    the one that matters most: no test so far has left the first quarter.
-3. **Again**: a rematch, or back to the lobby and a second kickoff in the same session.
-4. **Host and guest swapped**: the other player hosts, by friend code again.
-5. **A player leaves**: in a match, one player closes the game. What does the other's game do?
+3. **A report**, on the screen after that match: the game's Feedback (Player Review) on the
+   other player, probably on the results screen; where it is is part of the test. It asks what
+   happened: type a few words (`test report`) and Done. The game says REPORT SENT, and with
+   report notices set up (step 2) a line comes in the Discord channel. Note where the button was.
+4. **Again**: a rematch, or back to the lobby and a second kickoff in the same session.
+5. **Host and guest swapped**: the other player hosts, by friend code again.
+6. **Tackle Alley**: one match of it by friend code, to the end. No test so far has played it
+   online.
+7. **A player leaves**: in a match, one player closes the game. What does the other's game do?
    Then both start again and meet by friend code once more.
-6. **Quick Match**, once, Linux with Windows is enough. Turn matchmaking on at the server:
+8. **Quick Match**, once, Linux with Windows is enough, after both logs say the puzzle is solved.
+   Turn matchmaking on at the server, every other option staying as it is:
 
-       sudo systemctl edit backbreaker-session
+       sudo mkdir -p /etc/systemd/system/backbreaker-session.service.d
+       printf '[Service]\nEnvironment=MATCHMAKING=\n' | sudo tee /etc/systemd/system/backbreaker-session.service.d/quick-match.conf
+       sudo systemctl daemon-reload && sudo systemctl restart backbreaker-session
 
-   and put in the space it opens:
+   The journal no longer says `matchmaking is off`; games already connected notice within ten
+   seconds and connect again. Both players choose Quick Match: the first finds nothing and
+   hosts, the second finds that match. Afterwards, friend codes only again:
 
-       [Service]
-       ExecStart=
-       ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py --bind 0.0.0.0 --port 31000 --key-file /var/lib/backbreaker-session/session_service.key --ban-file /var/lib/backbreaker-session/bans --list-file /run/backbreaker-session/hosting.json
+       sudo rm /etc/systemd/system/backbreaker-session.service.d/quick-match.conf
+       sudo systemctl daemon-reload && sudo systemctl restart backbreaker-session
 
-   then `sudo systemctl restart backbreaker-session` (games already connected notice within ten
-   seconds and connect again). Both players choose Quick Match: the first finds nothing and
-   hosts, the second finds that match. Afterwards `sudo systemctl revert backbreaker-session`
-   and restart: friend codes only again. The firewall rule keeps strangers out meanwhile.
-7. **A ban**, optional, while matchmaking is on. The service's log has each game's identity in
+   The firewall rule keeps strangers out meanwhile.
+9. **The crash question**, optional, Linux, the last thing of a pairing. In a match, from
+   another terminal on one player's computer:
+
+       pkill -SEGV -x backbreaker
+
+   That game stops as if it had crashed, and its log says `the game crashed in a match with
+   another player: the next start asks whether to report it`. Start it again: once it is
+   online it asks THE GAME CRASHED IN AN ONLINE MATCH; type a few words and Done. It says
+   whether the report was kept (it names the other player, so it is a test report about them).
+10. **A ban**, optional, while matchmaking is on. The service's log has each game's identity in
    its "connected" line (`Name connected as 10.x.x.x (identity 0123...ef, ...)`), which is what
    a ban names (docs/online-protocol.md, "Bans"):
 
@@ -250,8 +278,13 @@ It tells the files apart by what is in them, says per file what happened (connec
 round trips, sealed traffic, what the framing check dropped, how each run ended; per recording,
 datagrams, rate and the longest silence), runs the framing check as it is now over the
 recordings when `build/datagram_check_test` is built (docs/testing.md, "A match's datagrams"),
-and ends with what to look at, or "Nothing to look at". The players' notes say what the logs
+and ends with what to look at, or "Nothing to look at". It also lists each installation's
+puzzle, the reports sent and kept, and the crash question. The players' notes say what the logs
 can't: what was on the screen.
+
+The test's reports, as a moderator would read them:
+
+    sudo python3 /opt/backbreaker-session/reports.py /var/lib/backbreaker-session/reports list --days 1
 
 ## 6. Afterwards
 

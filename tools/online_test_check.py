@@ -9,7 +9,8 @@ backbreaker-session -o cat > service.log), as files or folders; it tells them ap
 them. For each it says what happened: who connected to which service with which build, the
 sessions hosted and joined, round trips, sealed traffic that did not open, datagrams the framing
 check dropped, how each run ended; for a recording, how many datagrams over how long, and the
-longest silence. Then, under "To look at", each thing that is not what a good match leaves.
+longest silence; each installation's puzzle, the reports sent and kept, and the question after a
+crash. Then, under "To look at", each thing that is not what a good match leaves.
 
 With --datagram-check (or build/datagram_check_test when it exists) it also runs the framing check
 as it is now over the recordings (tests/fuzz/datagram_check_test.cpp): every datagram must pass.
@@ -103,11 +104,41 @@ def check_game_log(path, text, report):
         if ms:
             say(f'  behind the host on average over the match: {sum(ms) / len(ms):.0f} ms (1/30 s a frame)')
 
+    # A new installation's puzzle (docs/online-protocol.md, "New installations")
+    new = sum('[online] this installation is new to the session service' in l for l in lines)
+    for l in lines:
+        if ('[online] this installation is new to the session service' in l or "this installation's puzzle is solved" in l
+                or "took this installation's answer again" in l):
+            say(strip(l))
+    if new and not any("this installation's puzzle is solved" in l or "took this installation's answer again" in l
+                       for l in lines):
+        say('the puzzle was not solved in this log: Quick Match stays closed to this installation until it is')
+
+    # Reports: the runtime's own (a datagram out of the framing), Player Review's, and the one after a crash
+    # (a note when it crashed, the question at the next start: docs/online-protocol.md, "Reports")
+    for l in lines:
+        if ('[session] Player Review:' in l or 'the game crashed in a match with another player' in l
+                or '[session] the game crashed in an online match' in l or 'the last crash in an online match was' in l or '[online] the session service kept the report' in l
+                or '[online] the session service already had the report' in l or '[online] the session service keeps no' in l
+                or 'the crash is not reported' in l or 'a report after the crash' in l or 'asking whether to report the crash' in l
+                or 'the crash was not offered for a report' in l):
+            say('  ' + strip(l))
+        m = re.search(r'(Player Review: a report about [0-9A-F]+ sent|a report after the crash, about [0-9A-F]+): status (\d+)', l)
+        if m and m.group(2) != '0':
+            report.flag(path, f'a report the service did not take: {strip(l)}')
+        elif m and 'not kept' in l:
+            report.flag(path, f'a report the service did not keep (no --reports-file?): {strip(l)}')
+
     # Refusals, bans, losing the service
     for l in lines:
         if ('WARNING' in l or 'ERROR' in l) and ('[online]' in l or '[session]' in l or '[net]' in l):
             if 'did not open with the players' in l or 'not in the game\'s framing' in l:
                 continue  # counted below
+            if 'new installations from one network a week' in l or "this installation's puzzle" in l \
+                    or "this installation's answer" in l or 'did not take the report' in l:
+                say('  ' + strip(l))
+                report.flag(path, strip(l).replace('WARNING: ', ''))
+                continue
             say('  ' + strip(l))
             if 'no online play' in l or 'not connected' in l or 'could not join' in l or 'refused' in l:
                 report.flag(path, strip(l))
@@ -195,7 +226,8 @@ def check_service_log(path, text, report):
     out = []
     say = out.append
     for l in lines:
-        if l.startswith(('listening on', 'matchmaking is off', 'no ban file', 'the ban file')) or 'ban(s) read' in l:
+        if (l.startswith(('listening on', 'matchmaking is off', 'no ban file', 'the ban file', 'a new installation plays strangers',
+                          'report notices go to', 'no webhook file')) or 'ban(s) read' in l):
             say(l)
     connected = [l for l in lines if re.match(r'.+ connected as \d+\.\d+\.\d+\.\d+ \((identity [0-9a-f]+, )?game ', l)]
     games = {re.search(r'game ([0-9a-f]+)', l).group(1) for l in connected}
@@ -211,6 +243,21 @@ def check_service_log(path, text, report):
             report.flag(path, l)
         if 'wrong friend codes' in l:
             report.flag(path, l)
+        if ' solved its puzzle: ' in l:
+            say('  ' + l)
+        # A report: the players' own (Player Review, after a crash) are the test's; one the runtime
+        # sent by itself means a datagram broke the game's framing
+        m = re.match(r'report from \S+ about \S+: (\w+), ', l)
+        if m:
+            say('  ' + l)
+            if m.group(1) == 'framing':
+                report.flag(path, f'a datagram out of the game\'s framing was reported: {l}')
+            if 'not kept' in l:
+                report.flag(path, f'a report was not kept: {l}')
+        if 'did not reach Discord' in l or 'report notices reach Discord again' in l:
+            say('  ' + l)
+            if 'did not reach' in l:
+                report.flag(path, l)
     totals = dict.fromkeys(('hellos', 'welcomed', 'refused', 'handshakes ignored', 'packets relayed', 'dropped', 'strange',
                             'requests over the rate'), 0)
     for l in lines:

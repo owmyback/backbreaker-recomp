@@ -128,6 +128,52 @@ class CheckTest(unittest.TestCase):
         self.assertIn('2 different game builds', out)
         self.assertIn('is gone: nothing heard for 30 s', out.split('== To look at', 1)[1])
 
+    def test_the_puzzle_the_reports_and_the_crash_question(self):
+        new = ('[rt] [online] this installation is new to the session service: it plays friends by friend code now, and '
+               'strangers once it has solved its puzzle (about a minute of one core, once, in the background)\n')
+        good = GOOD_LOG + new + (
+            "[rt] [online] this installation's puzzle is solved (32 tries, 41 s): Quick Match and the hosting list are open to it\n"
+            '[rt] [session] Player Review: asking what happened, to report it\n'
+            '[rt] [session] Player Review: a report about 0009000000000002 sent: status 0, kept\n'
+            '[rt] [online] the game crashed in a match with another player: the next start asks whether to report it\n'
+            '[rt] [session] the game crashed in an online match 2 minute(s) ago (signal 11 at guest 82676AF8): asking whether to '
+            'report it\n'
+            '[rt] [session] a report after the crash, about 0009000000000002: status 0, kept\n')
+        service = SERVICE_LOG + (
+            '[service] a new installation plays strangers once it has solved its puzzle (11 bits, 0 installation(s) let in so far)\n'
+            '[service] report notices go to a Discord channel (--discord-webhook-file)\n'
+            '[service] Hosty (10.1.2.3) solved its puzzle: a new installation, let in to matches with strangers\n'
+            '[service] report from 00112233 about ffeeddcc: player, can not be checked; kept for review\n'
+            '[service] report from 00112233 about ffeeddcc: crash, the two played that match; kept for review\n')
+        self.write('host/backbreaker.log', good)
+        self.write('service.log', service)
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 0, out)
+        for line in ('puzzle is solved (32 tries, 41 s)', 'Player Review: a report about 0009000000000002 sent: status 0, kept',
+                     'the next start asks whether to report it', 'a report after the crash, about 0009000000000002: status 0',
+                     'solved its puzzle: a new installation', 'about ffeeddcc: player, can not be checked; kept for review',
+                     'report notices go to a Discord channel', 'a new installation plays strangers'):
+            self.assertIn(line, out)
+
+        bad = GOOD_LOG + new + (
+            '[rt] WARNING: [online] the session service lets in only so many new installations from one network a week: matches '
+            'with strangers open to this one in 3 day(s) (friend codes work now)\n'
+            '[rt] [session] Player Review: a report about 0009000000000002 sent: status 4\n')
+        self.write('host/backbreaker.log', bad)
+        self.write('service.log', service + (
+            '[service] report from ffeeddcc about 00112233: framing, confirmed; kept for review\n'
+            '[service] report from ffeeddcc about 00112233: player, can not be checked; not kept (no --reports-file)\n'
+            '[service] a report notice did not reach Discord (500): the reports are kept all the same\n'))
+        code, out = self.run_check(self.dir.name)
+        self.assertEqual(code, 1)
+        self.assertIn('the puzzle was not solved in this log', out)
+        look = out.split('== To look at', 1)[1]
+        for what in ('new installations from one network a week', 'a report the service did not take: [session] Player Review',
+                     "a datagram out of the game's framing was reported", 'a report was not kept',
+                     'a report notice did not reach Discord'):
+            self.assertIn(what, look)
+        self.assertNotIn('can not be checked; kept for review', look, "the players' own reports are the test's")
+
     def test_a_log_without_online_play_says_so(self):
         self.write('backbreaker.log', '[rt] built from 0123abc (main, built 2026-12-03)\n[rt] [gpu] something\n')
         code, out = self.run_check(self.dir.name)
