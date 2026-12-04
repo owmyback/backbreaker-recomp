@@ -133,7 +133,7 @@ static void entry(std::vector<uint8_t>& t, size_t at, uint16_t left, uint16_t ri
 }
 
 // A minimal retail-style XEX2: basic compression, no encryption, an execution info header
-static std::vector<uint8_t> makeXex(uint32_t titleId, uint16_t encryption = 0)
+static std::vector<uint8_t> makeXex(uint32_t titleId, uint16_t encryption = 0, uint32_t version = 2)
 {
     Bytes x;
     x.str("XEX2");
@@ -150,7 +150,7 @@ static std::vector<uint8_t> makeXex(uint32_t titleId, uint16_t encryption = 0)
     x.u32(4); x.u32(4);  // 4 bytes of data, then 4 zeros
     x.u32(2); x.u32(0);  // 2 bytes of data
     x.pad(0xA0);
-    x.u32(0x11223344); x.u32(2); x.u32(1); x.u32(titleId); x.u8(0); x.u8(0); x.u8(1); x.u8(1); x.u32(0);
+    x.u32(0x11223344); x.u32(version); x.u32(1); x.u32(titleId); x.u8(0); x.u8(0); x.u8(1); x.u8(1); x.u32(0);
     x.pad(0x200);
     x.str("MZabcd");
     x.pad(0x210);
@@ -458,6 +458,9 @@ int main()
         r = check(makeImage(makeXex(kBackbreakerTitleId), true));
         expect(r.status == CheckStatus::Damaged && r.message.find("isn't the known release") != std::string::npos,
                "Backbreaker's title ID with an unknown executable: " + r.message);
+        r = check(makeImage(makeXex(kBackbreakerTitleId, 0, 0x202), true));
+        expect(r.status == CheckStatus::Damaged && r.message.find("already has Title Update 2 merged") != std::string::npos,
+               "an image whose executable has Title Update 2 applied: " + r.message);
         auto cut = makeImage(makeXex(kBackbreakerTitleId), true);
         cut.resize(38 * 2048 + 100);
         r = check(cut);

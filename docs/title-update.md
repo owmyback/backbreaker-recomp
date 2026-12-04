@@ -49,6 +49,11 @@ through the installer. Both versions stay built, so switching either way takes a
 folder that can't be used (another game's, a damaged copy), the installer says so and starts the
 disc's version.
 
+**The disc image stays the disc's.** A console or Xenia installs the update apart from the disc, so a
+disc image made from your own disc is the one the installer wants, update installed or not. An
+image someone rebuilt with the update merged into its `default.xex` is refused, and the installer
+says so: make the image from the disc again, and give it the update's package as above.
+
 What the installer checks: the file is an Xbox 360 package for Backbreaker, it holds the three
 files the update is made of (`default.xexp`, the patch for the executable, and
 `PatchPackedOutputX360.pkh`/`.pkd`, the update's archive), and the patch is the one this project is
