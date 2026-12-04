@@ -167,19 +167,39 @@ PPC_FUNC(sub_8241A410)
     if (forced)
     {
         ctx.r3.u32 = (ctx.r3.u32 & ~0xF00u) | (forced << 8);
-        // And how many steps the game took, from its own count (the game object's +164, one a step)
+        // And how many steps the game took, from its own count (the game object's +164, one a step),
+        // and how evenly they fell on the frames: with 60 frames a second and 30 steps, every other
+        // frame should have one, and a step a frame early or late shows as a judder
         static auto from = std::chrono::steady_clock::now();
-        static uint32_t stepsFrom = 0;
+        static uint32_t stepsFrom = 0, stepsAtSwap = 0, sinceStep = 0;
+        static uint32_t byCount[3] = {}, uneven = 0;
         const auto now = std::chrono::steady_clock::now();
         const double seconds = std::chrono::duration<double>(now - from).count();
-        if (const uint32_t object = g_gameObject; object && seconds >= 10.0)
+        if (const uint32_t object = g_gameObject)
         {
             const uint32_t steps = __builtin_bswap32(*(const uint32_t*)(base + object + 164));
             const float tick = loadFloat(base, object + 172);
-            if (stepsFrom)
-                info("[game] test: %u gameplay steps in %.1f s of 1/%.0f s each: %.0f%% speed", steps - stepsFrom, seconds,
-                     1.0 / tick, 100.0 * (steps - stepsFrom) * tick / seconds);
-            from = now, stepsFrom = steps;
+            const uint32_t taken = steps - stepsAtSwap;
+            stepsAtSwap = steps;
+            const double framesPerStep = 60.0 / forced * tick;
+            sinceStep++;
+            byCount[std::min(taken, 2u)]++;
+            if (taken > 0 && stepsFrom)
+            {
+                if (framesPerStep >= 1.5 && (taken > 1 || std::fabs(sinceStep - framesPerStep) > 0.5))
+                    uneven++;
+                sinceStep = 0;
+            }
+            if (seconds >= 10.0)
+            {
+                if (stepsFrom)
+                    info("[game] test: %u gameplay steps in %.1f s of 1/%.0f s each: %.0f%% speed; frames with no step %u, "
+                         "one %u, more %u; a step a frame early or late %u times",
+                         steps - stepsFrom, seconds, 1.0 / tick, 100.0 * (steps - stepsFrom) * tick / seconds, byCount[0],
+                         byCount[1], byCount[2], uneven);
+                from = now, stepsFrom = steps;
+                byCount[0] = byCount[1] = byCount[2] = uneven = 0;
+            }
         }
     }
     static uint32_t last = ~0u, changes = 0;
