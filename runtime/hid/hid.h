@@ -31,7 +31,7 @@ namespace hid
     void setInputCaptured(bool captured);
     uint32_t takeMenuPresses();
     // Whether View with Y opens the friend-code panel now: the overlay says so every frame. While it
-    // does, a press of View waits up to 0.1 s for Y before the game gets it, and the game sees
-    // neither button of the chord.
+    // does, a press of View waits up to half a second for Y before the game gets it, and the game
+    // sees neither button of the chord (hid/code_chord.h).
     void setCodeChordArmed(bool armed);
 }

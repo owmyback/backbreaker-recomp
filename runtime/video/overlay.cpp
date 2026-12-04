@@ -910,7 +910,18 @@ namespace overlay
     void handlePad(uint32_t presses)
     {
         openEntryIfAsked();
-        hid::setCodeChordArmed(!g_entryOpen && !g_listOpen && kernel::canJoinByCode());
+        {
+            // View + Y works only at the menus with online play connected: the log says when that changes
+            static bool joinable = false;
+            const bool now = kernel::canJoinByCode();
+            if (now != joinable)
+            {
+                joinable = now;
+                info("[overlay] %s", now ? "the friend-code panel can be opened now (F2, or View + Y)"
+                                         : "the friend-code panel can't be opened now (a match is being played, or online play isn't connected)");
+            }
+            hid::setCodeChordArmed(!g_entryOpen && !g_listOpen && now);
+        }
         if (!presses) return;
         if (g_entryOpen)
         {

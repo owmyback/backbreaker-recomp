@@ -1669,9 +1669,11 @@ codes, the host's game is not the same one, no answer). The keys do nothing whil
 is not connected, nor while a match or a practice is being played (the game manager's stage is
 past IDLE: `kernel::canJoinByCode`). Not the Guide button: Steam and the system take it too, and
 opened their own overlay over the panel. The game doesn't see the chord: while it can open the
-panel, a press of View waits up to 0.1 s for Y before the game gets it (a tap of View reaches the
-game that much late), and after the chord the game sees neither button until it is let go
-(`runtime/hid/code_chord.h`). Y first and View after is no chord. `--overlay-preview-friend-code <file.png>[@WxH]` draws the notice and the panel
+panel, a press of View waits up to half a second for Y before the game gets it (a tap of View
+reaches the game when it is let go), and after the chord the game sees neither button until it
+is let go. Y pressed later, while View is still held, opens the panel all the same (the game has
+seen View by then, not Y). Y first and View after is no chord (`runtime/hid/code_chord.h`). The
+window was 0.1 s at first, too short for a person, and on Windows the panel never opened. `--overlay-preview-friend-code <file.png>[@WxH]` draws the notice and the panel
 into a PNG and exits. Notices are `kernel::postNotice` (`runtime/kernel/xam_keyboard.cpp`),
 which the overlay polls as it does the game's keyboard requests; the runtime's own question is
 `kernel::askText`, and the friend code's is `kernel::askFriendCode` (`runtime/kernel/xsession.cpp`).

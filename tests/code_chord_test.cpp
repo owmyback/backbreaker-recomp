@@ -62,7 +62,7 @@ int main()
         check(!(r.any & kBack), "View still held after Y is let go: still hidden");
         r.hold(0, 0.2);
         r.fired = false;
-        r.hold(kBack, 0.3);
+        r.hold(kBack, 0.7);
         check((r.seen & kBack) && !r.fired, "a later press of View alone is a new press, which the game gets after the window");
     }
     {
@@ -84,10 +84,30 @@ int main()
     {
         Run r;
         r.hold(0, 0.5);
-        r.hold(kBack, 0.5);
+        r.hold(kBack, 0.3);
+        check(!(r.any & kBack), "View held a while, as a person does before pressing Y: still held back");
+        r.hold(kBack | kY, 0.2);
+        check(r.fired && !(r.any & (kBack | kY)), "Y 0.3 s after View: the chord, and the game saw neither");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack, 0.8);
         check(r.seen & kBack, "View held past the window: the game has it");
         r.hold(kBack | kY, 0.2);
-        check(!r.fired && (r.all & kY) && (r.all & kBack), "Y after the window is the game's, not the chord");
+        check(r.fired && !(r.any & kY) && !(r.seen & kBack), "Y while View is still held: the chord all the same; Y hidden, View let go for the game");
+        r.hold(0, 0.2);
+        r.fired = false;
+        r.hold(kY, 0.2);
+        check(!r.fired && (r.all & kY), "Y alone afterwards is the game's");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack, 0.3);
+        r.hold(0, 0.05);
+        r.hold(kY, 0.2);
+        check(!r.fired && (r.all & kY), "View let go before Y: no chord");
     }
     {
         Run r;
@@ -103,6 +123,10 @@ int main()
         check(r.all & kBack, "not armed (a match, offline): View reaches the game at once");
         r.hold(kBack | kY, 0.2, false);
         check(!r.fired && (r.all & kY), "and View with Y is the game's");
+        r.hold(0, 0.2, false);
+        r.hold(kBack, 0.1, false);
+        r.hold(kBack | kY, 0.2, true);
+        check(!r.fired, "armed only after View went down: no chord");
     }
     {
         Run r;
