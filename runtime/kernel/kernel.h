@@ -108,9 +108,9 @@ namespace kernel
     // the answer) and hands it to the game as an invitation the player accepted. `why`: when it
     // fails, a sentence for the player.
     bool joinByCode(const std::string& code, std::string* why = nullptr);
-    bool canJoinByCode(); // online play is connected
-    // The overlay's "join a friend's match" (F2, or Y in the Guide's list): asks for the code in
-    // the text-entry panel, joins, and says how it went in a notice
+    bool canJoinByCode(); // online play is connected, and no match or practice is being played
+    // The overlay's "join a friend's match" (F2, View held with Y pressed, or Y in the achievements
+    // list): asks for the code in the text-entry panel, joins, and says how it went in a notice
     void askFriendCode();
     void tellOfInvite();                  // sends the notification, once a listener for it exists
     bool acceptedInvite(uint32_t info);   // XInviteGetAcceptedInfo's XINVITE_INFO

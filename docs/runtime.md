@@ -1656,12 +1656,17 @@ player typing it at the main menu), and `ask@SECONDS` opens the code's panel the
 **Friend codes on screen** (windowed). The host: Invite Friends in the match lobby (X) is the
 game's `XamShowFriendsUI`; the runtime answers it with a notice at the top of the picture,
 `FRIEND CODE  K7M-2QX`, for twelve seconds, and puts the code on the clipboard. The friend: F2,
-or Y while the achievements list is open (Guide; where `show_achievements` is off, Guide alone),
-opens the text-entry panel ("On-screen keyboard") with the title JOIN A FRIEND'S MATCH; the code
+View held with Y pressed (a PlayStation controller's Share or Create with Triangle), or Y while
+the achievements list is open, opens the text-entry panel ("On-screen keyboard") with the title JOIN A FRIEND'S MATCH; the code
 is typed on a keyboard or picked with the D-pad and A, with or without the dash, either case. A
 notice then says that the match was found, or why not (no match has the code, too many wrong
 codes, the host's game is not the same one, no answer). The keys do nothing while online play
-is not connected. `--overlay-preview-friend-code <file.png>[@WxH]` draws the notice and the panel
+is not connected, nor while a match or a practice is being played (the game manager's stage is
+past IDLE: `kernel::canJoinByCode`). Not the Guide button: Steam and the system take it too, and
+opened their own overlay over the panel. The game doesn't see the chord: while it can open the
+panel, a press of View waits up to 0.1 s for Y before the game gets it (a tap of View reaches the
+game that much late), and after the chord the game sees neither button until it is let go
+(`runtime/hid/code_chord.h`). Y first and View after is no chord. `--overlay-preview-friend-code <file.png>[@WxH]` draws the notice and the panel
 into a PNG and exits. Notices are `kernel::postNotice` (`runtime/kernel/xam_keyboard.cpp`),
 which the overlay polls as it does the game's keyboard requests; the runtime's own question is
 `kernel::askText`, and the friend code's is `kernel::askFriendCode` (`runtime/kernel/xsession.cpp`).

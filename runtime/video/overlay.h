@@ -6,8 +6,8 @@
 // the text-entry panel, which stands in for the console's on-screen keyboard when the game asks
 // for it (XamShowKeyboardUI: a custom team's name, city and abbreviation): text typed on a
 // keyboard or picked from a grid of keys with the controller (text_entry.h). For online play
-// (roadmap phase 12) the same panel takes a friend code (F2, or Y in the list, or Guide where the
-// list is off), and short notices from the runtime show at the top: the host's friend code when
+// (roadmap phase 12) the same panel takes a friend code (F2, View held with Y pressed, or Y in
+// the list; not during a match), and short notices from the runtime show at the top: the host's friend code when
 // the lobby's Invite Friends is pressed, and how joining by a code went.
 //
 // Everything here runs on the presenter thread (window events, controller presses, the present

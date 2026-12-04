@@ -167,8 +167,9 @@ order, and a note of the time and what was on screen whenever something looks wr
 stutter, a message, a player who is somewhere else):
 
 1. **Friend code.** One player hosts a private match and presses Invite Friends (X) in the lobby:
-   the code shows at the top of the picture. The other presses F2 (or Y in the Guide's list, or
-   the Guide) at the main menu, types the code, and joins.
+   the code shows at the top of the picture. The other presses F2 (or holds View and presses Y;
+   on a PlayStation controller Share or Create and Triangle) at the main menu, types the code,
+   and joins.
 2. **A whole match** to the final whistle, with the shortest quarters the game offers. This is
    the one that matters most: no test so far has left the first quarter.
 3. **Again**: a rematch, or back to the lobby and a second kickoff in the same session.

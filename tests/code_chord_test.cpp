@@ -1,0 +1,116 @@
+// Checks runtime/hid/code_chord.h, View held with Y pressed for the friend-code panel (#223): the
+// chord fires and the game sees neither button, a tap of View reaches the game late, View held
+// reaches it after the window, and nothing is held back while the chord can't open the panel. No
+// game files, no generated headers:
+//   clang++ -std=c++20 -Wall -Wextra -O2 tests/code_chord_test.cpp -o build/code_chord_test
+#include "../runtime/hid/code_chord.h"
+
+#include <cstdio>
+
+using hid::CodeChord;
+
+static int failures = 0, checks = 0;
+
+static void check(bool ok, const char* what)
+{
+    checks++;
+    if (!ok)
+    {
+        failures++;
+        printf("FAIL %s\n", what);
+    }
+}
+
+namespace
+{
+    constexpr uint16_t kBack = CodeChord::kBack, kY = CodeChord::kY, kA = 0x1000;
+    constexpr double kLook = 1.0 / 60; // the presenter looks once a frame
+
+    struct Run
+    {
+        CodeChord chord;
+        double t = 10;
+        bool fired = false;
+        uint16_t seen = 0;
+        // Holds `buttons` for `seconds`, looking every kLook; what the game saw, ORed and ANDed
+        uint16_t any = 0, all = 0xFFFF;
+        void hold(uint16_t buttons, double seconds, bool armed = true)
+        {
+            any = 0;
+            all = 0xFFFF;
+            for (double end = t + seconds; t < end - 1e-9; t += kLook)
+            {
+                fired |= chord.step(t, buttons, armed, seen);
+                any |= seen;
+                all &= seen;
+            }
+        }
+    };
+}
+
+int main()
+{
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack, 0.03);
+        check(!(r.any & kBack), "View pressed: the game doesn't see it yet");
+        r.hold(kBack | kY, 0.3);
+        check(r.fired, "Y pressed while View waits: the chord");
+        check(!(r.any & (kBack | kY)), "the game sees neither button while they stay held");
+        r.hold(kBack, 0.2);
+        check(!(r.any & kBack), "View still held after Y is let go: still hidden");
+        r.hold(0, 0.2);
+        r.fired = false;
+        r.hold(kBack, 0.3);
+        check((r.seen & kBack) && !r.fired, "a later press of View alone is a new press, which the game gets after the window");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack | kY, 0.2);
+        check(r.fired && !(r.any & (kBack | kY)), "View and Y in the same look: the chord");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack, 0.05);
+        check(!(r.any & kBack), "a tap of View: held back while it waits");
+        r.hold(0, CodeChord::kTap);
+        check((r.all & kBack) && !r.fired, "let go in time: the game gets the tap, for kTap");
+        r.hold(0, 0.1);
+        check(!(r.any & kBack), "and then it is let go for the game too");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kBack, 0.5);
+        check(r.seen & kBack, "View held past the window: the game has it");
+        r.hold(kBack | kY, 0.2);
+        check(!r.fired && (r.all & kY) && (r.all & kBack), "Y after the window is the game's, not the chord");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kY, 0.1);
+        r.hold(kY | kBack, 0.2);
+        check(!r.fired && (r.all & kBack) && (r.all & kY), "Y first, then View: no chord, both the game's");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5, false);
+        r.hold(kBack, 0.05, false);
+        check(r.all & kBack, "not armed (a match, offline): View reaches the game at once");
+        r.hold(kBack | kY, 0.2, false);
+        check(!r.fired && (r.all & kY), "and View with Y is the game's");
+    }
+    {
+        Run r;
+        r.hold(0, 0.5);
+        r.hold(kA | kBack, 0.03);
+        check((r.any & kA) && !(r.any & kBack), "other buttons are not held back");
+    }
+
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

@@ -590,7 +590,27 @@ namespace kernel
         return g_friendCode;
     }
 
-    bool canJoinByCode() { return online::connected(); }
+    namespace
+    {
+        // A match or a practice is being played: the game manager's current stage (the slot at +212
+        // for the index at +188, as runtime/tackle_alley.cpp reads it) is past IDLE. The menus and
+        // the online lobby read 1, and 0 before the game manager exists; a match reads 2 and up
+        // from its intro on (on the Exhibition route, 2026-12-04: 2 intro, 35 walkout, 5 the toss,
+        // 6 play selection, 4 the play, 8, 10 and 17 between plays; the pause menu leaves it as it
+        // is), and quitting one goes to 3, the outro, then back to 1 at the main menu. Read from the
+        // presenter's thread while the game runs, so every address is checked before it is followed.
+        bool gameUnderway()
+        {
+            const uint32_t gm = mem::read32(BB_EXE(0x82B5B7D8, 0x82B5D598));
+            if (gm < mem::kNullGuardEnd) return false;
+            const uint32_t index = mem::read32(gm + 188);
+            return index < 64 && mem::read32(gm + 212 + 4 * index) > 1;
+        }
+    }
+
+    // Not while a match is being played: the panel would cover it, and joining another match from
+    // one can't work anyway
+    bool canJoinByCode() { return online::connected() && !gameUnderway(); }
 
     // The code as people say it: ABC-234
     std::string spoken(const std::string& code)
@@ -798,7 +818,7 @@ GUEST_IMPORT(XamShowFriendsUI)
     }
     info("[session] Invite Friends: friend code %s shown", code.c_str());
     kernel::postNotice({ "FRIEND CODE  " + kernel::spoken(code),
-                         "Copied. Your friend presses F2 (or Guide, then Y) and enters it.", kernel::spoken(code) });
+                         "Copied. Your friend presses F2 (or View + Y) and enters it.", kernel::spoken(code) });
 }
 
 // u32 XamShowGamerCardUIForXUID(u32 UserIndex, XUID Player): View Gamer Card in the Hosted Games

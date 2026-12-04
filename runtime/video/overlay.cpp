@@ -38,7 +38,7 @@ namespace overlay
         constexpr double kNoticeSeconds = 12.0; // a notice from the runtime: long enough to read a friend code out
         constexpr uint16_t kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kStart = 0x0010, kBack = 0x0020,
                            kLs = 0x0040, kLb = 0x0100, kRb = 0x0200, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000,
-                           kGuide = 0x0400;
+                           kGuide = 0x0400, kCodeChord = 0x0800; // kCodeChord: View held with Y pressed (hid.h)
 
         // ---- what is shown ----
         bool g_listOpen = false;
@@ -716,8 +716,9 @@ namespace overlay
             }
         }
 
-        // The friend-code panel (F2, or Y in the list, or Guide where the list is off): only
-        // while online play is connected
+        // The friend-code panel (F2, View held with Y pressed, or Y in the list): only while online
+        // play is connected and no match is being played (kernel::canJoinByCode). Not Guide: Steam
+        // and the system take that button too, and opened their own over it.
         bool askFriendCode()
         {
             if (g_entryOpen || !kernel::canJoinByCode()) return false;
@@ -909,6 +910,7 @@ namespace overlay
     void handlePad(uint32_t presses)
     {
         openEntryIfAsked();
+        hid::setCodeChordArmed(!g_entryOpen && !g_listOpen && kernel::canJoinByCode());
         if (!presses) return;
         if (g_entryOpen)
         {
@@ -924,8 +926,8 @@ namespace overlay
             entryAction((presses & kA) ? g_entry.press() : text_entry::Action::None);
             return;
         }
+        if ((presses & kCodeChord) && askFriendCode()) return;
         if ((presses & kGuide) && g_showAchievements) { setOpen(!g_listOpen); return; }
-        if ((presses & kGuide) && askFriendCode()) return; // the list is off: Guide goes straight to the friend code
         if (!g_listOpen) return;
         if ((presses & kY) && askFriendCode()) return; // openEntryIfAsked closes the list
         if (presses & (kB | kBack))
@@ -1053,7 +1055,7 @@ namespace overlay
             g_entry.column = 4;
             g_entryOpen = true;
             g_notice = true;
-            g_noticeItem = { "FRIEND CODE  K7M-2QX", "Copied. Your friend presses F2 (or Guide, then Y) and enters it.", {} };
+            g_noticeItem = { "FRIEND CODE  K7M-2QX", "Copied. Your friend presses F2 (or View + Y) and enters it.", {} };
             draw(width, height, true);
             bool ok = SDL_SavePNG(g_surface, path);
             if (!ok) warn("[overlay] could not write %s: %s", path, SDL_GetError());

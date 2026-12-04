@@ -537,8 +537,8 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   not part of it: the service's revision gate is what keeps old online code out.
 - **Friend codes on screen** (the same day; docs/runtime.md, "Online play"). The host presses the
   lobby's Invite Friends (X): its game shows the code at the top of the picture and puts it on
-  the clipboard. The friend presses F2, or Y in the Guide's list (Guide alone where that list is
-  switched off), types the code into the panel the game's own keyboard requests use, on a
+  the clipboard. The friend presses F2, or holds View and presses Y (since 2026-12-04; it was
+  the Guide button, which Steam takes too), types the code into the panel the game's own keyboard requests use, on a
   keyboard or with the controller, and a notice says how it went. That works with the game
   already running: the invitation reaches a game at its main menu the same way as one that was
   started with the code. A code is six characters of 31 (887 million); after five wrong ones an

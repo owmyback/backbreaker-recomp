@@ -239,6 +239,12 @@ jobs:
       - name: Run the notification listener list test
         run: ./build/listener_list_test
 
+      - name: Build the friend-code chord test (header-only, #223)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/code_chord_test.cpp -o build/code_chord_test
+
+      - name: Run the friend-code chord test
+        run: ./build/code_chord_test
+
       - name: Indirect call test, both executables' layouts (the check #210, the table #111)
         run: |
           X=third_party/XenonRecomp
