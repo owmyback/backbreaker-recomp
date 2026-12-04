@@ -15,15 +15,19 @@
 #include "kernel.h"
 #include "objects.h"
 #include "import_support.h"
+#include "spa.h"
 #include "../frame_rate.h"
 #include "../log.h"
+#include "../online/crash_note.h"
 #include "../online/game_tag.h"
 #include "../online/guest.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -72,7 +76,11 @@ namespace
         // A session the game lets go of without deleting it: the frame rate is its own again
         ~Session() override
         {
-            if (created) frame_rate::onlineSession(false);
+            if (created)
+            {
+                frame_rate::onlineSession(false);
+                online::crash_note::disarm(0);
+            }
         }
         static bool isType(Object::Type t) { return t == Object::Type::Session; }
     };
@@ -394,6 +402,7 @@ namespace
                 s->created = false;
                 s->state = State::Deleted;
                 s->members.clear();
+                online::crash_note::disarm(0); // no match with anyone now
                 if (s->host) g_friendCode.clear();
                 if (!memcmp(g_currentId, s->id, 8)) g_haveCurrent = false;
             }
@@ -436,6 +445,9 @@ namespace
             auto it = std::find_if(s->members.begin(), s->members.end(), [&](const Member& o) { return o.xuid == m.xuid; });
             if (join && it == s->members.end()) s->members.push_back(m);
             else if (!join && it != s->members.end()) s->members.erase(it);
+            // A crash from here until the other player leaves is one the next start asks about
+            if (!m.local && join) online::crash_note::arm(s->id, m.xuid);
+            else if (!m.local) online::crash_note::disarm(m.xuid);
             info("[session] %s %s: XUID %016llX (%zu in the session)", m.local ? "local player" : "remote player",
                  join ? "joined" : "left", (unsigned long long)m.xuid, s->members.size());
         }
@@ -641,6 +653,89 @@ namespace kernel
             }).detach();
         });
         if (asked) info("[session] asking for a friend code");
+    }
+
+    // A report after a crash (online/crash_note.h): the last run crashed in a match with another
+    // player and left a note. The player is asked whether to report it, once the window is up and
+    // the panel is free; most crashes are the game's own bugs, so it is the player's choice, and
+    // the question says so. Done sends it (with any words the player adds), Cancel sends nothing;
+    // either way the note is gone then, unless the service did not answer.
+    void offerCrashReport()
+    {
+        online::crash_note::Note note;
+        if (!online::crash_note::read(note)) return;
+        const int64_t age = int64_t(std::time(nullptr)) - note.when;
+        if (age < 0 || age > online::crash_note::kKeepSeconds)
+        {
+            info("[session] the last crash in an online match was more than a day ago: the session service no longer knows "
+                 "of that match, so it is not offered for a report");
+            online::crash_note::remove();
+            return;
+        }
+        info("[session] the game crashed in an online match %lld minute(s) ago (%s): asking whether to report it",
+             (long long)(age / 60), note.crash.c_str());
+        std::thread([note, age] {
+            const std::string when = age < 120 ? "just now" : age < 7200 ? std::to_string(age / 60) + " minutes ago"
+                                                                          : std::to_string(age / 3600) + " hours ago";
+            // A few minutes for the window and a free panel; the note stays for the next start after that
+            for (int tries = 0; tries < 300; tries++)
+            {
+                TextEntryRequest request;
+                request.title = u"THE GAME CRASHED IN AN ONLINE MATCH";
+                request.description = spa::toUtf16(
+                    "That was " + when + ". Most crashes are the game's own bugs. If you think the other player caused it, "
+                    "Done sends a report to a moderator: where the game crashed, and anything you add here. Cancel sends nothing.");
+                request.maxLength = online::kMaxReportWords;
+                if (online::connected() && askText(std::move(request), [note](bool accepted, const std::u16string& text) {
+                        if (!accepted)
+                        {
+                            info("[session] the crash is not reported: the player chose not to");
+                            online::crash_note::remove();
+                            return;
+                        }
+                        std::string words;
+                        for (char16_t c : text)
+                            if (c >= 0x20 && c < 0x7F && words.size() < online::kMaxReportWords) words += char(c);
+                        while (!words.empty() && words.back() == ' ') words.pop_back();
+                        while (!words.empty() && words.front() == ' ') words.erase(words.begin());
+                        // On a thread of its own, like a friend code: this may be the thread that draws the window
+                        std::thread([note, words] {
+                            std::vector<uint8_t> body{ online::kReportCrash };
+                            online::put64(body, note.player);
+                            online::put64(body, note.session);
+                            online::put8(body, uint8_t(note.crash.size()));
+                            online::putBytes(body, note.crash.data(), note.crash.size());
+                            online::put8(body, uint8_t(words.size()));
+                            online::putBytes(body, words.data(), words.size());
+                            std::vector<uint8_t> reply;
+                            const uint8_t status = online::call(online::kReport, std::move(body), &reply);
+                            info("[session] a report after the crash, about %016llX: status %u%s", (unsigned long long)note.player, status,
+                                 status == online::kOk && !reply.empty() ? reply[0] == 0 ? ", kept" : reply[0] == 2 ? ", reported already" : ", not kept" : "");
+                            if (status == online::kNoAnswer)
+                            {
+                                postNotice({ "NO REPORT", "The session service did not answer. The game asks again at its next start.", {} });
+                                return; // the note stays
+                            }
+                            online::crash_note::remove();
+                            if (status == online::kOk && !reply.empty() && reply[0] != 1)
+                                postNotice({ "REPORT SENT", "A moderator will look at it. Thank you.", {} });
+                            else if (status == online::kOk)
+                                postNotice({ "REPORT NOT KEPT", "This session service keeps no reports.", {} });
+                            else if (status == online::kNotMember)
+                                postNotice({ "NO REPORT", "The session service no longer knows of that match: it forgets them after a "
+                                                          "day, and when it restarts.", {} });
+                            else
+                                postNotice({ "NO REPORT", "The session service did not take it.", {} });
+                        }).detach();
+                    }))
+                {
+                    info("[session] asking whether to report the crash");
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            info("[session] the crash was not offered for a report: no window to ask in (the next start asks)");
+        }).detach();
     }
 
     bool joinByCode(const std::string& typed, std::string* why)

@@ -365,7 +365,8 @@ and with `--reports-file FILE` the service adds it to that file, one JSON object
 readable by its owner only; it stops adding at 64 MiB. Without the option a report is checked and
 answered and not kept. A game reports only a player it shared a session with on this connection
 (status 4 otherwise), each player once for each kind of report (reply 2 after that), and at most
-8 times a connection (status 6). `tools/reports.py FILE summary|list|prune` is how they are read
+8 times a connection (status 6). A report after a crash is the exception: it comes from the next
+start, on a new connection, and names one match (below). `tools/reports.py FILE summary|list|prune` is how they are read
 and pruned; `prune` takes the lock the service takes to add one.
 
 **A datagram (1)**: u32 the accused's virtual address, the 32-byte key the game opened it with,
@@ -391,9 +392,25 @@ game's Player Review (`XamShowPlayerReviewUI`, a Feedback button on what looks l
 results screen), where the runtime asks the player what happened. It can't be checked: it counts
 when several players report the same one, and a person decides.
 
+**After a crash (3)**: u64 the accused's XUID, the match's 8-byte session id, u8 a length and
+that many printable ASCII characters saying where the reporter's game crashed (1 to 120), then u8
+a length and the player's own words (0 to 120). A game that crashes in a match with another
+player leaves a note in its logs folder (`runtime/online/crash_note.h`): the signal or exception,
+the guest address of the fault, the crashing guest thread's link register and the build. At its
+next start the runtime asks the player whether to report it, saying that most crashes are the
+game's own bugs; Done sends it, Cancel sends nothing, and the note is removed either way (it
+stays only when the service did not answer). For this the service remembers, in memory, each
+installation's last 8 matches for a day (its identity, the other player's, their XUIDs, names
+and revisions, the session id and when they met), for at most 4096 installations, the one
+longest unheard of forgotten first. It checks that the reporter played that match with that
+player in the last day (status 4 otherwise) and takes one report after a crash a match (reply 2
+after that); where the game crashed can't be checked. A note older than a day is removed without
+asking.
+
 A kept report holds the time (UTC), its kind, the reporter's and the accused's identities, names
 and revisions, the accused's XUID, the session's id, what the check found and, by kind, the
-datagram or the player's words. Never an address.
+datagram, the player's words, or where the game crashed with when the two met and the player's
+words if any. Never an address.
 
 ## The "who's hosting" list
 

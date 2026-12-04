@@ -63,6 +63,7 @@ OP_NAMES = {1: 'create', 2: 'join', 3: 'leave', 4: 'search', 5: 'search by id', 
 # what a report is about (OP_REPORT's first byte)
 REPORT_FRAMING = 1        # a datagram from that player opened with the two players' key and failed the framing check: checked here
 REPORT_PLAYER = 2         # the player's own words about another one (Player Review): kept as they are
+REPORT_CRASH = 3          # the game crashed in a match with that player, and the player chose to say so at the next start
 # a report's reply: u8 what became of it, u8 what the check found
 REPORT_KEPT, REPORT_NOT_KEPT, REPORT_AGAIN = 0, 1, 2
 CHECK_NONE, CHECK_CONFIRMED, CHECK_NOT_CONFIRMED = 0, 1, 2
@@ -122,6 +123,11 @@ RECORD_SECONDS = 30.0     # a report about a datagram relayed longer ago than th
 MET_SIZE = 16             # the players a game shared a session with on this connection that it can still report
 MAX_REPORTS = 8           # reports from one connection
 MAX_NOTE = 120            # a player's words in a report
+# A report after a crash comes from the game's next start, on a new connection: the matches of the
+# last day are remembered for that, by installation, in memory only (docs/online-protocol.md, "Reports")
+CRASH_SECONDS = 24 * 3600 # a report after a crash names a match that began at most this long ago
+CRASH_MET_SIZE = 8        # an installation's matches that are remembered, the latest
+MAX_REMEMBERED = 4096     # installations whose matches are remembered: the one longest unheard of goes first
 MAX_REPORTS_FILE = 64 << 20  # the reports file stops growing here (tools/reports.py prune makes room)
 MAX_GUESSERS = 4096
 
@@ -247,6 +253,7 @@ class Met:
     def __init__(self, c, sid, now):
         self.vaddr, self.identity, self.xuid, self.name = c.vaddr, c.identity, c.xuid, c.name
         self.revision, self.sid, self.when = c.revision, sid, now
+        self.crash_reported = False  # a report after a crash in this match came already
 
 
 class ReportLog:
@@ -665,6 +672,9 @@ class Service:
         self.codes = {}      # friend code -> Session
         self.hellos = {}     # address -> Bucket
         self.guessers = {}   # address -> [wrong codes, no code looked at before, the last wrong one]
+        # identity -> OrderedDict((session id, XUID) -> Met): the matches of the last day, for a
+        # report after a crash, which comes from the game's next start on a new connection
+        self.matches = collections.OrderedDict()
         self.handshakes = Bucket(HANDSHAKE_RATE, HANDSHAKE_BURST, clock())
         self.stats = {'relayed': 0, 'dropped': 0, 'bytes': 0, 'largest': 0,
                       'hellos': 0,     # cookies given
@@ -1102,6 +1112,8 @@ class Service:
                 if m is not c:
                     meet(c, m, s.sid, now)
                     meet(m, c, s.sid, now)
+                    self.remember(c, m, s.sid, now)
+                    self.remember(m, c, s.sid, now)
             self.log(f'{c.name} joined session {s.sid.hex()} ({len(s.members)} of {s.public + s.private})')
             return OK, self.result(s)
 
@@ -1218,11 +1230,28 @@ class Service:
 
         return E_BAD_REQUEST, b''
 
+    def remember(self, c, other, sid, now):
+        """A match of c's with other, for a report after a crash (CRASH_SECONDS)."""
+        mine = self.matches.pop(c.identity, None) or collections.OrderedDict()
+        self.matches[c.identity] = mine  # the latest last
+        mine.pop((sid, other.xuid), None)
+        mine[(sid, other.xuid)] = Met(other, sid, now)
+        while len(mine) > CRASH_MET_SIZE:
+            mine.popitem(last=False)
+        while len(self.matches) > MAX_REMEMBERED:
+            self.matches.popitem(last=False)
+
+    def remembered(self, identity, sid, xuid, now):
+        """The match a report after a crash names, if this installation played it in the last day."""
+        met = self.matches.get(identity, {}).get((sid, xuid))
+        return met if met and now - met.when <= CRASH_SECONDS else None
+
     def take_report(self, c, body, now):
         """A report about another player (docs/online-protocol.md, "Reports"). One about a datagram
         is checked: the relay passed those very bytes to the reporter from the player it accuses,
         they open with the key the report gives, and what is inside fails the framing check. A
-        player's own words can't be checked. Either way a person reviews it: nothing is decided
+        player's own words can't be checked, nor where a game crashed: one after a crash is
+        checked only for the match it names (remembered()). Either way a person reviews it: nothing is decided
         here, and the reply only says whether it was kept and what the check found."""
         kind = body[0]
         if kind == REPORT_FRAMING:
@@ -1240,19 +1269,37 @@ class Service:
                 return E_BAD_REQUEST, b''
             met = next((m for m in reversed(c.met.values()) if m.xuid == xuid), None)
             note = words.decode()
+        elif kind == REPORT_CRASH:
+            # u64 the accused's XUID, the session's 8-byte id, u8 length and where the game crashed,
+            # u8 length and the player's words (none, if the player added none)
+            if len(body) < 19:
+                return E_BAD_REQUEST, b''
+            xuid, = struct.unpack_from('>Q', body, 1)
+            sid, n = bytes(body[9:17]), body[17]
+            if len(body) < 19 + n:
+                return E_BAD_REQUEST, b''
+            crash, words = bytes(body[18:18 + n]), bytes(body[19 + n:])
+            if (not 0 < n <= MAX_NOTE or len(words) != body[18 + n] or len(words) > MAX_NOTE
+                    or not all(0x20 <= ch < 0x7F for ch in crash + words)):
+                return E_BAD_REQUEST, b''
+            met, note = self.remembered(c.identity, sid, xuid, now), words.decode()
         else:
             return E_BAD_REQUEST, b''
         if met is None:
-            return E_NOT_MEMBER, b''  # nobody it shared a session with on this connection
-        if (met.identity, kind) in c.reported:
+            # nobody it shared a session with on this connection (or, after a crash, in that match in the last day)
+            return E_NOT_MEMBER, b''
+        if met.crash_reported if kind == REPORT_CRASH else (met.identity, kind) in c.reported:
             return OK, bytes([REPORT_AGAIN, CHECK_NONE])
         if c.reports >= MAX_REPORTS:
             return E_LIMIT, b''
         c.reports += 1
-        c.reported.add((met.identity, kind))
+        if kind == REPORT_CRASH:
+            met.crash_reported = True
+        else:
+            c.reported.add((met.identity, kind))
         self.stats['reports'] += 1
         entry = {'when': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.wall())),
-                 'kind': 'framing' if kind == REPORT_FRAMING else 'player',
+                 'kind': {REPORT_FRAMING: 'framing', REPORT_PLAYER: 'player', REPORT_CRASH: 'crash'}[kind],
                  'reporter': {'identity': c.identity, 'name': c.name, 'revision': c.revision},
                  'accused': {'identity': met.identity, 'name': met.name, 'xuid': f'{met.xuid:016X}', 'revision': met.revision},
                  'session': met.sid.hex()}
@@ -1260,6 +1307,12 @@ class Service:
         if kind == REPORT_PLAYER:
             entry['note'] = note
             entry['checked'] = 'can not be checked'
+        elif kind == REPORT_CRASH:
+            entry['crash'] = crash.decode()
+            if note:
+                entry['note'] = note
+            entry['met'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.wall() - (now - met.when)))
+            entry['checked'] = 'the two played that match; the crash itself can not be checked'
         elif c.record is None or not c.record.has(self.digest(sealed), accused, now):
             entry['checked'] = 'not relayed from that player lately'
             check = CHECK_NOT_CONFIRMED

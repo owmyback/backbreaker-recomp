@@ -251,6 +251,12 @@ jobs:
       - name: Run the controller-to-user test
         run: ./build/user_slots_test
 
+      - name: Build the crash note test (header-only, #223)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/crash_note_test.cpp -o build/crash_note_test
+
+      - name: Run the crash note test
+        run: ./build/crash_note_test
+
       - name: Indirect call test, both executables' layouts (the check #210, the table #111)
         run: |
           X=third_party/XenonRecomp

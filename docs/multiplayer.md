@@ -964,8 +964,11 @@ someone who was sent away can come back under a new name. Decided by the maintai
   (a crash, a name, how someone played). A maintainer reviews every flagged report before there
   is a ban. **Built 2026-12-04**: the runtime reports such a datagram by itself, and the game's
   Player Review asks the player what happened (docs/online-protocol.md, "Reports"); the service
-  keeps both in `--reports-file`, and `tools/reports.py` reads them. A report after a crash is
-  not built.
+  keeps both in `--reports-file`, and `tools/reports.py` reads them. **A report after a crash,
+  built 2026-12-04**: a game that crashes in a match with another player leaves a note, and its
+  next start asks the player whether to report it (most crashes are the game's own bugs, so it
+  is never sent unasked). The service checks only that the two played that match: it remembers
+  each installation's last 8 matches for a day, in memory, for this.
 - **Quick Match and the list open** only when the ban list and these reports work, and after
   the sandbox (#213). Until then a public instance runs with `--no-matchmaking`, as
   `packaging/service` does: friend codes only.

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
 try:
@@ -1226,6 +1227,66 @@ class ServiceTest(unittest.TestCase):
         answers = [report(busy, o.xuid, b'bad sport')[0] for o in others]
         self.assertEqual(answers, [ss.OK] * ss.MAX_REPORTS + [ss.E_LIMIT])
 
+    def again(self, p):
+        """The same installation started again (after a crash, say): its key, a new connection."""
+        self.count += 1
+        q = Player(self, (f'203.0.113.{self.count}', 40000 + self.count), p.name, p.game, p.revision)
+        q.key, q.xuid = p.key, p.xuid
+        q.hello()
+        self.assertIsNotNone(q.vaddr)
+        return q
+
+    def crash_report(self, by, xuid, sid, crash=b'SIGSEGV at guest 0000000B, lr 8234ABCD', words=b''):
+        status, body = by.request(ss.OP_REPORT, struct.pack('>BQ', ss.REPORT_CRASH, xuid) + sid
+                                  + bytes([len(crash)]) + crash + bytes([len(words)]) + words)
+        return status, tuple(body)
+
+    def test_a_report_after_a_crash_names_a_match_of_the_last_day(self):
+        path = self.reports_file()
+        host, guest, sid = self.pair()
+        stranger = self.player('Stranger')
+        self.now += 600  # ten minutes into the match the guest's game crashed
+        guest = self.again(guest)  # and it was started again
+        report = self.crash_report
+        self.assertEqual(report(guest, stranger.xuid, sid)[0], ss.E_NOT_MEMBER, 'never played')
+        self.assertEqual(report(guest, host.xuid, bytes(8))[0], ss.E_NOT_MEMBER, 'not that match')
+        self.assertEqual(report(guest, host.xuid, sid, crash=b'')[0], ss.E_BAD_REQUEST, 'says where it crashed')
+        self.assertEqual(report(guest, host.xuid, sid, crash=b'x' * (ss.MAX_NOTE + 1))[0], ss.E_BAD_REQUEST)
+        self.assertEqual(report(guest, host.xuid, sid, words='caf\u00e9'.encode())[0], ss.E_BAD_REQUEST)
+        self.assertEqual(report(guest, host.xuid, sid, words=b'it froze at their kickoff'), (ss.OK, (ss.REPORT_KEPT, ss.CHECK_NONE)))
+        self.assertEqual(report(guest, host.xuid, sid)[1], (ss.REPORT_AGAIN, ss.CHECK_NONE), 'once a match')
+        self.assertEqual(self.again(guest).request(ss.OP_REPORT, b'')[0], ss.E_BAD_REQUEST)
+        entry, = self.kept_reports(path)
+        self.assertEqual((entry['kind'], entry['crash'], entry['note'], entry['accused']['name'], entry['session'], entry['met']),
+                         ('crash', 'SIGSEGV at guest 0000000B, lr 8234ABCD', 'it froze at their kickoff', 'Hosty', sid.hex(),
+                          time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(DEC_3 + 12 * 3600 - 600))))
+        self.assertIn('the crash itself can not be checked', entry['checked'])
+        # The host's game crashed too, and was started again a day after the match began: too late
+        self.now += ss.CRASH_SECONDS - 600 + 1
+        self.assertEqual(report(self.again(host), guest.xuid, sid)[0], ss.E_NOT_MEMBER)
+
+    def test_the_matches_remembered_for_a_report_after_a_crash_are_few(self):
+        busy = self.player('Busy')
+        sid = busy.create()
+        others = []
+        for i in range(ss.CRASH_MET_SIZE + 1):
+            other = self.player(f'Other{i}')
+            self.assertEqual(other.request(ss.OP_JOIN, sid)[0], ss.OK)
+            other.request(ss.OP_LEAVE, sid)
+            others.append(other)
+        busy = self.again(busy)
+        self.assertEqual(self.crash_report(busy, others[0].xuid, sid)[0], ss.E_NOT_MEMBER, 'the first one is forgotten')
+        self.assertEqual(self.crash_report(busy, others[1].xuid, sid)[0], ss.OK)
+        self.assertEqual(len(self.service.matches), ss.CRASH_MET_SIZE + 2, 'Busy and each of the others')
+        with unittest.mock.patch.object(ss, 'MAX_REMEMBERED', 4):
+            late, later = self.player('Late'), busy.create()
+            self.assertEqual(late.request(ss.OP_JOIN, later)[0], ss.OK)
+        self.assertEqual(len(self.service.matches), 4)
+        self.assertEqual(self.crash_report(self.again(others[1]), busy.xuid, sid)[0], ss.E_NOT_MEMBER,
+                         'the installations heard of longest ago are forgotten first')
+        self.assertEqual(self.crash_report(self.again(others[-1]), busy.xuid, sid)[0], ss.OK)
+        self.assertEqual(self.crash_report(self.again(late), busy.xuid, later)[0], ss.OK)
+
     def test_without_a_reports_file_a_report_is_checked_and_not_kept(self):
         host, guest, _, from_guest = self.sealed_pair()
         sealed = noise.seal_datagram(guest.to_host, 1, BAD_DATAGRAM)
@@ -1678,6 +1739,8 @@ class ReportsToolTest(unittest.TestCase):
         self.add(0, 'd', 'b', kind='framing', checked='confirmed', problem='a packet runs past its end', fitted_rule=False,
                  datagram='0011')
         self.add(0, 'e', 'b', note='bad sport')
+        self.add(0, 'e', 'b', kind='crash', crash='SIGSEGV at guest 0000000B (lr 8234ABCD), build 7d69b43',
+                 met='2026-12-02T23:40:00Z', note='froze at their kickoff')
         with open(self.path, 'a') as f:
             f.write('not a report\n')
         code, out = self.run_tool('summary')
@@ -1690,7 +1753,10 @@ class ReportsToolTest(unittest.TestCase):
         out = self.run_tool('list', '--about', 'aaaa')[1]
         self.assertEqual([l.split(': ', 1)[1] for l in out.splitlines()], ['"old"', '"rude name"', '"rude name again"'])
         self.assertIn('a datagram, confirmed: a packet runs past its end\n      0011', self.run_tool('list', '--about', 'd')[1])
-        self.assertEqual(self.run_tool('prune', '--days', '30')[1], '1 report(s) older than 30 day(s) taken out, 5 left\n')
+        self.assertTrue(lines[2].startswith('e' * 32 + '  2 report(s) from 1 player(s), 0 confirmed, 1 after a crash;'), lines[2])
+        self.assertIn("the reporter's game crashed in their match of 2026-12-02T23:40:00Z: SIGSEGV at guest 0000000B "
+                      '(lr 8234ABCD), build 7d69b43; "froze at their kickoff"', self.run_tool('list', '--about', 'e')[1])
+        self.assertEqual(self.run_tool('prune', '--days', '30')[1], '1 report(s) older than 30 day(s) taken out, 6 left\n')
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         with open(self.path) as f:
             self.assertIn('not a report', f.read(), 'what is not a report is left for a person')

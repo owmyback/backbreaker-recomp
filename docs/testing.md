@@ -262,7 +262,11 @@ until the service's "who's hosting" file names it, and the second goes through C
 joins it from the game's Hosted Games table (about six minutes). With `--tamper` the
 service is `tests/tampering_service.py`, whose relay sends every match packet twice, changes one
 in seven and adds packets of its own: the run passes when both games' logs count those as
-dropped before the game saw them and the match reached its kickoff all the same.
+dropped before the game saw them and the match reached its kickoff all the same. With `--crash`
+(Quick Match, about four minutes) the test crashes the second copy 20 seconds into the match
+(`SIGSEGV`) and starts it again with `--keyboard-text`, which answers the question its next start
+asks: the run passes when the crash left its note and the service kept a report after the crash
+(docs/online-protocol.md, "Reports").
 `ONLINE_TEST_PYTHON` names a Python that has the `cryptography` package when the system's doesn't.
 Both copies start at 30 frames a second, a headless run's default, and must step at 60 in the
 session; `ONLINE_TEST_HOST_FPS=60` and `ONLINE_TEST_CLIENT_FPS=60` start either copy at 60, and

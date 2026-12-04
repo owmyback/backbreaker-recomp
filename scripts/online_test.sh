@@ -3,7 +3,7 @@
 # LAN proof): the Xbox LIVE menu, the pregame lobby, team select, the coin toss and the kickoff.
 # Needs the Title Update 2 build and a saved profile; nothing leaves this computer.
 #
-#   scripts/online_test.sh [--code|--code-public|--code-late|--list|--tamper] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
+#   scripts/online_test.sh [--code|--code-public|--code-late|--list|--tamper|--crash] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
 #
 # Without a mode, by Quick Match: the first copy finds no session and hosts; the second starts 20
 # seconds later, finds it and joins. With --code, by friend code: the first copy creates a private
@@ -16,7 +16,10 @@
 # second copy goes to Custom Match, searches, and joins the match in the game's Hosted Games
 # table. With --tamper, Quick Match through a relay that repeats every
 # match packet, changes some and adds its own (tests/tampering_service.py): passes when both
-# games dropped those and the match went on all the same.
+# games dropped those and the match went on all the same. With --crash, Quick Match, and 20
+# seconds into the match the test crashes the second copy (SIGSEGV) and starts it again, with
+# --keyboard-text to answer the question its next start asks: passes when the crash left its
+# note and the service kept a report after the crash (#223; runtime/online/crash_note.h).
 #
 # The service needs Python's `cryptography` package; ONLINE_TEST_PYTHON names another python3
 # than the system's (one in a virtual environment that has it).
@@ -42,6 +45,7 @@ case "${1:-}" in
     --code-late) mode=late; shift ;;
     --list) mode=list; shift ;;
     --tamper) mode=tamper; shift ;;
+    --crash) mode=crash; shift ;;
 esac
 BUILD=${1:-build-tu2}
 OUT=${2:-$(mktemp -d /tmp/backbreaker-online-test.XXXXXX)}
@@ -72,7 +76,10 @@ clientflags="${ONLINE_TEST_CLIENT_FLAGS:-}"
     { echo "$PYTHON has no 'cryptography' package, which the session service needs (pip install cryptography, or set ONLINE_TEST_PYTHON)" >&2; exit 2; }
 service_script=tools/session_service.py
 [ "$mode" = tamper ] && service_script=tests/tampering_service.py
-"$PYTHON" "$service_script" --port 0 --key-file "$OUT/service.key" --list-file "$OUT/hosting.json" --verbose >"$OUT/service.log" 2>&1 &
+servicefiles=""
+[ "$mode" = crash ] && servicefiles="--reports-file $OUT/reports"
+# shellcheck disable=SC2086  # $servicefiles is a list of flags
+"$PYTHON" "$service_script" --port 0 --key-file "$OUT/service.key" --list-file "$OUT/hosting.json" $servicefiles --verbose >"$OUT/service.log" 2>&1 &
 service=$!
 trap 'kill $service 2>/dev/null' EXIT
 port=
@@ -88,20 +95,20 @@ done
 presses() { # first second, last second: A every five seconds (team select, ready, the toss, the play, the kick)
     for t in $(seq "$1" 5 "$2"); do printf ',a@%s' "$t"; done
 }
-run() { # folder, name, presses, seconds, more flags
-    local capture=""
+run() { # folder, name, presses, seconds, more flags, and the log's name if not the folder's
+    local capture="" out=${6:-$1}
     [ -n "${ONLINE_TEST_CAPTURE:-}" ] && capture="--fuzz-capture $ONLINE_TEST_CAPTURE/$1.capture@$(($4 - 40))"
     # Only the scripted pad: a real controller plugged in would steer the test
     # shellcheck disable=SC2086  # $5 and $capture are lists of flags
     SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x0001/0x0001 nice -n 15 "$BUILD/backbreaker" --headless --mute --fixed-seed \
         --user-dir "$OUT/$1" --online "127.0.0.1:$port" --online-key "$key" --online-name "$2" --game-log --online-record $5 $capture \
-        --press "$3" --timeout "$4" --screenshot-at "$(($4 - 80)),$(($4 - 5))" >"$OUT/$1.log" 2>&1
-    echo "$?" >"$OUT/$1.exit"
+        --press "$3" --timeout "$4" --screenshot-at "$(($4 - 80)),$(($4 - 5))" >"$OUT/$out.log" 2>&1
+    echo "$?" >"$OUT/$out.exit"
 }
 
 # Start, Xbox LIVE, Exhibition, Player Match
 menu="a@20,right@28,right@30,right@32,a@35,a@40,a@45"
-if [ $mode = quick ] || [ $mode = tamper ]; then
+if [ $mode = quick ] || [ $mode = tamper ] || [ $mode = crash ]; then
     # Quick Match on both. The second copy is in the lobby 55 seconds after its start, 75 after the first's.
     delay=20
     total=$((delay + 70 + PLAY))
@@ -109,7 +116,20 @@ if [ $mode = quick ] || [ $mode = tamper ]; then
     first=$!
     sleep $delay
     run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "$clientflags" &
-    wait $first $!
+    second=$!
+    if [ $mode = crash ]; then
+        for _ in $(seq 360); do
+            grep -Eq '\[session\] session [0-9A-F]+ started' "$OUT/client.log" 2>/dev/null && break
+            sleep 0.5
+        done
+        sleep 20 # into the match
+        pkill -SEGV -f -- "--user-dir $OUT/client "
+        wait $second
+        # Started again: its question is answered with --keyboard-text (one word: the flags are split on spaces)
+        run client Clienty "a@30" 40 "$clientflags --keyboard-text froze_at_their_kickoff" client-again
+        pkill -TERM -f -- "--user-dir $OUT/host "
+    fi
+    wait $first $second
 else
     if [ $mode = private ]; then
         # Create Match, the stadium, its options, then Availability (the seventh match option): private
@@ -198,7 +218,7 @@ if [ "${ONLINE_TEST_CLIENT_FPS:-30}" = 30 ]; then
 else
     check client.log '\[game\] gameplay tick 1/60 s' "the second copy steps at 60"
 fi
-if [ $mode = quick ] || [ $mode = tamper ]; then
+if [ $mode = quick ] || [ $mode = tamper ] || [ $mode = crash ]; then
     check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"
 elif [ $mode = list ]; then
     if grep -Eq '127\.0\.0\.1|"10\.|[0-9A-Fa-f]{16}' "$OUT/hosting-listed.json"; then
@@ -224,16 +244,35 @@ check host.log '\[session\] remote player joined' "the host has the second playe
 check client.log '\[session\] remote player joined' "the second copy has the host in its session"
 check host.log '\[session\] session [0-9A-F]+ started' "the host starts the match"
 check client.log '\[session\] session [0-9A-F]+ started' "the second copy starts the match"
-check host.log 'WSARecvFrom: .*datagram 2048 from the relay' "the host hears the match's traffic"
-check client.log 'WSARecvFrom: .*datagram 2048 from the relay' "the second copy hears the match's traffic"
-check host.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the host recorded what it heard, and the check dropped none of it"
-check client.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the second copy too"
-for who in host client; do
-    # 124 is --timeout's exit: the game ran to the end of the test
-    if [ "$(cat "$OUT/$who.exit")" = 124 ]; then echo "ok    $who ran to the end"; else echo "FAIL  $who exited with $(cat "$OUT/$who.exit") ($OUT/$who.log)"; failed=1; fi
-done
-kill $service 2>/dev/null
-wait $service 2>/dev/null
+heard=2048 # the log counts in powers of two; a crash 20 seconds into the match is too soon for this one
+[ $mode = crash ] && heard=1
+check host.log "WSARecvFrom: .*datagram $heard from the relay" "the host hears the match's traffic"
+check client.log "WSARecvFrom: .*datagram $heard from the relay" "the second copy hears the match's traffic"
+if [ $mode = crash ]; then
+    if [ "$(cat "$OUT/client.exit")" = 139 ]; then echo "ok    the second copy crashed (SIGSEGV, from the test)"; else echo "FAIL  the second copy exited with $(cat "$OUT/client.exit") ($OUT/client.log)"; failed=1; fi
+    check client.log '\[online\] the game crashed in a match with another player: the next start asks whether to report it' "and left a note for its next start"
+    check client-again.log '\[session\] the game crashed in an online match [0-9]+ minute\(s\) ago \(SIGSEGV' "its next start read the note"
+    check client-again.log '\[session\] a report after the crash, about [0-9A-F]{16}: status 0, kept' "and, answered with --keyboard-text, the service kept the report"
+    if [ -e "$OUT/client/logs/online-crash.txt" ]; then echo "FAIL  the note is still there after the report"; failed=1; else echo "ok    the note is gone once reported"; fi
+    kill $service 2>/dev/null
+    wait $service 2>/dev/null
+    check service.log 'report from [0-9a-f]{8} about [0-9a-f]{8}: crash, the two played that match.*kept for review' "the service checked that the two played that match"
+    check reports '"kind": "crash".*"note": "froze_at_their_kickoff"' "and kept the report, with the crash and the player's words"
+else
+    check host.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the host recorded what it heard, and the check dropped none of it"
+    check client.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the second copy too"
+    for who in host client; do
+        # 124 is --timeout's exit: the game ran to the end of the test
+        if [ "$(cat "$OUT/$who.exit")" = 124 ]; then echo "ok    $who ran to the end"; else echo "FAIL  $who exited with $(cat "$OUT/$who.exit") ($OUT/$who.log)"; failed=1; fi
+    done
+    if ls "$OUT"/host/logs/online-crash.txt "$OUT"/client/logs/online-crash.txt >/dev/null 2>&1; then
+        echo "FAIL  a match that ended without a crash left a note after a crash"; failed=1
+    else
+        echo "ok    no note after a crash, with no crash"
+    fi
+    kill $service 2>/dev/null
+    wait $service 2>/dev/null
+fi
 [ "$mode" = tamper ] && check service.log 'tampering: [1-9][0-9]* repeated, [1-9][0-9]* changed, [1-9][0-9]* invented' "the relay did tamper"
 echo "the relay: $(sed -n 's/.*stopped (\(.*\))/\1/p' "$OUT/service.log")"
 echo "logs and screenshots: $OUT"

@@ -4,6 +4,7 @@
 
 #include "kernel/kernel.h"
 #include "online/capture.h"
+#include "online/crash_note.h"
 #include "online/game_tag.h"
 #include "online/online.h"
 #include "online/playback.h"
@@ -73,6 +74,22 @@ namespace
         log_file::drain();
     }
 
+    // A crash in a match with another player leaves a note for the next start, which asks the
+    // player whether to report it (online/crash_note.h): what it was, where in the game, and the
+    // build. First thing in a crash handler, so the note is there even if the rest goes wrong.
+    // `fault`: the address a fault was at, or 0.
+    void noteOnlineCrash(const char* what, uintptr_t fault)
+    {
+        char where[32] = "", lr[32] = " (not on a game thread)";
+        if (fault && mem::isGuest((void*)fault)) std::snprintf(where, sizeof where, " at guest %08X", uint32_t(fault - (uintptr_t)mem::base));
+        else if (fault) std::snprintf(where, sizeof where, " at a host address");
+        if (kernel::Thread* th = kernel::currentThreadObject(); th && th->ctx) std::snprintf(lr, sizeof lr, " (lr %08X)", uint32_t(th->ctx->lr));
+        char text[160];
+        std::snprintf(text, sizeof text, "%s%s%s, build %s", what, where, lr, build_id::revision());
+        if (online::crash_note::write(text))
+            std::fprintf(stderr, "[online] the game crashed in a match with another player: the next start asks whether to report it\n");
+    }
+
     // The crash report's guest part: the crashing guest thread's registers, scopes and trace
     void printGuestCrashState()
     {
@@ -130,6 +147,11 @@ namespace
         if (crashing.exchange(true))
             for (;;) Sleep(INFINITE);
         const EXCEPTION_RECORD* r = e->ExceptionRecord;
+        {
+            char what[32];
+            std::snprintf(what, sizeof what, "exception %08lX", r->ExceptionCode);
+            noteOnlineCrash(what, r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 ? r->ExceptionInformation[1] : 0);
+        }
         std::fprintf(stderr, "\n==== exception 0x%08lX ====\n", r->ExceptionCode);
         if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
         {
@@ -198,6 +220,9 @@ namespace
             for (;;) pause();
         auto* uc = (ucontext_t*)uctx;
         uintptr_t fault = (uintptr_t)si->si_addr;
+        noteOnlineCrash(sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL" : sig == SIGFPE ? "SIGFPE"
+                        : sig == SIGTRAP ? "SIGTRAP" : "SIGABRT",
+                        (sig == SIGSEGV || sig == SIGBUS) && si->si_code > 0 ? fault : 0); // > 0: a fault, not kill(1)
         uintptr_t rip = uc->uc_mcontext.gregs[REG_RIP];
         std::fprintf(stderr, "\n==== %s ====\n", strsignal(sig));
         if (mem::isGuest((void*)fault))
@@ -300,6 +325,9 @@ namespace
     // and who made it, and ends the game
     [[noreturn]] void reportBadIndirectCall(const PPCContext& ctx, uint32_t target, const char* why)
     {
+        char what[64];
+        std::snprintf(what, sizeof what, "indirect call to guest %08X", target);
+        noteOnlineCrash(what, 0);
         std::fprintf(stderr, "\n==== indirect call to guest %08X: %s (caller lr %08X) ====\n", target, why, uint32_t(ctx.lr));
         kernel::GuestThread* gt = kernel::currentThread();
         kernel::printScopes(gt);
@@ -767,6 +795,7 @@ int main(int argc, char** argv)
     };
     if (!onlineServer.empty())
     {
+        online::crash_note::init(paths::user() + "/logs"); // before the sandbox: it may make the folder
         if (!BB_EXE(false, true))
             warn("[online] online play is for the game with Title Update 2 (docs/title-update.md); this is the disc's version: staying offline");
         else if (!mem::guardedAfter())
@@ -784,6 +813,7 @@ int main(int argc, char** argv)
                                  [&] { lockSandbox(online::socketHandle()); } })) // once the socket is open, before a packet is read
         {
             online::onConnectionChange(kernel::onlineConnectionChanged);
+            kernel::offerCrashReport(); // a note the last run left, if it crashed in a match
             if (onlineRecord || file.onlineRecord)
                 online::record::start(paths::logs(), game.data());
             if (const size_t at = onlineJoin.find('@'); at != std::string::npos)

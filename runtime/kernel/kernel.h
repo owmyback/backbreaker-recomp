@@ -67,7 +67,8 @@ namespace kernel
     void finishTextEntry(bool accepted, const std::u16string& text);
     // The same panel for a text the runtime itself wants (a friend code). `done` runs on the
     // presenter thread when the player confirms or cancels. False without a window, or while
-    // the panel is up for something else.
+    // the panel is up for something else. With --keyboard-text, answered with it at once: `done`
+    // runs on the calling thread before this returns.
     bool askText(TextEntryRequest request, std::function<void(bool accepted, const std::u16string& text)> done);
     // A few words from the runtime for the player (a friend code, why a code did not work): the
     // overlay shows each for some seconds, and puts `clipboard`, when there is one, on the
@@ -116,6 +117,9 @@ namespace kernel
     bool acceptedInvite(uint32_t info);   // XInviteGetAcceptedInfo's XINVITE_INFO
     std::string friendCode();             // of the private session this game hosts, or empty
     void onlineConnectionChanged(bool connected); // xam.cpp: tells the game, as the console does for LIVE
+    // The last run crashed in a match with another player (online/crash_note.h): asks the player,
+    // once the window is up, whether to report it. Once, after online play has started.
+    void offerCrashReport();
 
     // Patch variable and function-pointer import slots in the loaded image.
     void patchImports();

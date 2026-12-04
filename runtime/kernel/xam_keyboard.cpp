@@ -105,7 +105,16 @@ namespace kernel
 
     bool askText(TextEntryRequest request, std::function<void(bool accepted, const std::u16string& text)> done)
     {
-        std::lock_guard lock(g_lock);
+        std::unique_lock lock(g_lock);
+        if (g_haveAnswer)
+        {
+            // --keyboard-text answers the runtime's requests too, at once (scripts/online_test.sh --crash)
+            const std::u16string answer = g_answer;
+            lock.unlock();
+            info("[xam] keyboard (%s): answered with --keyboard-text", plain(request.title).c_str());
+            done(true, answer);
+            return true;
+        }
         if (!g_interactive || g_stage != Stage::Idle) return false;
         if (request.text.size() > request.maxLength) request.text.resize(request.maxLength);
         g_request = std::move(request);

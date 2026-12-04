@@ -1172,7 +1172,9 @@ on those fields seemed to do nothing. The runtime answers in two ways
 - **Headless**, or with `--keyboard-text <text>` in any run, the call completes at once and the
   panel is never shown: with that text, or without the option with the text the game offered
   ("MY TEAM", "MY CITY"). The log has each request and its answer (`[xam] keyboard "TEAM NAME"
-  (flags 1, 14 characters): ...`).
+  (flags 1, 14 characters): ...`). `--keyboard-text` also answers what the runtime asks in the
+  same panel (a friend code, a report after a crash), at once; without it a headless run is
+  not asked those.
 - The panel's font is the overlay's (printable ASCII): a character outside it, typed on a keyboard,
   is kept in the text and shows as `?` in the panel.
 - `--overlay-preview-keyboard <file.png>[@WxH]` draws the panel into a PNG and exits.

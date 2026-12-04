@@ -11,7 +11,9 @@ names it gave. A report about how someone played or about a name counts for litt
 several players who each say the same thing, or a confirmed report, are what to look at first.
 list shows each report, the newest last, with what its player wrote and, for a datagram, the
 rule it broke (one marked "fitted" is a rule fitted to the traffic seen, not one the game itself
-enforces: read the datagram before deciding). --about narrows it to one player (an identity, or
+enforces: read the datagram before deciding). A report after a crash says where the reporter's
+game crashed in a match with that player: most crashes are the game's own bugs, so these count
+when several point at one player, and the place tells a developer whether a known bug did it. --about narrows it to one player (an identity, or
 the start of one). prune takes out the reports older than N days.
 
 Nothing here bans anyone: a person decides, and tools/ban.py writes it (docs/multiplayer.md,
@@ -54,11 +56,13 @@ def summary(reports):
     for identity, rs in by.items():
         reporters = {r['reporter']['identity'] for r in rs}
         confirmed = sum(r['kind'] == 'framing' and r.get('checked') == 'confirmed' for r in rs)
+        crashes = sum(r['kind'] == 'crash' for r in rs)
         names = sorted({r['accused']['name'] for r in rs})
-        rows.append((confirmed, len(reporters), identity, len(rs), names, max(r['when'] for r in rs)))
+        rows.append((confirmed, len(reporters), identity, len(rs), names, max(r['when'] for r in rs), crashes))
     rows.sort(key=lambda row: (-row[0], -row[1], row[5]))
-    return [f'{identity}  {n} report(s) from {who} player(s), {confirmed} confirmed; names {", ".join(names)}; latest {latest}'
-            for confirmed, who, identity, n, names, latest in rows]
+    return [f'{identity}  {n} report(s) from {who} player(s), {confirmed} confirmed'
+            + (f', {crashes} after a crash' if crashes else '') + f'; names {", ".join(names)}; latest {latest}'
+            for confirmed, who, identity, n, names, latest, crashes in rows]
 
 
 def describe(r):
@@ -70,6 +74,10 @@ def describe(r):
             line += f': {r["problem"]}' + (' (a fitted rule)' if r.get('fitted_rule') else '')
         if r.get('datagram'):
             line += f'\n      {r["datagram"][:160]}{"..." if len(r["datagram"]) > 160 else ""}'
+    elif r['kind'] == 'crash':
+        line += f'the reporter\'s game crashed in their match of {r.get("met")}: {r.get("crash")}'
+        if r.get('note'):
+            line += f'; "{r["note"]}"'
     else:
         line += f'"{r.get("note", "")}"'
     return line

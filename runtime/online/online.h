@@ -42,9 +42,10 @@ namespace online
         kModify = 8, kState = 9, kCode = 10, kResolve = 11, kPeerKey = 12, kReport = 13,
     };
     // What a report is about (kReport's first byte; docs/online-protocol.md, "Reports"), and what
-    // its reply says: u8 kept (0) or not (1), or reported already on this connection (2), then u8
-    // what the service's check found: nothing to check (0), confirmed (1), not confirmed (2)
-    enum ReportKind : uint8_t { kReportFraming = 1, kReportPlayer = 2 };
+    // its reply says: u8 kept (0) or not (1), or reported already (2), then u8 what the service's
+    // check found: nothing to check (0), confirmed (1), not confirmed (2). kReportCrash: the game
+    // crashed in a match with that player, and the player chose to say so (crash_note.h).
+    enum ReportKind : uint8_t { kReportFraming = 1, kReportPlayer = 2, kReportCrash = 3 };
     constexpr size_t kMaxReportWords = 120; // a player's own words in a report
     // A reply's status. kNoAnswer is made here, when the service did not answer in time.
     enum Status : uint8_t
