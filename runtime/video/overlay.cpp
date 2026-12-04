@@ -532,7 +532,15 @@ namespace overlay
                                                      "X: delete   Y: space   Left stick click: abc/ABC",
                                                      "Start, Enter: done   B, Esc: cancel" };
             const float smallLine = 8.0f * small + glyph * 0.4f;
-            const float headerH = glyph * 0.8f + 8.0f * big + glyph * 0.6f + about.size() * smallLine + glyph * 0.4f;
+            // The title in big letters, or in normal ones when it is wider than the grid (THE GAME
+            // CRASHED IN AN ONLINE MATCH), on more lines if it must be: never cut short
+            const std::string titleText = g_entryTitle.empty() ? "ENTER TEXT" : g_entryTitle;
+            const int titleScale = textWidth(titleText, big) <= innerW ? big : s;
+            const std::vector<std::string> title = titleScale == big ? std::vector<std::string>{ titleText }
+                                                                      : wrap(titleText, size_t(innerW / (8.0f * s)));
+            const float titleLine = 8.0f * titleScale + glyph * 0.3f;
+            const float titleH = title.size() * titleLine - glyph * 0.3f;
+            const float headerH = glyph * 0.8f + titleH + glyph * 0.6f + about.size() * smallLine + glyph * 0.4f;
             const float fieldH = glyph * 2.6f;
             const float footerH = glyph * 0.7f + hints.size() * smallLine + glyph * 0.3f;
             const float panelW = innerW + pad * 2;
@@ -544,8 +552,9 @@ namespace overlay
             // Header: the game's title for the field, and its description
             fill({ P.x, P.y, P.w, headerH }, kHeader);
             float y = P.y + glyph * 0.8f;
-            text(P.x + pad, y, big, kText, g_entryTitle.empty() ? "ENTER TEXT" : g_entryTitle, innerW);
-            y += 8.0f * big + glyph * 0.6f;
+            for (size_t i = 0; i < title.size(); i++)
+                text(P.x + pad, y + i * titleLine, titleScale, kText, title[i], innerW);
+            y += titleH + glyph * 0.6f;
             for (const std::string& l : about)
             {
                 text(P.x + pad, y, small, kDim, l);
