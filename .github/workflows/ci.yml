@@ -245,6 +245,12 @@ jobs:
       - name: Run the friend-code chord test
         run: ./build/code_chord_test
 
+      - name: Build the controller-to-user test (header-only, #110)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/user_slots_test.cpp -o build/user_slots_test
+
+      - name: Run the controller-to-user test
+        run: ./build/user_slots_test
+
       - name: Indirect call test, both executables' layouts (the check #210, the table #111)
         run: |
           X=third_party/XenonRecomp

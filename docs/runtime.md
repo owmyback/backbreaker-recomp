@@ -1200,9 +1200,14 @@ on those fields seemed to do nothing. The runtime answers in two ways
   flag inside it.
 
 ## Controllers
-Controllers are read through SDL3 (users 0-3 = the first four controllers SDL lists; a
-DualSense's Cross/Circle/Square/Triangle are A/B/X/Y, Create/Options are Back/Start). The log
-shows `[hid] controller on user 0: ...` when one is found. On KDE Plasma 6.7+, turn off System
+Controllers are read through SDL3 (a DualSense's Cross/Circle/Square/Triangle are A/B/X/Y,
+Create/Options are Back/Start). They are users 0-3: at start in the order SDL lists them, and the
+first controller to press a button becomes user 0, the only one signed in to the player's
+profile, so the profile and saves go with the controller the player picked up. Before 2026-12-04
+user 0 was always the first SDL listed, and Start on another at the title screen made the game
+say that no profile was signed in (#110). A controller keeps its user while it stays connected;
+one that connects takes the lowest free user (`runtime/hid/user_slots.h`). The log shows `[hid]
+controller on user 0: ...` when one is found, and a line when the first press moves one to user 0. On KDE Plasma 6.7+, turn off System
 Settings -> Game Controller -> pointer navigation, or the stick also moves the mouse.
 
 ## Scripted input

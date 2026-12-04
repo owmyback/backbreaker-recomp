@@ -330,7 +330,9 @@ GUEST_IMPORT(XamUserReadProfileSettings)
 
 // ---- Users ----
 // u32 XamShowSigninUI(u32 Panes, u32 Flags): the Guide's sign-in screen. User 0 is always signed in
-// here (XamUserGetSigninState), so the game has no reason to ask. If it does, the answer must be
+// here (XamUserGetSigninState), and the first controller to press a button is user 0
+// (hid/user_slots.h), so the game has no reason to ask. Before that rule it did when the
+// title screen's Start came from another controller (#110). If it does, the answer must be
 // ERROR_SUCCESS, as it was before this was written: for anything but that and ERROR_ACCESS_DENIED
 // the game writes to address 0 on purpose (TU2 sub_82655AE8). Logged, so a run that gets here says so.
 GUEST_IMPORT(XamShowSigninUI)

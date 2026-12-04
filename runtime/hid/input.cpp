@@ -2,6 +2,7 @@
 // presses (--press) on user 0. Structures follow XInput / Xenia's xam_input.cc.
 #include "hid.h"
 #include "code_chord.h"
+#include "user_slots.h"
 #include "../kernel/import_support.h"
 #include "../log.h"
 
@@ -15,6 +16,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace mem;
@@ -327,8 +329,10 @@ namespace
         return p;
     }
 
-    SDL_Gamepad* g_open[kMaxUsers] = {};
-    SDL_JoystickID g_openId[kMaxUsers] = {};
+    static_assert(hid::UserSlots::kUsers == kMaxUsers);
+    static_assert(sizeof(SDL_JoystickID) == sizeof(uint32_t));
+    hid::UserSlots g_slots;                   // which controller is which user (user_slots.h)
+    SDL_Gamepad* g_open[kMaxUsers] = {};      // and its SDL handle
     bool g_sdlReady = false;
 
     // The overlay's presses from real controllers (g_captured, above). kGuideMask is outside the
@@ -362,26 +366,51 @@ namespace hid
     {
         if (!g_sdlReady) return;
         SDL_UpdateGamepads();
-        // Users 0-3 = the first four controllers, in the order SDL lists them
+        // Users 0-3: a controller keeps its user while it is connected, a new one takes the lowest
+        // free user, and the first to press a button becomes user 0 (user_slots.h)
         int count = 0;
         SDL_JoystickID* ids = SDL_GetGamepads(&count);
+        uint8_t gone = 0, came = 0;
+        g_slots.update(reinterpret_cast<const uint32_t*>(ids), ids ? count : 0, gone, came);
+        SDL_free(ids);
         for (int u = 0; u < kMaxUsers; u++)
         {
-            SDL_JoystickID id = u < count ? ids[u] : 0;
-            if (g_open[u] && g_openId[u] != id)
+            if ((gone >> u) & 1)
             {
                 info("[hid] controller on user %d disconnected", u);
-                SDL_CloseGamepad(g_open[u]);
+                if (g_open[u]) SDL_CloseGamepad(g_open[u]);
                 g_open[u] = nullptr;
             }
-            if (id && !g_open[u])
+            if ((came >> u) & 1)
             {
-                g_open[u] = SDL_OpenGamepad(id);
-                g_openId[u] = id;
+                g_open[u] = SDL_OpenGamepad(g_slots.id[u]);
                 if (g_open[u]) info("[hid] controller on user %d: %s", u, SDL_GetGamepadName(g_open[u]));
+                else g_slots.id[u] = 0; // tried again at the next look
             }
         }
-        SDL_free(ids);
+        if (!g_slots.settled)
+        {
+            bool pressing[kMaxUsers] = {};
+            for (int u = 0; u < kMaxUsers; u++) pressing[u] = g_open[u] && readSdl(g_open[u]).buttons != 0;
+            if (const int was = g_slots.firstPress(pressing); was > 0)
+            {
+                // Everything kept for a user goes with its controller (the game's rumble too: at this
+                // point it is the boot logos or the title screen)
+                std::lock_guard guard(g_hostLock);
+                std::swap(g_open[0], g_open[was]);
+                std::swap(g_host[0], g_host[was]);
+                std::swap(g_menuHeld[0], g_menuHeld[was]);
+                std::swap(g_menuRepeat[0], g_menuRepeat[was]);
+                std::swap(g_heldAtRelease[0], g_heldAtRelease[was]);
+                std::swap(g_chord[0], g_chord[was]);
+                g_host[0].rumbleDirty = g_host[was].rumbleDirty = true;
+                if (g_open[was])
+                    info("[hid] %s pressed a button first: it is user 0 now, the one signed in to the profile, and %s is user %d",
+                         SDL_GetGamepadName(g_open[0]), SDL_GetGamepadName(g_open[was]), was);
+                else
+                    info("[hid] %s pressed a button first: it is user 0 now, the one signed in to the profile", SDL_GetGamepadName(g_open[0]));
+            }
+        }
 
         double t = now();
         std::lock_guard guard(g_hostLock);
