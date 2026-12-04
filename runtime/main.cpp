@@ -115,6 +115,9 @@ namespace
     // --timeout, kill and Ctrl+C all end a run with this report, then the process
     void endRun(const char* banner, int code)
     {
+        // Before the threads' lines, which take a while: Steam closes a game with SIGINT and kills
+        // it soon after, and the Deck's goodbye never went out (the service waited out 20 s)
+        online::goodbye();
         std::fprintf(stderr, "\n==== %s ====\n", banner);
         for (kernel::GuestThread* t : kernel::allThreads())
         {
