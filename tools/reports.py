@@ -85,11 +85,14 @@ def describe(r):
 
 def prune(path, days, wall):
     """Writes the file again without the reports older than `days`, holding the lock the service
-    takes to add one, and puts the new file in place before letting go of it."""
+    takes to add one, and puts the new file in place before letting go of it. The new file has the
+    old one's owner: run as root (the file is the service's user's), it would otherwise be root's,
+    and the service could add no report to it."""
     import fcntl
     fd = os.open(path, os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        owner = os.fstat(fd)
         with open(path) as f:
             lines = f.readlines()
         kept, gone = [], 0
@@ -105,6 +108,8 @@ def prune(path, days, wall):
                 kept.append(line)
         part = path + '.part'
         out = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        if (owner.st_uid, owner.st_gid) != (os.geteuid(), os.getegid()):
+            os.fchown(out, owner.st_uid, owner.st_gid)
         with os.fdopen(out, 'w') as f:
             f.writelines(kept)
             f.flush()

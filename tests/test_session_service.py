@@ -1882,6 +1882,26 @@ class ReportsToolTest(unittest.TestCase):
         with open(self.path) as f:
             self.assertIn('not a report', f.read(), 'what is not a report is left for a person')
 
+    def test_prune_keeps_the_files_owner(self):
+        # Run as root on a file the service's user owns: the new file must be that user's, or the
+        # service can add no report to it. Without root, what prune gives os.fchown is checked.
+        self.add(-40, 'a', 'b', note='old')
+        self.add(0, 'a', 'c', note='new')
+        real = os.fstat
+        given = []
+
+        class Owned:  # the file as the service's user's, whoever runs the test
+            def __init__(self, st):
+                self.st = st
+
+            def __getattr__(self, name):
+                return {'st_uid': 61234, 'st_gid': 61235}.get(name, getattr(self.st, name))
+
+        with unittest.mock.patch.object(self.tool.os, 'fstat', side_effect=lambda fd: Owned(real(fd))), \
+                unittest.mock.patch.object(self.tool.os, 'fchown', side_effect=lambda fd, uid, gid: given.append((uid, gid))):
+            self.assertEqual(self.run_tool('prune', '--days', '30')[1], '1 report(s) older than 30 day(s) taken out, 1 left\n')
+        self.assertEqual(given, [(61234, 61235)])
+
     def test_a_report_added_while_prune_runs_goes_to_the_new_file(self):
         import fcntl
         import threading
