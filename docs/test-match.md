@@ -224,8 +224,9 @@ stutter, a message, a player who is somewhere else):
    the code shows at the top of the picture. The other presses F2 (or holds View and presses Y;
    on a PlayStation controller Share or Create and Triangle) at the main menu, types the code,
    and joins.
-2. **A whole match** to the final whistle, with the shortest quarters the game offers. This is
-   the one that matters most: no test so far has left the first quarter.
+2. **A whole match** to the final whistle, with the shortest quarters the game offers. Two were
+   played to the end on 2026-12-03 between two homes far apart (16 and 14 minutes, the relay
+   dropping nothing while they played); more of them are worth playing, each host in turn.
 3. **A report**, on the screen after that match: the game's Feedback (Player Review) on the
    other player, probably on the results screen; where it is is part of the test. It asks what
    happened: type a few words (`test report`) and Done. The game says REPORT SENT, and with

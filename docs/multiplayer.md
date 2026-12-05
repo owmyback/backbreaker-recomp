@@ -489,6 +489,10 @@ leaderboards), calls `XSessionEnd` and saves. In those 23 minutes the relay pass
 packets, 5.7 MB, none larger than 1,192 bytes, and dropped none: about 80 packets and 4 KB a
 second for the two players together.
 
+People have played whole matches too: on 2026-12-03 two players in homes far apart played two
+through the project's session service, with one-minute quarters, to the end: 16 and 14 minutes,
+the relay passing about 9,500 packets a minute and dropping none while they played.
+
 What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the runtime's side):
 - **One UDP socket per game, connected to the service.** The game's own socket (VDP, port 1000)
   is not a host socket at all: what the game sends on it goes into that connection, addressed to
