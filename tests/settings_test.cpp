@@ -19,6 +19,9 @@
 //     online_server: a host name or address with an optional port or none; anything else is
 //     dropped, and none of the three can smuggle a second line into the file when it is saved;
 //     online_record: 0 or 1, default 0; anything else the default
+//   - the project's session service: its name and key are valid settings values, a saved file
+//     keeps an empty server empty (so a release that moves the service moves every game), and
+//     isProjectServer knows its name only (either case, with or without the default port)
 //   - a file that can't be written: save returns false
 //
 // No game files. Build and run: docs/testing.md / .github/workflows/ci.yml
@@ -222,6 +225,17 @@ int main()
         ok(load(write("keyword.ini", ("online_server_key=" + std::string(64, 'g') + "\n").c_str())).onlineServerKey.empty(), "a server key that is not hexadecimal -> none");
         b.onlineServerKey = key;
         ok(settings::save(b, path) && load(path).onlineServerKey == key, "round trip: the server key kept");
+        ok(settings::validOnlineServer(settings::kProjectServer) && settings::validOnlineServerKey(settings::kProjectServerKey),
+           "the project's server name and key are valid settings values");
+        settings::Settings on = d;
+        on.online = true;
+        ok(settings::save(on, path) && load(path).online && load(path).onlineServer.empty() && load(path).onlineServerKey.empty(),
+           "online=1 with no server saved: the server and key stay empty, not the project's");
+        ok(settings::isProjectServer("play.owmybackbreaker.com") && settings::isProjectServer("Play.OwMyBackbreaker.com:31000"),
+           "the project's server: its name, either case, with the default port");
+        ok(!settings::isProjectServer("play.owmybackbreaker.com:31001") && !settings::isProjectServer("owmybackbreaker.com") &&
+           !settings::isProjectServer("play.owmybackbreaker.com.example.org") && !settings::isProjectServer("3.221.42.105") &&
+           !settings::isProjectServer(""), "not the project's server: another port, another name, an address, none");
         ok(!d.onlineRecord && !b.onlineRecord, "online_record: 0 without the key");
         ok(load(write("record1.ini", " online_record = 1 \r\n")).onlineRecord, "online_record=1 with spaces and CRLF");
         ok(!load(write("recordword.ini", "online_record=yes\n")).onlineRecord, "online_record=yes -> the default (0)");

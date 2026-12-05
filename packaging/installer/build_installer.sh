@@ -6,12 +6,11 @@
 #
 #   packaging/installer/build_installer.sh [--online-test]
 #
-# --online-test builds a test installer instead, for a match between people on a session service
-# they run (docs/test-match.md): the kit with online play (BB_ONLINE),
-# which no release has, in build-installer-online-test/Backbreaker-Recompiled-online-test-x86_64.AppImage.
-# Its installer puts the game beside the normal one (install-online-test) and in no menu or Steam
-# library, and it carries no recomplauncher.json, so RecompLauncher never takes it for the game.
-# The release workflow never passes it.
+# --online-test builds a test installer instead, for a match between people before a release
+# (docs/test-match.md), in build-installer-online-test/Backbreaker-Recompiled-online-test-x86_64.AppImage.
+# Its kit is the release's (online play is in both); its installer puts the game beside the normal
+# one (install-online-test) and in no menu or Steam library, and it carries no recomplauncher.json,
+# so RecompLauncher never takes it for the game. The release workflow never passes it.
 #
 # Runs in the portable build container (packaging/portable/Containerfile), starting it with podman or
 # docker when run on the host, like scripts/setup.sh --portable (BB_CONTAINER_ENGINE=docker picks
@@ -44,9 +43,9 @@ for arg in "$@"; do
     esac
 done
 if [ $ONLINE_TEST = 1 ]; then
-    OUT=build-installer-online-test IMAGE=Backbreaker-Recompiled-online-test-x86_64.AppImage ONLINE=ON
+    OUT=build-installer-online-test IMAGE=Backbreaker-Recompiled-online-test-x86_64.AppImage TEST=ON
 else
-    OUT=build-installer IMAGE=Backbreaker-Recompiled-x86_64.AppImage ONLINE=OFF
+    OUT=build-installer IMAGE=Backbreaker-Recompiled-x86_64.AppImage TEST=OFF
 fi
 APPDIR=$OUT/AppDir
 B=$APPDIR/usr/lib/backbreaker-installer
@@ -114,11 +113,10 @@ install -m 644 config/backbreaker.toml config/backbreaker_switch_tables.toml \
     config/backbreaker_tu2.toml config/backbreaker_tu2_switch_tables.toml "$B/config/"
 
 say "the runtime kit and the installer (BB_PORTABLE, no game files)"
-# BB_ONLINE=OFF by name: an earlier configure of this folder must not leave online play, which
-# is not finished (docs/multiplayer.md, "Security"), in a kit that goes to players. ON only for
-# --online-test, whose folder is another
+# Both switches by name, so an earlier configure of this folder can't leave online play out, or
+# leave a test installer's install folder in a release
 cmake -B $OUT/build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBB_PORTABLE=ON \
-    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=$ONLINE -DFFMPEG_XMA="$REPO/third_party/ffmpeg-xma-portable" >/dev/null
+    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=ON -DBB_INSTALLER_ONLINE_TEST=$TEST -DFFMPEG_XMA="$REPO/third_party/ffmpeg-xma-portable" >/dev/null
 ninja -C $OUT/build backbreaker_runtime backbreaker_runtime_tu2 backbreaker-installer >/dev/null
 cmake --install $OUT/build --component runtime --prefix "$B/kit" >/dev/null
 install -m 755 $OUT/build/backbreaker-installer "$APPDIR/usr/bin/"

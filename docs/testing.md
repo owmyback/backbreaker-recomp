@@ -250,33 +250,31 @@ from strangers in search and the list both ways while friend codes go on working
 reaching the games already connected, a file that went wrong leaving the bans as they were, the
 file's format, and `tools/ban.py`.
 
-With game files and the Title Update 2 build configured with `-DBB_ONLINE=ON` (online play is
-left out of a build without it: docs/runtime.md), `scripts/online_test.sh` starts that service and two
-headless copies of the game, each with its own user folder and a copy of `game/saves`, and takes
-them through Quick Match to a kickoff (about four minutes); with `--code` the first copy creates
-a private match and the second joins by its friend code (about five), and with `--code-public`
-the second joins a match the first hosted by Quick Match the same way, and with `--code-late` it
-is given the code ten seconds after its Start press, at the main menu, as a player is who types
-it with the game running. With `--list` the first copy hosts by Quick Match, the test waits
-until the service's "who's hosting" file names it, and the second goes through Custom Match and
-joins it from the game's Hosted Games table (about six minutes). With `--tamper` the
-service is `tests/tampering_service.py`, whose relay sends every match packet twice, changes one
-in seven and adds packets of its own: the run passes when both games' logs count those as
-dropped before the game saw them and the match reached its kickoff all the same. With `--crash`
-(Quick Match, about four minutes) the test crashes the second copy 20 seconds into the match
-(`SIGSEGV`) and starts it again with `--keyboard-text`, which answers the question its next start
-asks: the run passes when the crash left its note and the service kept a report after the crash
-(docs/online-protocol.md, "Reports").
-`ONLINE_TEST_PYTHON` names a Python that has the `cryptography` package when the system's doesn't.
-Both copies start at 30 frames a second, a headless run's default, and must step at 60 in the
-session; `ONLINE_TEST_HOST_FPS=60` and `ONLINE_TEST_CLIENT_FPS=60` start either copy at 60, and
-`ONLINE_TEST_CLIENT_FLAGS` gives the second copy
-more options (`--online-catch-up 0` for the game's own catch-up rule).
-It prints one line per check
-(hosted, found, joined, started, match traffic heard on both sides, both ran to the end) and leaves
-the logs, the game's own network trace (`--game-log`) and two screenshots of each copy in the folder it
-names. BUILD_DIR may also be the `bin` folder of a game an online test installer built
-(docs/test-match.md), which has no CMake cache: its program is checked for online play instead.
+With game files and the Title Update 2 build (with online play, as every build has unless it is
+configured with `-DBB_ONLINE=OFF`: docs/runtime.md), `scripts/online_test.sh` starts that service
+and two headless copies of the game, each with its own user folder and a copy of `game/saves`, and
+takes them through Quick Match to a kickoff (about four minutes); with `--code` the first copy
+creates a private match and the second joins by its friend code (about five), and with
+`--code-public` the second joins a match the first hosted by Quick Match the same way, and with
+`--code-late` it is given the code ten seconds after its Start press, at the main menu, as a player
+is who types it with the game running. With `--list` the first copy hosts by Quick Match, the test
+waits until the service's "who's hosting" file names it, and the second goes through Custom Match
+and joins it from the game's Hosted Games table (about six minutes). With `--tamper` the service is
+`tests/tampering_service.py`, whose relay sends every match packet twice, changes one in seven and
+adds packets of its own: the run passes when both games' logs count those as dropped before the game
+saw them and the match reached its kickoff all the same. With `--crash` (Quick Match, about four
+minutes) the test crashes the second copy 20 seconds into the match (`SIGSEGV`) and starts it again
+with `--keyboard-text`, which answers the question its next start asks: the run passes when the
+crash left its note and the service kept a report after the crash (docs/online-protocol.md,
+"Reports"). `ONLINE_TEST_PYTHON` names a Python that has the `cryptography` package when the
+system's doesn't. Both copies start at 30 frames a second, a headless run's default, and must step
+at 60 in the session; `ONLINE_TEST_HOST_FPS=60` and `ONLINE_TEST_CLIENT_FPS=60` start either copy at
+60, and `ONLINE_TEST_CLIENT_FLAGS` gives the second copy more options (`--online-catch-up 0` for the
+game's own catch-up rule). It prints one line per check (hosted, found, joined, started, match
+traffic heard on both sides, both ran to the end) and leaves the logs, the game's own network trace
+(`--game-log`) and two screenshots of each copy in the folder it names. BUILD_DIR may also be the
+`bin` folder of a game an online test installer built (docs/test-match.md), which has no CMake
+cache: its program is checked for online play instead.
 
 **A slow machine.** `BB_TEST_PRESENT_INTERVAL=3` (or `4`) holds every frame for three (four)
 vblanks of the guest's 60 Hz, so the game makes 20 (15) frames a second on any machine. Every ten

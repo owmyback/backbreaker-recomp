@@ -58,6 +58,14 @@ namespace settings
         return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) { return std::isxdigit((unsigned char)c) != 0; });
     }
 
+    bool isProjectServer(const std::string& server)
+    {
+        std::string name(server.size(), ' ');
+        std::transform(server.begin(), server.end(), name.begin(), [](char c) { return char(std::tolower((unsigned char)c)); });
+        // 31000: online::kDefaultPort, the port a name without one gets
+        return name == kProjectServer || name == std::string(kProjectServer) + ":31000";
+    }
+
     Settings load(const std::string& path)
     {
         Settings s;

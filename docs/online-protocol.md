@@ -547,15 +547,21 @@ It listens on 127.0.0.1, port 31000, unless told otherwise, makes its key on the
 
     [service] public key: 5f1c...
 
-A game built with `-DBB_ONLINE=ON` (no release is) uses it when started with `--online HOST[:PORT]
---online-key THAT_KEY` (and `--online-name NAME`, `--online-join CODE`), or with `online=1`,
-`online_server` and `online_server_key` in its settings. docs/testing.md has the two-copy test.
+A game uses it when started with `--online HOST[:PORT] --online-key THAT_KEY` (and
+`--online-name NAME`, `--online-join CODE`), or with `online=1`, `online_server` and
+`online_server_key` in its settings; `online=1` alone is the project's service (below).
+docs/testing.md has the two-copy test.
 
 ## A public instance
 
 The project's service runs on a rented Amazon Lightsail server, and docs/privacy.md tells players
-what it keeps and for how long. It runs from the files in `packaging/service` (docs/test-match.md
-puts them on a rented server):
+what it keeps and for how long. Its name, `play.owmybackbreaker.com`, and its public key are built
+into the game (`runtime/settings.h`, `kProjectServer`): `online=1` with no `online_server` connects
+there. The name has an IPv4 address only, as the service does, and a five-minute TTL, so moving the
+service to another server is a change to that record, and every game follows it at its next start
+(a game looks the name up once, when it starts).
+
+It runs from the files in `packaging/service` (docs/test-match.md puts them on a rented server):
 
 - **`backbreaker-session.service`**, a systemd unit. The service runs as a user that exists only
   while it runs, with no privileges and no way to get any, sees the system read-only and nobody's

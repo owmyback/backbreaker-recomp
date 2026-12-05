@@ -1642,17 +1642,20 @@ Register names come from `runtime/gpu/generated/register_names.cpp`, generated b
 
 ## Online play: the LAN proof (phase 12)
 
-Not in a release yet (docs/multiplayer.md, "The LAN proof"). The Title Update 2 build only.
+The Title Update 2 build only (docs/multiplayer.md, "The LAN proof").
 
-    cmake -B build-tu2 -DBB_ONLINE=ON && ninja -C build-tu2  # online play is left out of a build without it
+    cmake -B build-tu2 -DBB_ONLINE=ON && ninja -C build-tu2  # ON is the default (The build switch)
     tools/session_service.py                               # the session service and relay, on 127.0.0.1:31000; prints its public key
     build-tu2/backbreaker --online 127.0.0.1 --online-key THAT_KEY --online-name Hosty
 
-**The build switch.** `BB_ONLINE` is off unless a build asks for it, and the installer's build
-scripts pass `-DBB_ONLINE=OFF` by name, so no kit that goes to players has online play before it
-is finished (the sandbox, the fuzzing and the rest of docs/multiplayer.md's "Security"). The code is compiled either way; in a build without the switch
-`online::built()` is false, `online::start()` opens no socket, and the game answers `--online`,
-`--online-join` and `online=1` with one line that says why.
+**The build switch.** `BB_ONLINE` is on unless a build turns it off, and the installer's build
+scripts pass `-DBB_ONLINE=ON` by name. Until 2026-12-05 it was the other way round, while the
+sandbox, the fuzzing and the rest of docs/multiplayer.md's "Security" were not in place, and a
+build folder configured before then keeps OFF in its cache until it is configured with
+`-DBB_ONLINE=ON` once. The code is compiled either way; with OFF, `online::built()` is false,
+`online::start()` opens no socket, and the game answers `--online`, `--online-join` and
+`online=1` with one line that says why. The test installers' own switch is
+`BB_INSTALLER_ONLINE_TEST` (docs/test-match.md).
 
 `--online HOST[:PORT]` connects to a session service before the game starts (three seconds at
 most; without an answer the game runs as it does offline, and the log says so). `--online-key` is
@@ -1736,15 +1739,20 @@ checks and keeps.
 
 In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
 `online_server=HOST[:PORT]` does what `--online` does, `online_server_key=` what `--online-key`
-does, and `online_name=` what `--online-name` does (the game asks for it, above). `online` is 0 unless the player sets it, because 1 means every start of the game contacts
-that server, and `online_server` has no default: the project runs no service yet. An IPv6
+does, and `online_name=` what `--online-name` does (the game asks for it, above). `online` is 0
+unless the player sets it (RecompLauncher's Online Play does), because 1 means every start of the
+game contacts that server. With `online_server` empty it is the project's service,
+`play.owmybackbreaker.com` (`settings::kProjectServer`), and with `online_server_key` empty the key
+is that service's, built in. The built-in key goes with that name only (`settings::isProjectServer`,
+which `--online` goes through too): another server named without a key gets none. A saved file
+keeps both empty, so a release that moves the service moves every game. An IPv6
 address goes in brackets (`[2001:db8::7]:31000`). `runtime/settings.cpp` drops a name, a server
 or a key with any other character in it. `online_record=1` (or `--online-record` for one run)
 writes every match datagram the game receives from the other player to a file in the logs
 folder, `online-record-YYYYMMDD-HHMMSS.bin` (UTC; on Linux readable by its owner only): for a test match
 between people, whose traffic is then checked offline (docs/testing.md, "A match's datagrams").
-The launcher's settings page and the Windows README don't list these keys yet: they will when
-online play is in a release.
+The launcher's settings page has `online` only (Online Play); the other keys are for people
+running their own service.
 The disc's build refuses `--online` with a message, and so does a system where the address space
 after the guest's window could not be kept inaccessible (#212).
 

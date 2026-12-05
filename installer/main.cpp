@@ -28,7 +28,7 @@
 
 using namespace installer;
 
-// An installer whose kit has online play (build_installer.sh --online-test, CMake's BB_ONLINE)
+// A test installer (build_installer.sh --online-test, CMake's BB_INSTALLER_ONLINE_TEST)
 #ifdef BB_INSTALLER_ONLINE_TEST
 #define kInstallFolder "install-online-test"
 constexpr bool kOnlineTest = true;
@@ -783,9 +783,9 @@ int main(int argc, char** argv)
 {
     std::vector<std::string> a(argv + 1, argv + argc);
     if (kOnlineTest)
-        std::fprintf(stderr, "This is an online test build of the installer: the game it builds has online play, which is not\n"
-                             "finished and in no release. It installs to\n    %s\nbeside the normal game, and adds it to no "
-                             "menu and no Steam library. For testing with a session service you run.\n\n",
+        std::fprintf(stderr, "This is an online test build of the installer, for testing a build before its release. It\n"
+                             "installs to\n    %s\nbeside the normal game, and adds it to no "
+                             "menu and no Steam library.\n\n",
                      defaultPrefix().c_str());
     if (a.empty()) {
         // Double-clicked, or a shortcut with no launch options (Steam's non-Steam game): the game,

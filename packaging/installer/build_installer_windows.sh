@@ -7,8 +7,8 @@
 #   packaging/installer/build_installer_windows.sh [-j N] [--online-test]
 #
 # --online-test builds a test installer instead (see build_installer.sh):
-# build-installer-windows-online-test/Backbreaker-Recompiled-online-test-windows-x86_64.zip, the kit
-# with online play, no recomplauncher.json, and an installer that puts the game beside the normal one.
+# build-installer-windows-online-test/Backbreaker-Recompiled-online-test-windows-x86_64.zip, the
+# release's kit, no recomplauncher.json, and an installer that puts the game beside the normal one.
 #
 # Cross-compiled on Linux with llvm-mingw, so it runs on the host, not in the build container:
 # it needs what scripts/windows_deps.sh needs (git, cmake, ninja, curl, python3, make) and
@@ -35,7 +35,7 @@ REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$REPO"
 NAME=Backbreaker-Recompiled-windows-x86_64
 OUT=build-installer-windows
-ONLINE=OFF
+TEST=OFF
 XENON=third_party/XenonRecomp
 LM=third_party/llvm-mingw
 # llvm-mingw's Windows release, at the tag scripts/windows_deps.sh pins for the cross-compiler
@@ -45,7 +45,7 @@ jobs=$(nproc 2>/dev/null || echo 4)
 while [ $# -gt 0 ]; do
     case "$1" in
         -j) shift; jobs=$1 ;;
-        --online-test) NAME=Backbreaker-Recompiled-online-test-windows-x86_64 OUT=build-installer-windows-online-test ONLINE=ON ;;
+        --online-test) NAME=Backbreaker-Recompiled-online-test-windows-x86_64 OUT=build-installer-windows-online-test TEST=ON ;;
         -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -88,9 +88,9 @@ install -m 644 config/backbreaker.toml config/backbreaker_switch_tables.toml \
     config/backbreaker_tu2.toml config/backbreaker_tu2_switch_tables.toml "$B/config/"
 
 say "the runtime kit and the installer (BB_PORTABLE, no game files)"
-# BB_ONLINE=OFF by name (ON only for --online-test, in its own folder): see build_installer.sh
+# Both switches by name: see build_installer.sh
 cmake -S . -B $OUT/build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$REPO/cmake/llvm-mingw.cmake" -DBB_PORTABLE=ON \
-    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=$ONLINE -DFFMPEG_XMA="$REPO/third_party/win64/ffmpeg-xma" >/dev/null
+    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=ON -DBB_INSTALLER_ONLINE_TEST=$TEST -DFFMPEG_XMA="$REPO/third_party/win64/ffmpeg-xma" >/dev/null
 ninja -C $OUT/build -j "$jobs" backbreaker_runtime backbreaker_runtime_tu2 backbreaker-installer >/dev/null
 cmake --install $OUT/build --component runtime --prefix "$B/kit" >/dev/null
 install -m 755 $OUT/build/backbreaker-installer.exe "$STAGE/Backbreaker-Recompiled.exe"
@@ -101,7 +101,7 @@ $LM/bin/x86_64-w64-mingw32-strip "$STAGE/Backbreaker-Recompiled.exe"
 # the program, the game's name (bin/backbreaker.exe), and where the game keeps settings.ini
 # (%LOCALAPPDATA%, the launcher's {local}; its {config} is AppData\Roaming there). Not for the
 # online test build: the launcher would take it for the game and its updates.
-[ $ONLINE = ON ] || python3 -I - recomplauncher.json "$STAGE/recomplauncher.json" <<'PY'
+[ $TEST = ON ] || python3 -I - recomplauncher.json "$STAGE/recomplauncher.json" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))
 appimage, exe = "Backbreaker-Recompiled-x86_64.AppImage", "Backbreaker-Recompiled.exe"
@@ -171,9 +171,9 @@ packaging/installer/notices_windows.sh "$B/NOTICES.txt" "$tag" "$OUT"
 
 # For Notepad: CRLF line ends. The online test build says what it is first.
 {
-    [ $ONLINE = OFF ] || printf '%s\n' \
-        "ONLINE TEST BUILD: the game this builds has online play, which is not finished and in no" \
-        "release. It installs to %LOCALAPPDATA%\\backbreaker-recomp\\install-online-test, beside the normal" \
+    [ $TEST = OFF ] || printf '%s\n' \
+        "ONLINE TEST BUILD, for testing a build before its release. It installs to" \
+        "%LOCALAPPDATA%\\backbreaker-recomp\\install-online-test, beside the normal" \
         "game, and is added to no Start menu and no Steam library: start it with this program." \
         "How a test match is set up: docs/test-match.md in the project." ""
     sed -e "s|@COMMIT@|$(git rev-parse --short HEAD 2>/dev/null || echo unknown)|" packaging/installer/README-windows.txt
@@ -206,5 +206,5 @@ cp "$B/MANIFEST.txt" "$OUT/MANIFEST-windows.txt"
 cp "$B/NOTICES.txt" "$OUT/NOTICES-windows.txt"
 
 say "done: $OUT/$NAME.zip ($(du -h "$OUT/$NAME.zip" | cut -f1)), unpacked $(du -sh "$STAGE" | cut -f1)"
-[ $ONLINE = OFF ] || say "an ONLINE TEST build: never a release (docs/test-match.md)"
+[ $TEST = OFF ] || say "an ONLINE TEST build: never a release (docs/test-match.md)"
 say "  toolchain $(du -sh "$T" | cut -f1), kit $(du -sh "$B/kit" | cut -f1)"

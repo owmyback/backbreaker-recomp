@@ -1037,8 +1037,9 @@ Planned parts:
    make a Noise handshake (the game holds the service's public key, each installation has its
    own), and match traffic is sealed between the two players with keys the relay doesn't have
    (`docs/online-protocol.md`). Not in a release (`-DBB_ONLINE=ON` builds only) until the rest
-   of the security work is done (`docs/multiplayer.md`, "The LAN proof" and "Security";
-   `scripts/online_test.sh`).
+   of the security work was done (`docs/multiplayer.md`, "The LAN proof" and "Security";
+   `scripts/online_test.sh`); in every build from 2026-12-05, off until the player turns it on,
+   with the project's service (`play.owmybackbreaker.com`) built in.
 4. Internet play (#223; decided 2026-12-01): one public session service run by the project, and a
    relay all match traffic goes through, so that players never see each other's IP address and
    nothing has to be opened on a router. Encryption end to end between the players. Three ways

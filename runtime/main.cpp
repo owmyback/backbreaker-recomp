@@ -735,28 +735,28 @@ int main(int argc, char** argv)
     kernel::reportAchievementsToLauncher(); // RecompLauncher, if it started the game (#178)
 
     // Online play (roadmap phase 12): off unless a session service is named, by --online for this
-    // run or by online=1 and online_server in the settings. Connected before the game starts, so
-    // its first questions about the profile and the link get the answer that holds.
+    // run or by online=1 in the settings, with online_server or else the project's service
+    // (settings::kProjectServer). Connected before the game starts, so its first questions about
+    // the profile and the link get the answer that holds.
     if (!online::built() && (!onlineServer.empty() || !onlineJoin.empty() || file.online))
     {
-        warn("[online] this build has no online play: it is not finished, so no release includes it (%s asks for it; "
-             "to test on your own network, build with -DBB_ONLINE=ON)", !onlineServer.empty() || !onlineJoin.empty() ? "a flag" : settingsName);
+        warn("[online] this build has no online play: it was configured with -DBB_ONLINE=OFF (%s asks for it)",
+             !onlineServer.empty() || !onlineJoin.empty() ? "a flag" : settingsName);
         onlineServer.clear();
     }
     else if (onlineServer.empty() && file.online)
     {
-        if (file.onlineServer.empty())
-            warn("[online] online=1 in %s, but online_server names no session service: staying offline", settingsName);
-        else
-        {
-            onlineServer = file.onlineServer;
-            info("[online] online play is on (online=1, online_server=%s in %s)", onlineServer.c_str(), settingsName);
-        }
+        onlineServer = file.onlineServer.empty() ? settings::kProjectServer : file.onlineServer;
+        const std::string which = file.onlineServer.empty() ? "the project's session service, " + onlineServer : "online_server=" + onlineServer;
+        info("[online] online play is on (online=1 in %s): %s", settingsName, which.c_str());
     }
     if (onlineName.empty())
         onlineName = file.onlineName;
     if (onlineKey.empty())
         onlineKey = file.onlineServerKey;
+    // The project's key goes with its name only: another server without a key gets none
+    if (onlineKey.empty() && settings::isProjectServer(onlineServer))
+        onlineKey = settings::kProjectServerKey;
 
     // The sandbox (#213, sandbox.h): every start, once, at the online socket's opening when online
     // play starts, otherwise just after the online block. socket: online play's, or -1

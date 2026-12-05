@@ -1,11 +1,11 @@
 # A test match between people
 
-Online play is in no release yet (docs/multiplayer.md). Before it is, people play it: two players,
-each with their own disc and Title Update 2, on Linux and Windows, through a session service
-somebody runs on a small rented server. What the tests on one computer can't show comes out
-there: real networks between two homes, the Windows build against the Linux one, a whole match
-to the final whistle, and what people do (quit in the middle, ask for a rematch, take a while in
-a menu). The games and the service log what happened, and each game can record every match
+Before a release changes online play, people play it: two players, each with their own disc and
+Title Update 2, on Linux and Windows, through a session service somebody runs on a small rented
+server (or the project's, `play.owmybackbreaker.com`). What the tests on one computer can't show
+comes out there: real networks between two homes, the Windows build against the Linux one, a whole
+match to the final whistle, and what people do (quit in the middle, ask for a rematch, take a while
+in a menu). The games and the service log what happened, and each game can record every match
 datagram it receives, so the match comes back as data: `tools/online_test_check.py` reads it all
 (step 5).
 
@@ -23,9 +23,9 @@ From a checkout with nothing uncommitted (the game's first log line names the co
 They make `build-installer-online-test/Backbreaker-Recompiled-online-test-x86_64.AppImage` and
 `build-installer-windows-online-test/Backbreaker-Recompiled-online-test-windows-x86_64.zip`. Build
 both from the same commit. Like the release's installers they hold no game: each player's
-installer builds the game from that player's disc. Unlike them, the game they build has online
-play, which is not finished: they are for the people testing, and the release workflow never
-makes them.
+installer builds the game from that player's disc, with the release's kit. Unlike them, they
+install the game apart from the normal one: they are for the people testing a build before it is
+released, and the release workflow never makes them.
 
 What the online test installer does differently:
 

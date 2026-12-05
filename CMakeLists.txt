@@ -187,11 +187,11 @@ find_package(Vulkan REQUIRED)
 # builds it in the container; a normal build links the system's shared libraries.
 # KIT_LINK is the same list for the runtime kit's game-link.args (one argument per entry, @KIT@
 # for the kit's folder): keep the two in step - packaging/installer/link_game.sh is the check.
-# Online play (roadmap phase 12, docs/multiplayer.md) is left out of a build unless this is on:
-# it is not finished (docs/multiplayer.md, "Security"), so no release has it, and the installer's build scripts pass
-# OFF by name. ON is for testing on your own network (scripts/online_test.sh). Off, the code is
-# still compiled and the game says why --online and online=1 do nothing.
-option(BB_ONLINE "Online play through a session service: not finished, for testing on your own network only" OFF)
+# Online play (roadmap phase 12, docs/multiplayer.md), through the project's session service
+# unless a player names another (runtime/settings.h, kProjectServer). On in every build, the
+# releases' too; OFF leaves it out: the code is still compiled, and the game says why --online
+# and online=1 do nothing.
+option(BB_ONLINE "Online play through a session service (the player turns it on: online=1)" ON)
 if (BB_ONLINE)
     set_property(SOURCE runtime/online/client.cpp runtime/online/capture.cpp APPEND PROPERTY COMPILE_DEFINITIONS BB_ONLINE=1)
 endif()
@@ -405,8 +405,9 @@ if (WIN32)
 elseif (BB_PORTABLE) # the installer's own build (packaging/installer/build_installer.sh): only glibc from the host
     target_link_options(backbreaker-installer PRIVATE -static-libstdc++ -static-libgcc)
 endif()
-if (BB_ONLINE)
-    # An installer whose kit has online play is a test installer (build_installer.sh --online-test):
-    # it installs apart from the normal game and adds it to no menu and no Steam library
+# A test installer (build_installer.sh --online-test, docs/test-match.md): it installs apart from
+# the normal game and adds it to no menu and no Steam library, for testing a build before release
+option(BB_INSTALLER_ONLINE_TEST "The installer is an online test build, installed beside the normal game" OFF)
+if (BB_INSTALLER_ONLINE_TEST)
     target_compile_definitions(backbreaker-installer PRIVATE BB_INSTALLER_ONLINE_TEST=1)
 endif()

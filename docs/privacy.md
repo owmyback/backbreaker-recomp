@@ -7,7 +7,8 @@ docs/online-protocol.md ("What the service knows", "New installations", "Reports
 ## When anything is sent at all
 
 Only when online play is on (`online=1` in `settings.ini`; it is off unless you turn it on). The
-game then connects to one place: the project's session service. It makes no other connection:
+game then connects to one place: the project's session service, `play.owmybackbreaker.com`
+(unless you name another service in `settings.ini`). It makes no other connection:
 no analytics, no ads, no update checks. Started from RecompLauncher, it also tells the launcher on
 the same computer which achievements you earned; that never leaves your computer.
 

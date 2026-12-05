@@ -523,10 +523,13 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   or ordinal.
 - **Not for the disc's build**, and not where the 4 GB after the guest's window could not be kept
   inaccessible (#212): both say why in the log and stay offline.
-- **Not in a release.** A build has online play only when it is configured with `-DBB_ONLINE=ON`,
-  and the installer's builds pass OFF by name: until the encryption is whole and the rest of
-  "Security" is in place, a released game answers `--online` and `online=1` with a line that says
-  so and opens no socket.
+- **In every build, off until the player turns it on** (2026-12-05; before then only builds
+  configured with `-DBB_ONLINE=ON` had it, and the installer's builds passed OFF, while the
+  encryption and the rest of "Security" were not in place). `online=1` (RecompLauncher's Online
+  Play) connects to the project's service, `play.owmybackbreaker.com`, whose public key is built
+  in (`runtime/settings.h`, `kProjectServer`); `online_server` and `online_server_key` name
+  another. A build configured with `-DBB_ONLINE=OFF` answers `--online` and `online=1` with a
+  line that says so and opens no socket.
 - **Encrypted between a game and the service** (protocol version 2, 2026-12-02;
   docs/online-protocol.md). The game is given the service's public key and believes nobody else;
   each installation has a key of its own in `online_identity`, the handshake proves it holds it,
