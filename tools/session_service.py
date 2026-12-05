@@ -85,6 +85,9 @@ COOKIE_SIZE = 16
 COOKIE_EVERY = 30.0       # seconds a cookie key is the current one; the one before it still counts
 HEADER_IN = 13            # type, u32 index, u64 counter
 HEADER_OUT = 9            # type, u64 counter
+_INDEX_COUNTER = struct.Struct('>IQ')  # in a game's header, after the type
+_HEADER_OUT = struct.Struct('>BQ')
+_VADDR = struct.Struct('>I')
 PENDING_TIMEOUT = 10.0    # a handshake answered and not yet confirmed by a first packet
 MAX_PENDING = 512
 
@@ -910,6 +913,8 @@ class Pending:
         self.where, self.vaddr, self.static, self.match_key = where, vaddr, static, match_key
         self.name, self.game, self.revision = name, game, revision
         self.key_in, self.key_out, self.at = key_in, key_out, now
+        # Made once: building them for each packet was a good part of what a relayed packet cost
+        self.open_in, self.seal_out = noise.cipher(key_in), noise.cipher(key_out)
         self.kept = False         # out of matches with strangers (a ban, scope strangers)
         self.hidden = False       # its name hidden (a ban, scope name)
         self.new = False          # an installation the service doesn't know: strangers once it solves its puzzle
@@ -927,6 +932,7 @@ class Client:
         self.game = p.game        # 16 bytes: which executable (two that differ can't play each other)
         self.revision = p.revision  # of its online code (runtime/online/online.h, kRevision)
         self.key_in, self.key_out = p.key_in, p.key_out
+        self.open_in, self.seal_out = p.open_in, p.seal_out
         self.sent = 0             # the number of the next packet to it
         self.window = noise.ReplayWindow()
         self.seen = now
@@ -1015,6 +1021,7 @@ class Service:
         self.reports = reports  # ReportLog, or None: reports are checked and answered, and not kept
         self.notices = notices  # ReportNotices, or None: nobody is told of a report as it comes
         self.record_key = secrets.token_bytes(32)  # the relay record's hashes: of this run only
+        self.record_hash = hashlib.blake2b(digest_size=8, key=self.record_key)
         self.bans_at = None  # when the connected games were last held up against the list
         self.max_games, self.max_per_address = max_games, max_per_address
         # Off: no search finds anything and the list is empty, so nobody meets a stranger. Friend
@@ -1212,7 +1219,7 @@ class Service:
         # u8 type, u32 index, u64 counter, then the sealed kind and body; the header is authenticated with them
         if len(packet) < HEADER_IN + 1 + noise.TAG_SIZE:
             return
-        index, counter = struct.unpack_from('>IQ', packet, 1)
+        index, counter = _INDEX_COUNTER.unpack_from(packet, 1)
         c = self.by_index.get(index)
         p = None if c else self.pending.get(index)
         if c is None and p is None:
@@ -1222,7 +1229,7 @@ class Service:
             self.stats['strange'] += 1
             return  # a packet sent again by someone who recorded it, or one too old to tell
         try:
-            plain = noise.open_(c.key_in if c else p.key_in, counter, packet[:HEADER_IN], packet[HEADER_IN:])
+            plain = noise.open_(c.open_in if c else p.open_in, counter, packet[:HEADER_IN], packet[HEADER_IN:])
         except noise.Refused:
             self.stats['strange'] += 1
             return
@@ -1277,8 +1284,8 @@ class Service:
         return c
 
     def send(self, c, kind, body=b''):
-        header = struct.pack('>BQ', PACKET_OUT, c.sent)
-        sealed = noise.seal(c.key_out, c.sent, header, bytes([kind]) + body)
+        header = _HEADER_OUT.pack(PACKET_OUT, c.sent)
+        sealed = noise.seal(c.seal_out, c.sent, header, bytes((kind,)) + body)
         c.sent += 1
         try:
             self.sock.sendto(header + sealed, c.where)
@@ -1396,7 +1403,7 @@ class Service:
         if len(body) < 4 or len(body) - 4 > MAX_PAYLOAD or not c.data.take(now):
             self.stats['dropped'] += 1
             return
-        dst, = struct.unpack_from('>I', body)
+        dst, = _VADDR.unpack_from(body)
         s = c.session
         to = s.members.get(dst) if s else None
         if to is None or to is c:
@@ -1408,10 +1415,12 @@ class Service:
         if to.record is None:
             to.record = Record()
         to.record.add(self.digest(body[4:]), c.vaddr, now)
-        self.send(to, DATA_IN, struct.pack('>I', c.vaddr) + body[4:])
+        self.send(to, DATA_IN, _VADDR.pack(c.vaddr) + body[4:])
 
     def digest(self, payload):
-        return int.from_bytes(hashlib.blake2b(payload, digest_size=8, key=self.record_key).digest(), 'little')
+        h = self.record_hash.copy()  # the key's block hashed once, not for each datagram
+        h.update(payload)
+        return int.from_bytes(h.digest(), 'little')
 
     def request(self, c, packet, now):
         # u32 sequence number, u8 operation, body

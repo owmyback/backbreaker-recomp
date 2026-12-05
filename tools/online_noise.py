@@ -47,19 +47,28 @@ def dh(secret, public):
         raise Refused('a public key that gives no shared secret') from e
 
 
+_NONCE = struct.Struct('<4xQ')  # four zero bytes, then the counter
+
+
 def nonce_bytes(counter):
-    return b'\0\0\0\0' + struct.pack('<Q', counter)
+    return _NONCE.pack(counter)
+
+
+def cipher(key):
+    """A key made ready once, for every packet of a connection: seal and open_ take one in place of
+    the key's 32 bytes, and a relay that does so spends a good part less on each packet."""
+    return key if isinstance(key, ChaCha20Poly1305) else ChaCha20Poly1305(key)
 
 
 def seal(key, counter, ad, plain):
-    return ChaCha20Poly1305(key).encrypt(nonce_bytes(counter), bytes(plain), bytes(ad))
+    return cipher(key).encrypt(_NONCE.pack(counter), bytes(plain), bytes(ad))
 
 
 def open_(key, counter, ad, sealed):
     if len(sealed) < TAG_SIZE:
         raise Refused('too short for a tag')
     try:
-        return ChaCha20Poly1305(key).decrypt(nonce_bytes(counter), bytes(sealed), bytes(ad))
+        return cipher(key).decrypt(_NONCE.pack(counter), bytes(sealed), bytes(ad))
     except InvalidTag as e:
         raise Refused('wrong tag') from e
 
