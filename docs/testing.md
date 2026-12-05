@@ -379,12 +379,17 @@ registers of the thread at that function's entry and what the runtime keeps outs
 that the game's code reaches: the heaps' bookkeeping, the memory imports' records, the online
 client's address and the peers it knows, the session's ID and the clock. The harness loads it on its
 one guest thread, with the clock stopped at the capture's time, without the game's other threads,
-and with the views of physical memory above 0xC0000000 inaccessible. Before each run it puts back
-only the pages the run before wrote (`tests/fuzz/dirty_pages.cpp`, whose own test runs in CI): the
-captured memory is kept read-only, and the first write to a page records it. `BB_FUZZ_RESTORE=all`
-puts everything back instead, the slow way, and `BB_FUZZ_CHECK_RESTORE=N` compares every Nth reset
-with the capture, page by page. `BB_FUZZ_VERBOSE=1` says what each run did. The harness refuses a
-capture whose format or registers don't match its runtime: after such a change, take a new one.
+and with the views of physical memory above 0xC0000000 inaccessible. Nor is there a GPU, so D3D's
+wait for the GPU to pass a fence returns at once there (`runtime/debug/thread_times.cpp`): it used
+to spin until libFuzzer's timeout, which made every input that reaches a GPU wait look like a hang.
+`BB_FUZZ_WATCHDOG=1` starts the game's watch on a stuck update (`runtime/online/peer_guards.cpp`)
+for a run of one input, which it then stops after 10 s as the game would. Before each run it puts
+back only the pages the run before wrote (`tests/fuzz/dirty_pages.cpp`, whose own test runs in CI):
+the captured memory is kept read-only, and the first write to a page records it.
+`BB_FUZZ_RESTORE=all` puts everything back instead, the slow way, and `BB_FUZZ_CHECK_RESTORE=N`
+compares every Nth reset with the capture, page by page. `BB_FUZZ_VERBOSE=1` says what each run did.
+The harness refuses a capture whose format or registers don't match its runtime: after such a
+change, take a new one.
 
     mkdir -p .local/fuzz/captures .local/fuzz/receive && chmod 700 .local/fuzz/captures
     ONLINE_TEST_CAPTURE=.local/fuzz/captures scripts/online_test.sh build-tu2

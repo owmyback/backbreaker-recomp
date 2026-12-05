@@ -844,6 +844,11 @@ namespace debug::threadtimes
 extern "C" PPC_FUNC(__imp__sub_8240F1B8);
 PPC_FUNC(sub_8240F1B8)
 {
+#if BB_FUZZ
+    // The fuzz harness (#214) has no GPU, so nothing ever passes the fence and the wait would spin
+    // until libFuzzer calls it a timeout. There the GPU is taken to have caught up at once.
+    return;
+#endif
     debug::threadtimes::Timer t(debug::threadtimes::kFenceSpin, uint32_t(ctx.lr));
     __imp__sub_8240F1B8(ctx, base);
 }

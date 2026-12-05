@@ -175,7 +175,7 @@ foreach (runtime IN LISTS RUNTIME_TARGETS)
     target_include_directories(${runtime} PRIVATE ${CMAKE_BINARY_DIR}/generated)
     target_compile_options(${runtime} PRIVATE ${RUNTIME_FLAGS} ${FUZZ_COVERAGE})
     if (BB_FUZZ)
-        target_compile_definitions(${runtime} PRIVATE BB_FUZZ=1) # kernel::freezeTime
+        target_compile_definitions(${runtime} PRIVATE BB_FUZZ=1) # kernel::freezeTime, the GPU fence (debug/thread_times.cpp)
     endif()
 endforeach()
 # The CPU check runs before anything built for x86-64-v3 can, so it is built for baseline x86-64
