@@ -939,16 +939,17 @@ named after the title id 464F07DA, at 0x82E00000 in the loaded image (`runtime/k
 parses it; `tests/spa_test.cpp` checks the parser on hand-built blobs). Only English strings are
 in it.
 
-**The player's list** (the overlay and `--achievements`) has 26 of them, worth 1000 G
-(`runtime/kernel/achievement_list.h`, tested by `tests/achievement_list_test.cpp`). The three online
-ones (Online, On form; Head to Head; Create and Dominate: 120 G) can't be earned while there's no
-online play (roadmap phase 12), so they're left out. The other 26 (880 G) are scaled by 1000/880 and
-rounded to the nearest 5 G, so achievements worth the same stay worth the same; the two 60 G ones get
-65 instead of 70 so the total is exactly 1000: 10 → 10, 20 → 25, 30 → 35, 40 → 45, 60 → 65,
-80 → 90, 90 → 100, 100 → 115. The game itself still gets the title's own list, all 29 at their own
-gamerscore. The table is checked against the title's list as it loads (the same achievements at the
-same gamerscore); for any other list the title's own is shown. The log says which:
-`[xam] the player's list: 26 (1000 G), without the online ones`.
+**The player's list** (the overlay and `--achievements`) is the title's own: all 29, at their own
+gamerscore (`runtime/kernel/achievement_list.h`, tested by `tests/achievement_list_test.cpp`). From
+2026-11-19 to 2026-12-05 it left out the three online ones (Online, On form; Head to Head; Create
+and Dominate: 120 G), which couldn't be earned before online play, and rescaled the other 26 to
+1000 G; with online play in the game (roadmap phase 12) they are in, at the maintainer's word. The
+game awards them in its own match code (Title Update 2's): an Exhibition won online gives Head to
+Head and adds one to the count of online wins that Online, On form wants 20 of, a count the game
+keeps in its save with the other achievement counters, and a custom team taken online gives Create
+and Dominate (first earned here on 2026-12-04). The table is checked against the title's list as it
+loads (the same achievements at the same gamerscore); the log says whether it matched:
+`[xam] the player's list: 29 (1000 G), the online ones included`.
 
 The game reports an unlock with the XDK's `XUserWriteAchievements` (recompiled as `sub_828F7A30`),
 which is `XMsgStartIORequest(0xFB, 0x000B0008, overlapped, {count, X_USER_ACHIEVEMENT*}, 8)`: a
@@ -1041,13 +1042,13 @@ other way, none of this runs.
   launcher keeps those as Casual, so they can't move anyone up a leaderboard); `native` with the
   frame number for each new unlock; `save_loaded` when the game opens a save it has (it writes saves
   with "create always", so an open is a load).
-- **The list is the player's**: the 26 achievements that can be earned offline, without the three
-  online ones, so Mastered can be reached. An unlock of one outside the list is not sent. Their
-  gamerscore is the title's own (880 G), not the 1000 G scale. The launcher turns gamerscore into
-  its own points (up to 10 G is 5, up to 30 G is 10, up to 75 G is 25, more is 50), and the list is
-  to come to no more than 500 of them, as the launcher's other games do: the title's values come to
-  445, the 1000 G scale's would be 505 (`achievement_list.h`; `tests/achievement_list_test.cpp`
-  checks both). The log has the sum: `[xam] RecompLauncher's list: 26 (880 G, 445 of the launcher's points)`.
+- **The list is the player's**: all 29, the online ones included (until 2026-12-05 the 26 that can
+  be earned offline, so Mastered could be reached without online play). An unlock of one outside the
+  list is not sent. Their gamerscore is the title's own (1000 G). The launcher turns gamerscore into
+  its own points (up to 10 G is 5, up to 30 G is 10, up to 75 G is 25, more is 50): the 29 come to
+  515, over the 500 the maintainer first set (the 26 came to 445), which they accepted for the
+  online ones (`achievement_list.h`; `tests/achievement_list_test.cpp` checks it). The log has the
+  sum: `[xam] RecompLauncher's list: 29 (1000 G, 515 of the launcher's points)`.
 - **What is read.** `quiet`: the launcher shows the toast, so the runtime's own pop-up and sound
   stay away even with `show_achievements=1` (the list still opens). The launcher's other messages
   are for memory rules and are ignored.

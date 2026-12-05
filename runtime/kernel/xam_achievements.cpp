@@ -159,7 +159,7 @@ namespace
             {
                 uint32_t shownTotal = 0;
                 for (auto& a : g_shown) shownTotal += a.gamerscore;
-                info("[xam] the player's list: %zu (%u G), without the online ones", g_shown.size(), shownTotal);
+                info("[xam] the player's list: %zu (%u G), the online ones included", g_shown.size(), shownTotal);
             }
             else
                 info("[xam] the player's list is the title's own: not the list achievement_list.h was made for");
@@ -302,8 +302,8 @@ namespace kernel
             points += achievement_list::launcherPoints(a.gamerscore);
         }
         info("[xam] RecompLauncher's list: %zu (%u G, %u of the launcher's points)", list.size(), gamerscore, points);
-        if (points > achievement_list::kLauncherPointsCap)
-            warn("[xam] that is over %u points: not the list achievement_list.h was made for", achievement_list::kLauncherPointsCap);
+        if (points != achievement_list::kLauncherPointsTotal)
+            warn("[xam] that is not the %u points of the list achievement_list.h was made for", achievement_list::kLauncherPointsTotal);
         return true;
     }
 

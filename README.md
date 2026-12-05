@@ -26,9 +26,10 @@ and Windows using XenonRecomp. Requires a legally owned disc image; no game data
   on: add `show_achievements=1` to `settings.ini`. F1, or the controller's Guide (PS) button, then
   opens the list over the game, and the same key or button closes it. On a Steam Deck the Steam
   button belongs to Steam and there's no F1 key: in Steam, open the game's controller settings and
-  map the back grip R4 to the keyboard key F1 (#145). Either way it is the 26 achievements you can
-  earn offline (1000 G in the game's own list): the three online ones are left out, since they can
-  only be earned online. Unlocks are recorded whether anything shows them or not.
+  map the back grip R4 to the keyboard key F1 (#145). Either way it is all 29 of the game's
+  achievements (1000 G), the three online ones too: win an online Exhibition game, win 20 of them,
+  and take a custom team online ("Playing online" below). Unlocks are recorded whether anything
+  shows them or not.
 - **Naming a custom team (My Teams):** the game asks for the console's on-screen keyboard, and a
   panel with the text and a grid of keys opens over the game. Type on a keyboard and press Enter, or
   use the controller: d-pad and A pick the keys, X deletes, Y is a space, Start confirms, B cancels.
@@ -81,6 +82,10 @@ code, a name or a report:
 | Capitals or small letters | click the left stick | L3 | Shift |
 | Done | Start | Options | Enter |
 | Cancel | B or View | Circle, or Share or Create | Esc |
+
+**Achievements:** a win in an online Exhibition gives Head to Head and counts toward Online, On
+form (20 wins; the game keeps the count in its save), and taking a custom team online gives Create
+and Dominate.
 
 A moderator reads every report; no report bans anyone by itself. **If the game crashes in an
 online match**, its next start asks whether to send a short report about it. Most crashes are the
