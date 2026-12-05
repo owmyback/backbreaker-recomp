@@ -182,10 +182,12 @@
     "saves": [{ "path": "{local}/backbreaker-recomp/saves" }],
     "logs": [{ "path": "{local}/backbreaker-recomp/logs" }],
     "mods": [{ "path": "{local}/backbreaker-recomp/mods" }],
+    "update": [{ "path": "{local}/backbreaker-recomp/update" }],
     "screenshots": [{ "path": "{local}/backbreaker-recomp/screenshots" }]
   },
   "actions": [
     { "id": "mods", "label": "Open Mods Folder", "help": "A file here replaces the disc's file at the same path.", "open": "mods" },
+    { "id": "update", "label": "Open Update Folder", "help": "Put Title Update #2's package here, then press Play: that start builds the updated game. Take it out to go back to the disc's version.", "open": "update" },
     { "id": "screenshots", "label": "Open Screenshots", "help": "F12 saves the picture you see.", "open": "screenshots" }
   ],
   "exit_codes": {

@@ -15,17 +15,37 @@ You need the update's package yourself: the file Xbox Live delivered to the cons
 
 ## Playing with it
 
-With the game installed (the AppImage, the Windows zip or RecompLauncher), either:
+### With RecompLauncher
+
+1. Set the game up in RecompLauncher as usual, if you haven't yet.
+2. On Backbreaker's page in RecompLauncher, press **Open Update Folder**. It opens the game's update
+   folder: `~/.local/share/backbreaker-recomp/update` on Linux and the Steam Deck,
+   `%LOCALAPPDATA%\backbreaker-recomp\update` on Windows.
+3. Copy the update's package into that folder. Its name doesn't matter: the game recognises it by
+   what is in it.
+4. Press **Play**. That start builds the updated game before the game opens: about half a minute on
+   a fast PC, a few minutes on a Steam Deck. On Linux nothing shows while it builds; wait for the
+   game's window.
+5. To check it worked, open `backbreaker.log` in the `logs` folder beside the update folder: the
+   line with `[run]` near the top says `Title Update 2`. In the game, the play selection screen is
+   the update's new one, with more plays.
+
+From then on every start is the updated game, Steam's shortcut too, and a new release of this
+project keeps the package and builds the updated game again by itself. **To go back to the disc's
+version,** take the package out of the update folder and press Play once. If you added or removed
+the package and started the game some other way first (Steam, a menu entry), press Play in
+RecompLauncher once: only that start looks in the update folder.
+
+### With the AppImage or the Windows zip
 
 - **Give the installer the package:** `./Backbreaker-Recompiled-x86_64.AppImage title-update <the
   package>`. On Windows, drag the package onto `Backbreaker-Recompiled.exe`. It checks the package,
-  keeps a copy in the update folder and builds the updated game, showing its progress. For a game
-  RecompLauncher set up, add `--prefix` with the game's `build` folder, as its start command does.
+  keeps a copy in the update folder and builds the updated game, showing its progress.
 - **Or put the package in the update folder yourself** and start the game through the installer:
   `~/.local/share/backbreaker-recomp/update` (`$XDG_DATA_HOME`), or
-  `%LOCALAPPDATA%\backbreaker-recomp\update` on Windows. It is beside the mods folder, which
-  RecompLauncher's **Open Mods Folder** opens, and it is made the first time the installer starts
-  the game. That start then builds the updated game (on Linux without showing progress).
+  `%LOCALAPPDATA%\backbreaker-recomp\update` on Windows, beside the mods folder. It is made when
+  the game is installed. That start then builds the updated game (on Linux without showing
+  progress).
 
 **The installer is what looks in the update folder**, each time it starts the game: RecompLauncher's
 Play, a double-click on the AppImage or on `Backbreaker-Recompiled.exe`, or the `play` command. The
