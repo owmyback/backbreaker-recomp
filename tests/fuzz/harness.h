@@ -70,7 +70,8 @@ namespace fuzz
 
     // Calls the game. False when it stopped itself the way it does on input it won't take: a store
     // to guest address 0 (li r11,-1; stw r11,0(0)). For the fuzzer that is an answer, not a fault;
-    // any other fault is left to crash.
+    // any other fault is left to crash, but with BB_FUZZ_NULL=stop one in the first 64 KB, which
+    // the game has too, is taken the same way (harness.cpp).
     bool call(PPCFunc* fn, PPCContext& ctx);
 
     // A finding: what went wrong, then abort() (the fuzzer keeps the input)

@@ -248,6 +248,11 @@ namespace
     sigjmp_buf g_stopped;
     volatile sig_atomic_t g_inCall = 0;
     struct sigaction g_previous;
+    // BB_FUZZ_NULL=stop: a fault in the first 64 KB (mem::kNullGuardEnd), which the game has as
+    // well, ends the run as the game's own stop does instead of being a finding. For long runs
+    // once those places are sorted: each is a crash the game would have too, and a job that ends
+    // at the first of them leaves the fuzzer little time past it.
+    bool g_nullStops = false;
 
     // A write to exactly guest address 0 during a call: the game's own stop. Anything else goes to
     // the handler that was there before (libFuzzer's, a sanitizer's), as if this one weren't.
@@ -255,14 +260,14 @@ namespace
     {
         const bool write = (((ucontext_t*)context)->uc_mcontext.gregs[REG_ERR] & 2) != 0;
         if (fuzz::dirty::onFault(info->si_addr, write)) return; // a capture's page, written for the first time this run
-        if (g_inCall && write && (uint8_t*)info->si_addr == mem::base)
+        const uintptr_t at = (uintptr_t)info->si_addr, from = (uintptr_t)mem::base;
+        if (g_inCall && ((write && at == from) || (g_nullStops && at >= from && at - from < mem::kNullGuardEnd)))
         {
             g_inCall = 0;
             siglongjmp(g_stopped, 1);
         }
         // A fault, which the handler before this one reports: say first what it was in the guest's
         // terms (a sanitizer gives only the host address)
-        const uintptr_t at = (uintptr_t)info->si_addr, from = (uintptr_t)mem::base;
         if (at >= from && at - from < 0x100000000ull)
             std::fprintf(stderr, "harness: a %s of guest %08X\n", write ? "write" : "read", uint32_t(at - from));
         else if (at >= from && at - from < 0x200000000ull)
@@ -284,6 +289,8 @@ namespace
         a.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
         sigemptyset(&a.sa_mask);
         sigaction(SIGSEGV, &a, &g_previous);
+        const char* null = std::getenv("BB_FUZZ_NULL");
+        g_nullStops = null && std::strcmp(null, "stop") == 0;
     }
 
     std::string imagePath()
