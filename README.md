@@ -35,6 +35,61 @@ and Windows using XenonRecomp. Requires a legally owned disc image; no game data
 - **Mods:** plays, the AI's audibles, minigames and menus can be changed; see `docs/modding.md`.
 - **Title Update #2:** a patch the game got on Xbox Live, from your own copy of its package; see `docs/title-update.md`.
 
+## Playing online
+
+Two players can play an Exhibition match over the internet, by friend code. Quick Match, which
+pairs strangers, isn't open yet.
+
+**What you need:** the game with Title Update #2 (`docs/title-update.md`): online play is built on
+the update. Both players need the same disc release and the same update, on Linux or Windows in any
+mix, and nothing in the mods folder (a game with mods stays offline). A controller plays the game;
+the keyboard has shortcuts for the online panels. There are no ports to open on your router: both
+games connect to the project's server, which passes the match between them, so neither player
+learns the other's address.
+
+**Turn it on**, either way (it is off until you do):
+- **RecompLauncher:** Backbreaker's settings, Online, set **Online Play** to On.
+- **`settings.ini`:** add `online=1` (on Linux in `~/.config/backbreaker-recomp/`, on Windows in
+  `%LOCALAPPDATA%\backbreaker-recomp\`).
+
+While it's on, each start connects to the project's server: `docs/privacy.md` says what that
+server learns, what it keeps and for how long. The first time, the game asks CHOOSE YOUR ONLINE
+NAME, up to 15 characters.
+
+**Play a friend:** the host picks Xbox LIVE > Exhibition > Create Match, with Availability set to
+Private, then shows the friend code in the lobby (below). It appears at the top of the screen for
+twelve seconds, like `K7M-2QX`, and is copied to the clipboard: send it to your friend. Your friend
+opens the code panel at the main menu and types it; the dash and upper or lower case don't matter.
+A notice says whether the match was found, or why not.
+
+| What | Xbox controller, Steam Deck | PlayStation controller | Keyboard |
+|---|---|---|---|
+| Show your friend code (host, in the match lobby) | X (Invite Friends) | Square (Invite Friends) | none: use the controller |
+| Enter a friend code (at the menus) | hold View, press Y | hold Share or Create, press Triangle | F2 |
+| Change your online name (at the menus, not in a lobby) | hold View, press X | hold Share or Create, press Square | F3 |
+| Report the last player you played (at the menus) | hold View, press B | hold Share or Create, press Circle | F4 |
+| Report a player after a whole match | Feedback, on the screen after it | Feedback, on the screen after it | none: use the controller |
+
+Hold View (or Share or Create) first, then press the other button. In the panel that opens for a
+code, a name or a report:
+
+| In the panel | Xbox controller, Steam Deck | PlayStation controller | Keyboard |
+|---|---|---|---|
+| Type | D-pad or left stick to a key, A | D-pad or left stick to a key, Cross | type |
+| Delete | X | Square | Backspace |
+| Space | Y | Triangle | Space |
+| Capitals or small letters | click the left stick | L3 | Shift |
+| Done | Start | Options | Enter |
+| Cancel | B or View | Circle, or Share or Create | Esc |
+
+A moderator reads every report; no report bans anyone by itself. **If the game crashes in an
+online match**, its next start asks whether to send a short report about it. Most crashes are the
+game's own bugs, and nothing is sent unless you say yes.
+
+**Not connecting?** The log (`logs/backbreaker.log`, beside your saves) says `[online] connected
+to the session service` near the top when it works, and a line with `no online play` says why when
+it doesn't. Include that log with a bug report.
+
 ## Start here
 - `docs/ROADMAP.md` - phases, current status, what each phase did and what is next
 - `docs/runtime.md` - building and running the runtime, its layout and debugging aids
