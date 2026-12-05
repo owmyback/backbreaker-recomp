@@ -38,7 +38,8 @@
         "show_fps": "0",
         "show_achievements": "0",
         "timing_reports": "0",
-        "memory_export": "auto"
+        "memory_export": "auto",
+        "online": "0"
       }
     }
   ],
@@ -136,6 +137,17 @@
         { "label": "On", "set": { "timing_reports": "1" } }
       ],
       "defaults": { "timing_reports": "0" }
+    },
+    {
+      "id": "online",
+      "label": "Online Play",
+      "group": "Online",
+      "help": "Play a friend over the internet by friend code. Needs Title Update #2. While on, each start connects to the project's server: docs/privacy.md in the repository says what it keeps.",
+      "choices": [
+        { "label": "Off", "set": { "online": "0" } },
+        { "label": "On", "set": { "online": "1" } }
+      ],
+      "defaults": { "online": "0" }
     },
     {
       "id": "native_720p",
