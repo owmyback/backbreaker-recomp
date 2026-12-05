@@ -438,6 +438,29 @@ the signal, out of memory. systemd takes a unit's credentials away before its st
 each start keeps a copy of the webhook beside the key, readable by the service's user alone, and
 removes it when it is given none. `--discord-test` tests this webhook too.
 
+**Outside watch.** A machine that goes down whole is only reported once it is back (the start
+alert). `tools/outside_watch.py` asks from elsewhere whether the service answers: a hello with
+protocol version 0, which a running service of any version refuses at once, keeping nothing for
+it and logging nothing. Run as an AWS Lambda function every two minutes, it posts in the alerts
+channel when two checks in a row get no answer, and again at the first answer after that. It
+reads the webhook from an SSM SecureString parameter and keeps its state in another; its role
+may read those two, write the second, and write its own log, nothing else. Put it in another
+region than the service, so one outage doesn't take both, and open the service's port to every
+address (the function's isn't known in advance). `python3 -I tools/outside_watch.py HOST` asks
+once, by hand.
+
+    aws ssm put-parameter --name /backbreaker/outside-watch/alerts-webhook --type SecureString \
+        --value file://WEBHOOK_FILE
+    aws lambda create-function --function-name bb-outside-watch --runtime python3.13 \
+        --handler outside_watch.handler --zip-file fileb://outside_watch.zip --timeout 30 \
+        --role ROLE_ARN --environment "Variables={BB_WATCH_HOST=HOST,BB_WATCH_PORT=31000,\
+    BB_WATCH_WEBHOOK_PARAM=/backbreaker/outside-watch/alerts-webhook,\
+    BB_WATCH_STATE_PARAM=/backbreaker/outside-watch/state}"
+    aws events put-rule --name bb-outside-watch --schedule-expression "rate(2 minutes)"
+    aws lambda add-permission --function-name bb-outside-watch --statement-id events \
+        --action lambda:InvokeFunction --principal events.amazonaws.com --source-arn RULE_ARN
+    aws events put-targets --rule bb-outside-watch --targets Id=watch,Arn=FUNCTION_ARN
+
 **A datagram (1)**: u32 the accused's virtual address, the 32-byte key the game opened it with,
 then the datagram as the relay delivered it (its number, the sealed body and the tag). A game's
 runtime sends one when a datagram from another player opens with the key the two share and is
