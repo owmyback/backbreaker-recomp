@@ -55,6 +55,10 @@ namespace online::crash_note
 
     bool write(const char* crash)
     {
+        // A run's first note is the one that says why: a crash handler that runs after a
+        // deliberate stop (peer_guards.cpp) leaves that note as it is
+        static std::atomic<bool> written{ false };
+        if (written.load()) return true;
         const uint64_t player = g_player.load(), session = g_session.load();
         if (!player || !g_path[0]) return false;
         char text[512];
@@ -63,6 +67,7 @@ namespace online::crash_note
         if (fd < 0) return false;
         const bool ok = ::write(fd, text, unsigned(n)) == ssize_t(n);
         ::close(fd);
+        if (ok) written.store(true);
         return ok;
     }
 

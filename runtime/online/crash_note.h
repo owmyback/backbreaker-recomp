@@ -102,7 +102,7 @@ namespace online::crash_note
     void arm(const uint8_t session[8], uint64_t player);
     void disarm(uint64_t player);
     // From the crash handlers: the note, if a match was on, and whether one was. Opens, writes and
-    // closes a file and nothing more.
+    // closes a file and nothing more. A run's first note stays: a later call leaves it.
     bool write(const char* crash);
     // At the next start: the note, if there is one (it stays until remove())
     bool read(Note& out);

@@ -465,16 +465,17 @@ when several players report the same one, and a person decides.
 that many printable ASCII characters saying where the reporter's game crashed (1 to 120), then u8
 a length and the player's own words (0 to 120). A game that crashes in a match with another
 player leaves a note in its logs folder (`runtime/online/crash_note.h`): the signal or exception,
-the guest address of the fault, the crashing guest thread's link register and the build. At its
-next start the runtime asks the player whether to report it, saying that most crashes are the
-game's own bugs; Done sends it, Cancel sends nothing, and the note is removed either way (it
+the guest address of the fault, the crashing guest thread's link register and the build. A game
+whose update for what the other player sent is still going after 10 s stops the same way, with a
+note that says so (`runtime/online/peer_guards.cpp`), rather than freeze; a run keeps its first
+note. At its next start the runtime asks the player whether to report it, saying that most crashes
+are the game's own bugs; Done sends it, Cancel sends nothing, and the note is removed either way (it
 stays only when the service did not answer). For this the service remembers, in memory, each
-installation's last 8 matches for a day (its identity, the other player's, their XUIDs, names
-and revisions, the session id and when they met), for at most 4096 installations, the one
-longest unheard of forgotten first. It checks that the reporter played that match with that
-player in the last day (status 4 otherwise) and takes one report after a crash a match (reply 2
-after that); where the game crashed can't be checked. A note older than a day is removed without
-asking.
+installation's last 8 matches for a day (its identity, the other player's, their XUIDs, names and
+revisions, the session id and when they met), for at most 4096 installations, the one longest
+unheard of forgotten first. It checks that the reporter played that match with that player in the
+last day (status 4 otherwise) and takes one report after a crash a match (reply 2 after that); where
+the game crashed can't be checked. A note older than a day is removed without asking.
 
 A kept report holds the time (UTC), its kind, the reporter's and the accused's identities, names
 and revisions, the accused's XUID, the session's id, what the check found and, by kind, the
