@@ -553,10 +553,9 @@ A game built with `-DBB_ONLINE=ON` (no release is) uses it when started with `--
 
 ## A public instance
 
-Nothing here is running anywhere yet: where the project's service is hosted, who has access and
-what is published about the data it holds are still to be decided (#223). These are the files for
-the day it is, in `packaging/service` (docs/test-match.md puts them on a rented server for a test
-match between two players):
+The project's service runs on a rented Amazon Lightsail server, and docs/privacy.md tells players
+what it keeps and for how long. It runs from the files in `packaging/service` (docs/test-match.md
+puts them on a rented server):
 
 - **`backbreaker-session.service`**, a systemd unit. The service runs as a user that exists only
   while it runs, with no privileges and no way to get any, sees the system read-only and nobody's

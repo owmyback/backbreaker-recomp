@@ -860,7 +860,7 @@ With direct peer-to-peer, the players in a session would see each other's IP add
 denial-of-service attack on a home connection and a rough location. So there is none (decided
 2026-12-01): match traffic goes through the project's relay, a player's computer only ever
 connects to the service, and no player learns another's address. The service sees everyone's. It
-keeps as little as it can, briefly, and says what it keeps.
+keeps as little as it can, briefly, and says what it keeps (docs/privacy.md).
 
 ### 4. Opening the router
 
@@ -976,7 +976,7 @@ someone who was sent away can come back under a new name. Decided by the maintai
   are let in from one network (/24, /56), and a network a banned installation came from lets in
   no new one for 30 days (docs/online-protocol.md, "New installations"). The service keeps the
   identities it let in, and a network for a week (30 days for a closed one). The privacy
-  statement of a public instance says so.
+  statement (docs/privacy.md) says so.
 - **No report bans anyone by itself.** A report the service can check (the game's runtime saw
   a datagram that opened with the players' key and failed its checks, and the relay's short
   record shows the other player sent it) is flagged for review the same as one it can't check
