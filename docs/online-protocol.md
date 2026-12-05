@@ -446,8 +446,9 @@ channel when two checks in a row get no answer, and again at the first answer af
 reads the webhook from an SSM SecureString parameter and keeps its state in another; its role
 may read those two, write the second, and write its own log, nothing else. Put it in another
 region than the service, so one outage doesn't take both, and open the service's port to every
-address (the function's isn't known in advance). `python3 -I tools/outside_watch.py HOST` asks
-once, by hand.
+address (the function's isn't known in advance). Give it the service's name, not its address
+(the project's watches `play.owmybackbreaker.com`), so a broken DNS record alerts too: each check
+looks the name up. `python3 -I tools/outside_watch.py HOST` asks once, by hand.
 
     aws ssm put-parameter --name /backbreaker/outside-watch/alerts-webhook --type SecureString \
         --value file://WEBHOOK_FILE
