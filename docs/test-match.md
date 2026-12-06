@@ -257,8 +257,8 @@ stutter, a message, a player who is somewhere else):
    report notices set up (step 2) a line comes in the Discord channel. Note where the button was.
 4. **Again**: a rematch, or back to the lobby and a second kickoff in the same session.
 5. **Host and guest swapped**: the other player hosts, by friend code again.
-6. **Tackle Alley**: one match of it by friend code, to the end. No test so far has played it
-   online.
+6. **Tackle Alley**: one match of it by friend code, to the end. The maintainer played it online,
+   a PC against a Steam Deck, and it worked (reported 2026-12-06); other pairings haven't.
 7. **A player leaves**: in a match, one player closes the game. What does the other's game do?
    It should say MATCH OVER and how to report the other player: at the menus, hold View and
    press B (F4 on a keyboard), type `test report` and Done, and it says REPORT SENT. Then both

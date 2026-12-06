@@ -135,8 +135,9 @@ that build's.
 
 What follows from that: the two machines don't have to compute the same thing, only to read each
 other's packets, and the packet layouts come from the game's executable. So a Linux and a Windows
-build, or two releases of this project, can play each other. Not yet tried with two instances
-(that is the LAN proof), and what a player's 300 bytes hold isn't decoded: the client still runs
+build, or two releases of this project, can play each other: tried with two instances (the LAN
+proof), and since then in whole matches over the public service (a PC against a Steam Deck,
+and two homes far apart). What a player's 300 bytes hold isn't decoded: the client still runs
 each player's own update and its physics from the host's state, so the two screens can differ in
 detail (how a body falls, say) without the match diverging.
 
@@ -579,8 +580,9 @@ What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the run
   code. The file has no address, XUID, session id or key in it, nothing of a private match, and
   of a match being played only that there is one. Run: `scripts/online_test.sh --list` (the
   first copy is listed in the file, the second finds it in the table and joins, and they play),
-  and the page in a browser with a made-up list. Not done: the page is not hosted anywhere (the
-  public service isn't either), and a name on it is whatever its player typed.
+  and the page in a browser with a made-up list. The page has been at
+  https://play.owmybackbreaker.com/ since 2026-12-06, and a name on it is one the service took
+  (its word list, "Names").
 - **Matchmaking can be switched off** at the service (`--no-matchmaking`): no search finds a
   match and the list is empty, so nobody meets a stranger, and friend codes go on working. For
   the day a hole in the game's own network code is known and not yet fixed.
@@ -926,37 +928,50 @@ code, writing a fuzzer for it, reading this project's source and every fix it pu
 running many made-up players at once are all cheap now. So assume that every mistake in the
 game's packet handling will be found by someone, that a published fix tells them where it was,
 and that whoever joins a public match may be a program. The rest of this section already
-assumes a hostile peer; these are the additions (agreed 2026-12-02, not yet built):
+assumes a hostile peer; these are the additions (agreed 2026-12-02), each with where it stands
+on 2026-12-06:
 - **The only hostile bytes the game reads are match packets from a player in its own session.**
   The game talks to the pinned service and to nothing else, and what the relay passes on is
   accepted only with the session's key. That is the whole surface, and it stays that way.
+  *Built.*
 - **A validator in front of the game**, not only fixes for what the fuzzing finds (#214): for
   each packet type and game message, the sizes and ranges a real game produces, checked in the
   runtime before the game's handler sees the packet, and everything unknown dropped. Finding
-  every bug in the game's code can't be finished; saying what a valid packet is can.
+  every bug in the game's code can't be finished; saying what a valid packet is can. *In part:*
+  the framing of every match datagram (`runtime/online/datagram_check.h`) and the QoS payload
+  (`qos_payload.h`) are checked; the sizes and ranges of each game message are not yet.
 - **The same tools first, on our side**: an adversarial read of every handler #108 lists, of the
   imports a hijacked game could call and of the runtime's own online code, before strangers can
-  meet. Fuzzing covers the imports and the online client as well as the game's handlers.
+  meet. Fuzzing covers the imports and the online client as well as the game's handlers. *In
+  part:* the game's handlers are fuzzed (`tests/fuzz`: the QoS payload, unpacking, receiving as
+  host and as client), and what they still get wrong ends the match, not the game
+  (`peer_guards.h`); the read and the fuzzing of the imports and the online client are still to
+  do (#214).
 - **Strangers last.** Friend codes come first: a player then only meets someone they gave a code
   to. Quick match and the list stayed switched off at the service until the sandbox (#213) was done
   and the ban list and the reports the service can check worked (decided 2026-12-03; see 10), and
   opened with online revision 3, once what the other player sends that stops a game's online
-  update ends the match rather than the game (decided 2026-12-06).
+  update ends the match rather than the game (decided 2026-12-06). *Done.*
 - **A minimum version at the service.** A game says which release it is, and the service refuses
   one with a known hole, with a message to update. A modified game can lie; an honest player with
   an old one is kept out of reach. The service can also switch matchmaking off altogether.
+  *Built* (`--min-revision`, `--no-matchmaking`); an old game says why only in its log.
 - **Fixes before details.** A private way to report (SECURITY.md, GitHub's private reports); a
   hole is fixed, released and made the minimum version before what it was is written down
-  anywhere public. The game's own bugs are also the console's and Xenia netplay's.
+  anywhere public. The game's own bugs are also the console's and Xenia netplay's. *Built*
+  (SECURITY.md).
 - **Programs as players**: limits per address on new games, sessions joined and codes tried, with
   a wait that grows on wrong codes; a game that the validator catches sending bad packets is
-  reported to the service, and the report goes to a person (10).
+  reported to the service, and the report goes to a person (10). *Built*, but for sessions
+  joined: games and new installations per address and network, the growing wait on wrong codes,
+  and the reports the service can check.
 - **Build hardening** for the runtime and the game on both systems (stack protection, hardened
   library checks, position-independent code, control-flow checks where the compilers have them).
+  *Not done.*
 - **The service** stays small and in a memory-safe language, parses fixed binary records only,
   keeps nothing on disk but its key and what moderation needs (10), and runs alone and
   unprivileged. A flood can still take it down: that costs play, not anyone's computer or
-  address.
+  address. *Built* (`packaging/service`).
 
 What this does not give: a proof. It is layers: keep strangers out, check before the game
 parses, contain what gets through (the guest's window, the checks of #210 to #213, the sandbox),
@@ -975,7 +990,7 @@ someone who was sent away can come back under a new name. Decided by the maintai
   installation gets no waiting period and no number of matches to play before it can meet
   strangers. To make a new identity cost something, the plan is a one-time proof of work when
   the game first connects (memory-hard, so a graphics card doesn't make it cheap) and a limit on
-  new identities from one range of addresses. Neither is built yet.
+  new identities from one range of addresses. Both were built on 2026-12-04 (below).
 - **Bans are kept by the service**, never by the game. The service reads a ban list
   (`--ban-file`, written with `tools/ban.py`; docs/online-protocol.md, "Bans"). A ban names a
   game by a 128-bit hash of its key, not by its XUID, and covers either matches with strangers
@@ -1040,7 +1055,8 @@ All of it waits until the game is complete offline. The issues carry the label
 2. **LAN proof**, done 2026-12-02 ("The LAN proof"): two instances on one machine, a local
    session service, plain sockets, the signed-in state. From the Xbox LIVE menu to a pregame
    lobby, then a kickoff and downs; a Windows copy (under Proton) against a Linux host as well.
-   Two computers on one network and a copy on Windows itself are still to be tried.
+   Since then: two computers (a PC and a Steam Deck) through the public service, and Windows
+   itself connected to it.
 3. **Internet play** (#223): the project's session service and relay, encryption end to end,
    friend codes, quick match, the compatibility check. The sandbox (#213) and the fuzzing (#214)
    come before a public instance.
@@ -1072,9 +1088,12 @@ All of it waits until the game is complete offline. The issues carry the label
    updated one could not play a match together. What else the update changed in the network
    code isn't known.
 6. Who runs the public session service? Answered: the project, one public instance, with a relay
-   that hides players' addresses from each other. What is still open about it is in #223: where
-   a code is entered and the list shown, where the relay runs, whether the server address stays
-   a setting, and how it is hosted and watched.
+   that hides players' addresses from each other. The rest is answered too (#223): a code is
+   entered in the game's own text panel (View and Y, or F2), the list is the game's Hosted Games
+   table and https://play.owmybackbreaker.com/, the relay runs in the service, the server stays a
+   setting (`online_server`, the project's when empty), and the service runs on one small
+   Lightsail instance at play.owmybackbreaker.com, watched by its own alerts and from outside
+   (docs/online-protocol.md, "Outside watch").
 7. Which sandbox on Windows (#213)? Where none can be set up, online play goes on with a warning
    (answered 2026-12-03). A job object and low integrity for now ("The sandbox (#213)"); an
    AppContainer next.
