@@ -2,7 +2,8 @@
 # The release's third-party-sources.tar.xz (#160): the source of the installer AppImage's GPL and
 # LGPL parts that no distribution keeps, attached to each release beside the AppImage:
 #   XenonRecomp/   at the commit scripts/setup.sh pins, with its submodules: binutils' PowerPC
-#                  disassembler (GPL-2.0-or-later) and libmspack (LGPL-2.1) are built into it
+#                  disassembler (GPL-2.0-or-later) and libmspack (LGPL-2.1) are built into it;
+#                  libmspack's own tests are left out (virus scanners flag their sample files)
 #   xenonrecomp-backbreaker-instructions.patch   this repository's patch, which the build applies
 #   FFmpeg/        the xmaframes fork at the commit scripts/build_xma_decoder.sh pins (LGPL-2.1+)
 #   libfuse/       fuse-3.15.0.tar.xz and mount.c.diff, which AppImage's type2 runtime (the start of
@@ -57,6 +58,15 @@ git -C $XENON archive --prefix=XenonRecomp/ HEAD | tar -x -C "$stage/sources"
 STAGE=$stage/sources git -C $XENON submodule foreach --quiet --recursive \
     'git archive --prefix="XenonRecomp/$displaypath/" HEAD | tar -x -C "$STAGE"'
 cp $PATCH "$stage/sources/"
+# libmspack's own tests are left out: their files are damaged CAB, CHM and KWAJ files made to
+# reproduce old bugs, a few hundred bytes that claim gigabytes, and virus scanners report them as
+# archive bombs (v0.5.0's archive was flagged). Nothing here is built from them; libmspack's
+# repository has them at the same commit (README.txt says so)
+mspack_rev=$(git -C $XENON/thirdparty/libmspack rev-parse HEAD)
+rm -rf "$stage/sources/XenonRecomp/thirdparty/libmspack/libmspack/test" \
+    "$stage/sources/XenonRecomp/thirdparty/libmspack/cabextract/test"
+left=$(find "$stage/sources" -type f \( -iname '*.cab' -o -iname '*.chm' -o -iname '*.chm.*' -o -iname '*.kwj' \) | head -n 3)
+[ -z "$left" ] || die "test archives are still in the sources, which virus scanners flag: $left"
 
 say "FFmpeg (xmaframes fork) $ffmpeg_rev"
 git -C third_party/FFmpeg archive --prefix=FFmpeg/ HEAD | tar -x -C "$stage/sources"
@@ -81,6 +91,9 @@ Backbreaker installer: the source of its GPL and LGPL parts that no distribution
   is under GPL-2.0-or-later. The installer's XenonRecomp is this tree with
   xenonrecomp-backbreaker-instructions.patch applied (git apply), built with CMake and Ninja in
   Release mode (packaging/installer/build_installer.sh in the Backbreaker repository).
+  Left out: libmspack's own tests (thirdparty/libmspack/libmspack/test and cabextract/test), whose
+  damaged sample files virus scanners report as archive bombs. Nothing is built from them; they
+  are at https://github.com/kyz/libmspack, commit $mspack_rev.
 - FFmpeg/: FFmpeg (LGPL-2.1-or-later), the xmaframes fork at $ffmpeg_rev,
   https://github.com/has207/FFmpeg. The installer's libavcodec.a and libavutil.a are built from it
   by scripts/build_xma_decoder.sh in the Backbreaker repository (only the xmaframes decoder, static).
