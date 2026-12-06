@@ -71,8 +71,8 @@ case don't matter. A notice says whether the match was found, or why not.
 match, or hosts one and waits for a player when there is none; Custom Match lists them all to
 pick from, the same list as https://play.owmybackbreaker.com/. A new installation plays strangers
 once it has solved a puzzle, about a minute of one core in the background after its first online
-start; friend codes work at once. A game too old for the server stays offline, and its log says
-`takes only a newer game than this one`: update it.
+start; friend codes work at once. A game too old for the server stays offline and says UPDATE THE
+GAME on the screen when it starts: update it.
 
 | What | Xbox controller, Steam Deck | PlayStation controller | Keyboard |
 |---|---|---|---|

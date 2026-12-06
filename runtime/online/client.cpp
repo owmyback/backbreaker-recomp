@@ -1100,6 +1100,12 @@ bool start(const Config& config)
     else
         warn("[online] the session service at %s did not answer, or is not the holder of the key %.8s...: no online play", config.server.c_str(),
              config.serviceKey.c_str());
+    // A game the service is too old for says so on the screen too: the log is not where a player
+    // looks, and the service raises its minimum when a release fixes a hole (--min-revision)
+    if (refused == kRefusedProtocol || refused == kRefusedUpdate)
+        kernel::postNotice({ "UPDATE THE GAME",
+                             "The online server needs a newer version of this game: update it to play online. Everything else works as "
+                             "before.", {} });
     stop();
     return false;
 }

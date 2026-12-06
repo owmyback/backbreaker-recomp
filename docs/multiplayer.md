@@ -955,7 +955,8 @@ on 2026-12-06:
 - **A minimum version at the service.** A game says which release it is, and the service refuses
   one with a known hole, with a message to update. A modified game can lie; an honest player with
   an old one is kept out of reach. The service can also switch matchmaking off altogether.
-  *Built* (`--min-revision`, `--no-matchmaking`); an old game says why only in its log.
+  *Built* (`--min-revision`, `--no-matchmaking`); an old game says UPDATE THE GAME on the screen
+  (from the release after v0.6.0; v0.6.0 and older say it in the log only).
 - **Fixes before details.** A private way to report (SECURITY.md, GitHub's private reports); a
   hole is fixed, released and made the minimum version before what it was is written down
   anywhere public. The game's own bugs are also the console's and Xenia netplay's. *Built*

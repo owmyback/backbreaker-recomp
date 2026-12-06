@@ -102,7 +102,8 @@ with random keys, and the two-copy test, where two games really connect.
   is raised by the change that fixes a hole, and by one that changes how two games play each
   other (2: sessions step at 60 a second; 3: what the other player sent that stops the game's
   online update ends the match, not the game). A service started with `--min-revision N` tells older
-  games to update, so a player who hasn't is out of reach of whoever read the fix. Games of
+  games to update (the game logs why and shows UPDATE THE GAME, as it does for another protocol
+  version), so a player who hasn't is out of reach of whoever read the fix. Games of
   different revisions never meet: a search doesn't find the other's sessions, it can't join or
   look one up, and resolving its friend code gets status 7 with the host's tag and u16 revision.
 - **Another protocol version**: a hello with one gets type 0x85, u8 reason 1, u16 the service's
