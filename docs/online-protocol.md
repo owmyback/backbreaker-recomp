@@ -100,7 +100,8 @@ with random keys, and the two-copy test, where two games really connect.
   folder doesn't go online at all.
 - **The revision** is a number in the game's source (`kRevision`, `runtime/online/online.h`) that
   is raised by the change that fixes a hole, and by one that changes how two games play each
-  other (2: sessions step at 60 a second). A service started with `--min-revision N` tells older
+  other (2: sessions step at 60 a second; 3: what the other player sent that stops the game's
+  online update ends the match, not the game). A service started with `--min-revision N` tells older
   games to update, so a player who hasn't is out of reach of whoever read the fix. Games of
   different revisions never meet: a search doesn't find the other's sessions, it can't join or
   look one up, and resolving its friend code gets status 7 with the host's tag and u16 revision.

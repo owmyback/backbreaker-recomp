@@ -998,7 +998,7 @@ class Session:
 
 def same_game(a, b):
     """Two games that can play each other: the same executable and update archive (the tag), and
-    the same revision of the runtime's online code, which is also how two games play (revision 2:
+    the same revision of the runtime's online code, which is also how two games play (from revision 2:
     sessions step at 60 a second, and a game that steps at 30 can't play one that steps at 60)."""
     return a.game == b.game and a.revision == b.revision
 

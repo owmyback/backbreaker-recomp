@@ -1346,8 +1346,11 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(looker.request(ss.OP_JOIN, sid)[0], ss.OK, 'friend codes and invitations work at once')
         looker.request(ss.OP_LEAVE, sid)
         self.assertEqual(host.request(ss.OP_WORK, b''), (ss.OK, struct.pack('>BIB', 4, 64, 1)), 'what the puzzle is')
+        # A nonce checked to be wrong: at 4 bits any fixed one solves one key in 16
+        static, service = noise.public_bytes(host.key), noise.public_bytes(self.service.key)
+        wrong = next(n for n in range(1 << 20) if not ss.solves(ss.work_hash(static, n, service, 64, 1), 4))
         for _ in range(ss.WORK_TRIES):
-            self.assertEqual(host.request(ss.OP_WORK, struct.pack('>Q', 1 << 40))[0], ss.E_BAD_REQUEST, 'a wrong answer')
+            self.assertEqual(host.request(ss.OP_WORK, struct.pack('>Q', wrong))[0], ss.E_BAD_REQUEST, 'a wrong answer')
         self.assertEqual(self.solve(host)[0], ss.E_BAD_REQUEST, 'after a few wrong ones nothing more is checked on this connection')
         host = self.again(host)
         self.assertTrue(host.limits & ss.LIMIT_NEW)

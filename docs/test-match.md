@@ -104,8 +104,9 @@ public key and the players' launch files stay the same; the journal's first line
 restart print it to compare. An update that adds a package (python3-argon2 for new installations'
 puzzle, 2026-12-04) needs the `apt install` line again first. A restart ends any session in progress, so look first: the journal's
 minute lines say how many are online. Games of different online revisions don't meet (2 since
-sessions step at 60 a second): players on older installers still reach the service, but only
-each other.
+sessions step at 60 a second, 3 since a game ends the match rather than itself on what the other
+player sent): players on older installers still reach the service, but only each other, unless
+it runs with `--min-revision`, which tells them to update.
 
 **Report notices**, optional: a line in a Discord channel for each report the service keeps,
 naming its kind and whom it is about (docs/online-protocol.md, "Reports"); the report itself

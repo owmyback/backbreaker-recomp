@@ -154,7 +154,7 @@ a second). The screen keeps the player's rate: at 30 each frame takes two steps,
 The log says so when the player chose 30: `[game] gameplay steps at 60 a second while in an online
 session`. A machine that can't keep 60 steps a second falls behind, and a slow host slows the
 match for both. Games that step at different rates can't play each other: the session service
-only lets games of the same online revision meet (`kRevision`, 2 since the change;
+only lets games of the same online revision meet (`kRevision`: 2 since the change, 3 since a later fix;
 docs/online-protocol.md, "The way in"), and a friend code of the other kind says so.
 
 The client's rule also keeps it behind the host on purpose: the count of frames waiting is the word
