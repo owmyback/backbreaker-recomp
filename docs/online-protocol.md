@@ -585,7 +585,7 @@ It runs from the files in `packaging/service` (docs/test-match.md puts them on a
   minute before its packets reach the service.
 - **`Caddyfile`** for the "who's hosting" page: the three files of `tools/hosting_page`, the
   list from where the service writes it, the page's Content-Security-Policy as a header too, and
-  no request log.
+  no request log. The project's page is https://play.owmybackbreaker.com/.
 
 Tried: the unit file with `systemd-analyze verify`; the service under its system-call filter,
 memory rule and address-family rule as a user unit, with a whole handshake against it (16 MB of
@@ -597,8 +597,12 @@ matchmaking on comes and goes (2026-12-03). The container had to be let make mou
 and use the host's message queues, which a virtual machine can. The same day it ran on a Lightsail
 instance for the first test match between two players (docs/test-match.md), games connecting to
 it over the internet. On that instance (2026-12-04), a unit with the service's sandbox reached
-Discord's API over HTTPS and got its credential. Not tried: the firewall under a real flood, the
-Caddyfile.
+Discord's API over HTTPS and got its credential. The Caddyfile, in an Ubuntu 24.04 container with
+Ubuntu's Caddy 2.6.2 and with Caddy's own 2.11.9 (2026-12-06): it validates with the real name;
+served over plain HTTP it gives the page's three files and the list and nothing else (a path that
+climbs out of the folder, encoded or not, is a 404), every header above, no `Server`, and the list
+uncached; the page shows a name written as HTML as text. Not tried: the firewall under a real
+flood.
 
 What stays true whatever is configured: the service is one Python process, and a flood of
 packets large enough fills its one processor or the machine's line. That stops online play

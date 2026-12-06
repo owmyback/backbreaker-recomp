@@ -54,9 +54,9 @@ instance is deleted (step 6).
 
 **Its firewall.** The instance's Networking tab, IPv4 Firewall. Add a rule: Custom, UDP, port
 31000, restricted to the two players' home addresses (what https://checkip.amazonaws.com says
-on each player's network) so nobody else reaches the service. Delete the HTTP rule: there is no
-page for this test. Restrict SSH to your own address, keeping "Allow Lightsail browser SSH" if you
-use the console's browser terminal.
+on each player's network) so nobody else reaches the service. Delete the HTTP rule: the "who's
+hosting" page (below) is optional and adds its own. Restrict SSH to your own address, keeping
+"Allow Lightsail browser SSH" if you use the console's browser terminal.
 
 **The service.** Four files of the service and two for the machine go to the instance. They are
 on the branch the test installers were built from (`phase-12-lan-proof` until online play is
@@ -139,6 +139,29 @@ channel's webhook goes on the instance the same way, as its own file:
 The restart posts the first "stopped" and "up". What the service can't say is the machine itself
 going down or off the network: the next start says the last run never stopped, but only once the
 machine is back.
+
+**The "who's hosting" page**, optional: the open public matches, from the list the service
+writes, on a web page (`tools/hosting_page`; docs/online-protocol.md). It needs a name for the
+server (an A record) and two more ports: in the instance's IPv4 Firewall add HTTP (TCP 80) and
+HTTPS (TCP 443), from anywhere, which Caddy uses to get the page's certificate from Let's Encrypt
+and to renew it. Copy `tools/hosting_page/{index.html,hosting.css,hosting.js}` and
+`packaging/service/Caddyfile` to the instance, put the server's name in the Caddyfile in place of
+the project's, then install Caddy from Caddy's own repository (Ubuntu's package is years older)
+and the page:
+
+    sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+    curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+    sudo apt update && sudo apt install -y caddy
+    sudo install -d /srv/hosting
+    sudo install -m 644 index.html hosting.css hosting.js /srv/hosting/
+    sudo install -m 644 Caddyfile /etc/caddy/Caddyfile
+    sudo systemctl reload caddy
+    curl -sI https://NAME/ | head -1
+
+The last line says `HTTP/2 200` once the certificate is in (the journal, `journalctl -u caddy`,
+says why if not). `apt upgrade` updates Caddy with the rest. The service writes the list whether or
+not a page shows it, so the page can come and go without touching the service.
 
 **The machine's own firewall**, optional, behind Lightsail's: `sudo nft -f nftables.conf` loads
 the rules of `packaging/service/nftables.conf` until the next reboot. They keep SSH open (six new
