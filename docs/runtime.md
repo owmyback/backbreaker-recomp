@@ -425,7 +425,8 @@ stops growing and the rest goes to the console only. The checkout layout writes 
 what it doesn't need, so a game taken over by a bad packet can't reach the rest of the computer. It
 writes only in `saves/`, `cache/`, `achievements/`, `logs/`, `screenshots/`, `captures/`, the
 settings file and the shader cache; `install/`, `mods/` and the rest of the player's folder are
-read only, and the rest of the home folder is out of reach (on Windows for writing only, so far).
+read only, and the rest of the home folder is out of reach (on Windows for writing only, so far),
+but for what the links in `mods/` lead to at the start, which it reads (docs/modding.md).
 It starts no other program. `--no-sandbox` leaves it out for a run, to find out whether it is what breaks
 something; the log's `[sandbox]` lines say what it covers on that system.
 

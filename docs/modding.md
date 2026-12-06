@@ -36,7 +36,10 @@ entries replaces that entry:
 - **Folder listings** stay the disc's, so a file can't be added where the game finds files by
   listing a folder.
 - **Links work.** A file in the mods folder can be a symbolic link to a file kept somewhere else
-  (a mod manager's folder, another drive), and the game reads what it points to. That is only so
+  (a mod manager's folder, another drive), and the game reads what it points to. A folder there can
+  be a link too. The game's sandbox lets it read what the links in the mods folder lead to when it
+  starts, and nothing else outside its own files; a link added while the game runs is read from the
+  next start. That is only so
   here: in the game's own folders (the disc's files, the update's, the cache, the saves) a link
   that leads out of the folder is not followed, so that nothing running inside the game can reach
   the rest of your files through one (#112). The game only ever reads from the mods folder, and

@@ -166,6 +166,21 @@ namespace
         }
     };
 
+    // A link in the mods folder leads to the player's own copy of a file, wherever they keep it (a mod
+    // manager's folder, another drive: docs/modding.md): its target is read, the file alone or the
+    // folder it names, never anything holding the home folder (Rules::allow). Only the links there at
+    // the start: the folder is read only from then on. Online play is refused while the folder holds
+    // anything, so it is an offline game that reads them.
+    void allowModLinks(Rules& rules, const std::string& mods, uint64_t read)
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        if (mods.empty() || !fs::is_directory(mods, ec)) return;
+        for (fs::recursive_directory_iterator it(mods, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+             it.increment(ec))
+            if (it->is_symlink(ec)) rules.allow(it->path().string(), read);
+    }
+
     // The Vulkan layers a system or the player installed (the Steam overlay's, MangoHud, OBS):
     // their manifests, and the library each names, which may sit anywhere (Steam's own folder) - the
     // file alone, not the folder it is in
@@ -642,6 +657,7 @@ namespace sandbox
                                        FS_REFER | FS_TRUNCATE;
                 const uint64_t device = read | FS_WRITE_FILE | FS_IOCTL_DEV;
                 for (const std::string& p : plan.read) rules.allow(p, read);
+                allowModLinks(rules, plan.mods, read);
                 for (const std::string& p : plan.write)
                 {
                     std::error_code ec;

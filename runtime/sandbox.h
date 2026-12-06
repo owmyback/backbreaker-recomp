@@ -37,7 +37,8 @@ namespace sandbox
         std::vector<std::string> outputs;    // written through a temporary file beside them (--fuzz-capture): the folder (Linux),
                                              // unless it holds the player's mods folder
         std::string launcherSocket;     // RecompLauncher's (#178), when it started the game
-        std::string mods;               // for the check only: the player's mods folder, which must not be writable
+        std::string mods;               // the player's mods folder: what its links lead to is read (Linux), and the
+                                        // check makes sure the folder itself isn't writable
         int64_t onlineSocket = -1;      // the one socket to the session service; -1 offline
         int abiLimit = 0;               // --sandbox-abi N: use no newer Landlock than N (tests); 0: the kernel's
         bool check = false;             // --sandbox-check: act as a hijacked game would, once it is all in place
