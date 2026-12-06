@@ -26,9 +26,10 @@ You need the update's package yourself: the file Xbox Live delivered to the cons
 4. Press **Play**. That start builds the updated game before the game opens: about half a minute on
    a fast PC, a few minutes on a Steam Deck. On Linux nothing shows while it builds; wait for the
    game's window.
-5. To check it worked, open `backbreaker.log` in the `logs` folder beside the update folder: the
-   line with `[run]` near the top says `Title Update 2`. In the game, the play selection screen is
-   the update's new one, with more plays.
+5. To check it worked, open `backbreaker.log` in the `logs` folder beside the update folder: near
+   the top there is a line with `file system: update:\`, which the disc's version doesn't have
+   (the `[run]` line, written every five minutes, says `Title Update 2` too). In the game, the play
+   selection screen is the update's new one, with more plays.
 
 From then on every start is the updated game, Steam's shortcut too, and a new release of this
 project keeps the package and builds the updated game again by itself. **To go back to the disc's
