@@ -101,10 +101,11 @@ namespace online::crash_note
     // and ended (that player left, or the session did; 0: whoever it was)
     void arm(const uint8_t session[8], uint64_t player);
     void disarm(uint64_t player);
+    bool armed(); // a match with another player is on
     // From the crash handlers: the note, if a match was on, and whether one was. Opens, writes and
     // closes a file and nothing more. A run's first note stays: a later call leaves it.
     bool write(const char* crash);
     // At the next start: the note, if there is one (it stays until remove())
     bool read(Note& out);
-    void remove(); // the player answered, or it is too old to ask about
+    void remove(); // the player answered, or it is too old to ask about: a later write() leaves a note again
 }

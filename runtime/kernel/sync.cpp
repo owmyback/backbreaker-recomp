@@ -6,6 +6,7 @@
 #include "../debug/thread_times.h"
 
 #include <atomic>
+#include <iterator>
 #include <mutex>
 #include <sched.h>
 
@@ -40,6 +41,100 @@ namespace
         write32(cs + kCsLockCount, 0xFFFFFFFF);
         write32(cs + kCsRecursion, 0);
         write32(cs + kCsOwner, 0);
+    }
+
+    // The locks a thread takes while its log is on (kernel.h, beginLockLog), with how deep this
+    // thread held each before (0: not at all), so releaseLoggedLocks() can put it back. Each one
+    // once in a guarded call; a call inside it logs its own first take again (from its floor).
+    struct LockLog
+    {
+        struct Entry
+        {
+            uint32_t lock;
+            uint32_t before; // a critical section's recursion count when first seen; 0 for a spinlock
+            bool spin;
+        };
+        uint32_t depth = 0;  // guarded calls in each other
+        uint32_t floor = 0;  // the innermost one's first entry
+        bool full = false;
+        uint32_t count = 0;
+        Entry entries[64];
+    };
+    thread_local LockLog t_lockLog;
+
+    void logLock(uint32_t lock, uint32_t before, bool spin)
+    {
+        LockLog& log = t_lockLog;
+        for (uint32_t i = log.floor; i < log.count; i++)
+            if (log.entries[i].lock == lock) return;
+        if (log.count == std::size(log.entries))
+        {
+            log.full = true;
+            return;
+        }
+        log.entries[log.count++] = { lock, before, spin };
+    }
+
+    // Before the take: how deep this thread holds `cs` now (0: not at all)
+    uint32_t heldDepth(uint32_t cs, uint32_t me) { return read32(cs + kCsOwner) == me ? read32(cs + kCsRecursion) : 0; }
+}
+
+namespace kernel
+{
+    LockLogMark beginLockLog()
+    {
+        LockLog& log = t_lockLog;
+        if (log.depth++ == 0)
+        {
+            log.count = 0;
+            log.full = false;
+        }
+        const LockLogMark mark{ log.count, log.floor, log.depth - 1 };
+        log.floor = log.count;
+        return mark;
+    }
+
+    void endLockLog(const LockLogMark& mark)
+    {
+        LockLog& log = t_lockLog;
+        log.floor = mark.floor;
+        if (log.depth) log.depth--;
+    }
+
+    size_t releaseLoggedLocks(const LockLogMark& mark)
+    {
+        LockLog& log = t_lockLog;
+        const uint32_t me = self();
+        size_t changed = 0;
+        for (uint32_t i = log.count; i-- > mark.at;)
+        {
+            const LockLog::Entry& e = log.entries[i];
+            if (e.spin)
+            {
+                uint32_t mine = be(me);
+                if (__atomic_compare_exchange_n(raw32(e.lock), &mine, 0u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) changed++;
+                continue;
+            }
+            if (read32(e.lock + kCsOwner) != me) continue; // let go already, or never got
+            if (read32(e.lock + kCsRecursion) == e.before) continue;
+            changed++;
+            if (e.before)
+            {
+                write32(e.lock + kCsRecursion, e.before);
+                continue;
+            }
+            write32(e.lock + kCsRecursion, 0);
+            write32(e.lock + kCsLockCount, 0xFFFFFFFF);
+            __atomic_store_n(raw32(e.lock + kCsOwner), 0u, __ATOMIC_RELEASE);
+        }
+        if (log.full) warn("[kernel] more than %zu locks were taken in a guest call that was ended early: those past them stay as they are",
+                           std::size(log.entries));
+        log.count = mark.at;
+        log.full = false;
+        // This call is over, and the calls inside it are gone with it
+        log.floor = mark.floor;
+        log.depth = mark.depth;
+        return changed;
     }
 }
 
@@ -99,6 +194,7 @@ GUEST_IMPORT(RtlInitializeCriticalSectionAndSpinCount) { csInit(ctx.r3.u32); ctx
 GUEST_IMPORT(RtlEnterCriticalSection)
 {
     uint32_t cs = ctx.r3.u32, me = self();
+    if (t_lockLog.depth) logLock(cs, heldDepth(cs, me), false);
     if (read32(cs + kCsOwner) == me)
     {
         write32(cs + kCsRecursion, read32(cs + kCsRecursion) + 1);
@@ -118,6 +214,7 @@ GUEST_IMPORT(RtlEnterCriticalSection)
 GUEST_IMPORT(RtlTryEnterCriticalSection)
 {
     uint32_t cs = ctx.r3.u32, me = self();
+    if (t_lockLog.depth) logLock(cs, heldDepth(cs, me), false); // a try that fails changes nothing: put back as it is
     if (read32(cs + kCsOwner) == me)
     {
         write32(cs + kCsRecursion, read32(cs + kCsRecursion) + 1);
@@ -151,6 +248,7 @@ GUEST_IMPORT(RtlLeaveCriticalSection)
 // ---- Spinlocks (u32 in guest memory; 0 = free) ----
 GUEST_IMPORT(KfAcquireSpinLock)
 {
+    if (t_lockLog.depth) logLock(ctx.r3.u32, 0, true);
     while (!cas32(ctx.r3.u32, 0, self()))
         sched_yield();
     ctx.r3.u64 = 0; // previous IRQL
@@ -160,6 +258,7 @@ GUEST_IMPORT(KfReleaseSpinLock) { __atomic_store_n(raw32(ctx.r3.u32), 0u, __ATOM
 
 GUEST_IMPORT(KeAcquireSpinLockAtRaisedIrql)
 {
+    if (t_lockLog.depth) logLock(ctx.r3.u32, 0, true);
     while (!cas32(ctx.r3.u32, 0, self()))
         sched_yield();
 }

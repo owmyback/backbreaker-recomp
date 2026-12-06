@@ -22,6 +22,9 @@ namespace online::crash_note
         // the match is two words that arm() and disarm() write
         char g_path[1024] = {};
         std::atomic<uint64_t> g_session{0}, g_player{0}; // g_player 0: no match on
+        // A run's first note is the one that says why: a crash handler that runs after a
+        // deliberate stop (peer_guards.cpp) leaves that note as it is
+        std::atomic<bool> g_written{ false };
     }
 
     void init(const std::string& folder)
@@ -53,12 +56,11 @@ namespace online::crash_note
         else g_player.compare_exchange_strong(was, 0);
     }
 
+    bool armed() { return g_player.load() != 0; }
+
     bool write(const char* crash)
     {
-        // A run's first note is the one that says why: a crash handler that runs after a
-        // deliberate stop (peer_guards.cpp) leaves that note as it is
-        static std::atomic<bool> written{ false };
-        if (written.load()) return true;
+        if (g_written.load()) return true;
         const uint64_t player = g_player.load(), session = g_session.load();
         if (!player || !g_path[0]) return false;
         char text[512];
@@ -67,7 +69,7 @@ namespace online::crash_note
         if (fd < 0) return false;
         const bool ok = ::write(fd, text, unsigned(n)) == ssize_t(n);
         ::close(fd);
-        if (ok) written.store(true);
+        if (ok) g_written.store(true);
         return ok;
     }
 
@@ -88,5 +90,6 @@ namespace online::crash_note
     {
         std::error_code ec;
         if (g_path[0]) std::filesystem::remove(g_path, ec);
+        g_written.store(false);
     }
 }

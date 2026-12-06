@@ -26,10 +26,22 @@ void TraceImport(const char* name, PPCContext& ctx);
 #define PPC_WEAK_IMPORT(name) \
     __attribute__((weak)) PPC_FUNC(__imp__##name) { UnimplementedImport(#name, ctx); }
 
+// How many of the runtime's imports the calling thread is in (kernel/trace.cpp). A guest call
+// that is ended early (online/peer_guards.cpp) is never ended from inside one: an import may hold
+// a lock of the host's.
+extern thread_local int g_importDepth;
+struct ImportDepth
+{
+    ImportDepth() { g_importDepth++; }
+    ~ImportDepth() { g_importDepth--; }
+    ImportDepth(const ImportDepth&) = delete;
+    ImportDepth& operator=(const ImportDepth&) = delete;
+};
+
 // Define a real implementation: GUEST_IMPORT(KeTlsAlloc) { ... ctx.r3.u64 = ...; }
 #define GUEST_IMPORT(name) \
     static void impl_##name(PPCContext& ctx, uint8_t* base); \
-    PPC_FUNC(__imp__##name) { TraceImport(#name, ctx); impl_##name(ctx, base); } \
+    PPC_FUNC(__imp__##name) { TraceImport(#name, ctx); ImportDepth depth; impl_##name(ctx, base); } \
     static void impl_##name(PPCContext& ctx, [[maybe_unused]] uint8_t* base)
 
 // Arguments past the 8th live in the caller's parameter save area (8-byte slots, low word).

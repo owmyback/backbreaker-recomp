@@ -274,7 +274,13 @@ saw them and the match reached its kickoff all the same. With `--crash` (Quick M
 minutes) the test crashes the second copy 20 seconds into the match (`SIGSEGV`) and starts it again
 with `--keyboard-text`, which answers the question its next start asks: the run passes when the
 crash left its note and the service kept a report after the crash (docs/online-protocol.md,
-"Reports"). `ONLINE_TEST_PYTHON` names a Python that has the `cryptography` package when the
+"Reports"). With `--fault` (about four minutes) the second copy's online update faults 45 seconds
+after the two meet, holding a guest lock, as a message the game can't take makes it
+(`BB_TEST_PEER_FAULT=SECONDS`), and with `--hang` the first copy's goes round without end from then
+(`BB_TEST_PEER_HANG=SECONDS`): each run passes when that game ended the match and not itself
+(`runtime/online/peer_guards.h`), let go of the lock, cut the other player off, both games left the
+session and ran to the end, and the question about a report, answered with `--keyboard-text`, was
+kept by the service. `ONLINE_TEST_PYTHON` names a Python that has the `cryptography` package when the
 system's doesn't. Both copies start at 30 frames a second, a headless run's default, and must step
 at 60 in the session; `ONLINE_TEST_HOST_FPS=60` and `ONLINE_TEST_CLIENT_FPS=60` start either copy at
 60, and `ONLINE_TEST_CLIENT_FLAGS` gives the second copy more options (`--online-catch-up 0` for the
@@ -389,7 +395,12 @@ and with the views of physical memory above 0xC0000000 inaccessible. Nor is ther
 wait for the GPU to pass a fence returns at once there (`runtime/debug/thread_times.cpp`): it used
 to spin until libFuzzer's timeout, which made every input that reaches a GPU wait look like a hang.
 `BB_FUZZ_WATCHDOG=1` starts the game's watch on a stuck update (`runtime/online/peer_guards.cpp`)
-for a run of one input, which it then stops after 10 s as the game would. `BB_FUZZ_NULL=stop` takes
+for a run of one input, which it then stops after 5 s as the game would. `BB_FUZZ_RECOVER=1` runs
+the update under the guard a match has (`runtime/online/peer_guards.h`): a fault in guest memory, or
+a stuck update with `BB_FUZZ_WATCHDOG=1`, ends the update as it does in a match, and is no finding;
+`BB_FUZZ_AFTER=N` then runs N more updates with nothing more arriving, as the game goes on with the
+other player cut off, and one of those that faults or is ended again is a finding. That is how the
+places the long runs found are checked: every crash input they kept, run with both, must pass. `BB_FUZZ_NULL=stop` takes
 a fault in the first 64 KB, which the game has as well (`mem::kNullGuardEnd`), as the game's own
 stop instead of a finding: for long runs once those places are sorted, since otherwise most jobs end
 at the first of them. Before each run the harness puts back only the pages the run before wrote

@@ -296,6 +296,7 @@ if (BB_FUZZ)
         add_executable(${target} tests/fuzz/${target}.cpp tests/fuzz/harness.cpp tests/fuzz/game_heap.cpp
                        tests/fuzz/dirty_pages.cpp ${IMPORT_GLUE})
         target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+        target_compile_definitions(${target} PRIVATE ${EXECUTABLE_DEFINITIONS})
         target_compile_options(${target} PRIVATE ${RUNTIME_FLAGS} ${FUZZ_COVERAGE})
         target_link_libraries(${target} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,backbreaker_runtime>" backbreaker_ppc)
         target_link_options(${target} PRIVATE -rdynamic $<IF:$<STREQUAL:${target},fuzz_selftest>,-fsanitize=fuzzer-no-link,-fsanitize=fuzzer>)

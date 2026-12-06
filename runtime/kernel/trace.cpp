@@ -43,6 +43,8 @@ void UnimplementedImport(const char* name, PPCContext& ctx)
     ctx.r3.u64 = 0;
 }
 
+thread_local int g_importDepth = 0;
+
 void TraceImport(const char* name, PPCContext& ctx)
 {
     record(name, ctx, true);

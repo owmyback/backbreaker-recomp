@@ -191,4 +191,17 @@ namespace kernel
     // Most recent profiler scope names entered on the calling thread (from the game's markers)
     void printScopes(const GuestThread* t);
     void printSummary();
+
+    // The guest's locks (critical sections and spinlocks, sync.cpp) that the calling thread takes
+    // in a guarded call (online/peer_guards.cpp), so one that is ended early can let go of what it
+    // held. Guarded calls nest: each begins with beginLockLog() and ends with endLockLog(), or,
+    // ended early, with releaseLoggedLocks(), which puts each lock it (and the calls inside it)
+    // took and this thread still holds back as it was before, and says how many it changed.
+    struct LockLogMark
+    {
+        uint32_t at = 0, floor = 0, depth = 0;
+    };
+    LockLogMark beginLockLog();
+    void endLockLog(const LockLogMark& mark);
+    size_t releaseLoggedLocks(const LockLogMark& mark);
 }

@@ -5,6 +5,7 @@
 #include "kernel/kernel.h"
 #include "online/capture.h"
 #include "online/crash_note.h"
+#include "online/peer_guards.h"
 #include "online/game_tag.h"
 #include "online/online.h"
 #include "online/playback.h"
@@ -139,6 +140,17 @@ namespace
         if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 && r->ExceptionInformation[0] == 1 &&
             mem::watch::onFault((const void*)r->ExceptionInformation[1]))
             return EXCEPTION_CONTINUE_EXECUTION;
+        // What the other player sent stopped the game's online update in a match: the update ends
+        // there, and the match with it, not the game (online/peer_guards.h). The thread goes on
+        // at land(), below the fault's stack.
+        if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 &&
+            online::peer_guard::takeFault(r->ExceptionInformation[1], r->ExceptionInformation[0] == 1))
+        {
+            CONTEXT* c = e->ContextRecord;
+            c->Rsp = ((c->Rsp - 512) & ~DWORD64(15)) - 8; // as at a function's entry
+            c->Rip = (DWORD64)&online::peer_guard::land;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
@@ -214,6 +226,18 @@ namespace
             if (mem::watch::onFault(si->si_addr))
             {
                 if (t0) debug::threadtimes::addFault(debug::threadtimes::nowNs() - t0);
+                return;
+            }
+            // What the other player sent stopped the game's online update in a match: the update
+            // ends there, and the match with it, not the game (online/peer_guards.h). The thread
+            // goes on at land(), below the fault's stack, once this handler returns.
+            auto* uc = (ucontext_t*)uctx;
+            if (si->si_code > 0 &&
+                online::peer_guard::takeFault((uintptr_t)si->si_addr, (uc->uc_mcontext.gregs[REG_ERR] & 2) != 0))
+            {
+                greg_t& rsp = uc->uc_mcontext.gregs[REG_RSP];
+                rsp = ((rsp - 512) & ~greg_t(15)) - 8; // as at a function's entry
+                uc->uc_mcontext.gregs[REG_RIP] = (greg_t)&online::peer_guard::land;
                 return;
             }
         }

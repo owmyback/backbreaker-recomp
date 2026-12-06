@@ -9,6 +9,7 @@
 #include "memory_state.h"
 #include "online/capture_format.h"
 #include "online/online.h"
+#include "online/peer_guards.h"
 
 #include <algorithm>
 #include <csetjmp>
@@ -253,6 +254,10 @@ namespace
     // once those places are sorted: each is a crash the game would have too, and a job that ends
     // at the first of them leaves the fuzzer little time past it.
     bool g_nullStops = false;
+    // BB_FUZZ_RECOVER=1: a fault in guest memory inside the game's guard (online/peer_guards.h,
+    // which a target runs the update under then) ends the update the way it does in a match. A
+    // run that faults that way is no finding: what the game would do with that input.
+    bool g_recover = false;
 
     // A write to exactly guest address 0 during a call: the game's own stop. Anything else goes to
     // the handler that was there before (libFuzzer's, a sanitizer's), as if this one weren't.
@@ -261,6 +266,15 @@ namespace
         const bool write = (((ucontext_t*)context)->uc_mcontext.gregs[REG_ERR] & 2) != 0;
         if (fuzz::dirty::onFault(info->si_addr, write)) return; // a capture's page, written for the first time this run
         const uintptr_t at = (uintptr_t)info->si_addr, from = (uintptr_t)mem::base;
+        if (g_recover && online::peer_guard::takeFault(at, write))
+        {
+            // As main.cpp's handler: on at land(), below the fault's stack
+            auto* uc = (ucontext_t*)context;
+            greg_t& rsp = uc->uc_mcontext.gregs[REG_RSP];
+            rsp = ((rsp - 512) & ~greg_t(15)) - 8;
+            uc->uc_mcontext.gregs[REG_RIP] = (greg_t)&online::peer_guard::land;
+            return;
+        }
         if (g_inCall && ((write && at == from) || (g_nullStops && at >= from && at - from < mem::kNullGuardEnd)))
         {
             g_inCall = 0;
@@ -291,6 +305,7 @@ namespace
         sigaction(SIGSEGV, &a, &g_previous);
         const char* null = std::getenv("BB_FUZZ_NULL");
         g_nullStops = null && std::strcmp(null, "stop") == 0;
+        g_recover = std::getenv("BB_FUZZ_RECOVER") != nullptr;
     }
 
     std::string imagePath()

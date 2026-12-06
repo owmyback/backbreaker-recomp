@@ -6,11 +6,16 @@
 // address, as the runtime's WSARecvFrom would. The game's calls to send go nowhere and succeed.
 // The capture's .seeds/ folder has the datagrams that came after it: the corpus to start from.
 // BB_FUZZ_VERBOSE=1 says what each run did, and lists the import calls of the first.
+// BB_FUZZ_RECOVER=1 runs the update under the guard a match has (online/peer_guards.h): an input
+// that makes it fault in guest memory ends the update, as in a match, and is no finding.
+// BB_FUZZ_AFTER=N then runs N more updates with nothing more arriving, as the game goes on once
+// the other player is cut off: an input that makes one of those fault is a finding.
 #include "harness.h"
 #include "kernel/kernel.h"
 #include "online/capture_format.h"
 #include "online/datagram_check.h"
 #include "online/online.h"
+#include "online/peer_guards.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -30,6 +35,15 @@ namespace
     bool g_given = false;
     uint32_t g_lastError = 0, g_sends = 0;
     bool g_verbose = false;
+    bool g_ended = false; // BB_FUZZ_RECOVER: the guard ended this run's update
+
+    // The update under the guard, as in a match (BB_FUZZ_RECOVER)
+    void guardedUpdate(PPCContext& __restrict ctx, uint8_t* base)
+    {
+        const uint64_t before = online::peer_guard::ended(); // any of its frames (the update, the comms tick, a message)
+        online::peer_guard::run(__imp__sub_822FDBA8, ctx, base, true);
+        g_ended = online::peer_guard::ended() != before;
+    }
 }
 
 // The game's wrappers of the socket calls (Title Update 2), each the import's arguments without its
@@ -112,16 +126,32 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     g_given = false;
     g_lastError = 0;
     g_sends = 0;
-    const bool ran = fuzz::call(__imp__sub_822FDBA8, ctx);
+    static const bool recover = std::getenv("BB_FUZZ_RECOVER") != nullptr;
+    static const int after = std::getenv("BB_FUZZ_AFTER") ? std::atoi(std::getenv("BB_FUZZ_AFTER")) : 0;
+    g_ended = false;
+    const bool ran = fuzz::call(recover ? guardedUpdate : __imp__sub_822FDBA8, ctx);
+    if (ran && g_ended && after > 0)
+    {
+        g_given = true; // nothing more arrives
+        for (int i = 0; i < after; i++)
+        {
+            g_ended = false;
+            if (!fuzz::call(guardedUpdate, ctx)) fuzz::finding("update %d after the guard ended one: the game stopped itself", i + 1);
+            if (g_ended) fuzz::finding("update %d after the guard ended one was ended too", i + 1);
+        }
+        if (g_verbose) std::fprintf(stderr, "receive: %d updates after it returned\n", after);
+        g_ended = true;
+    }
     static bool checked = false;
     if (g_verbose)
     {
         std::fprintf(stderr, "receive: %zu bytes, %s, %s, %u sends (%zu pages put back before it)\n", size,
-                     g_given ? "read" : "not read", ran ? "the update returned" : "the game stopped itself", g_sends,
+                     g_given ? "read" : "not read",
+                     !ran ? "the game stopped itself" : g_ended ? "the guard ended the update" : "the update returned", g_sends,
                      fuzz::restoredPages());
         if (!checked) kernel::printTrace(0, 400);
     }
-    if (!checked && ran && !g_given)
+    if (!checked && ran && !g_ended && !g_given)
     {
         std::fprintf(stderr, "fuzz_receive: the online update didn't read the match socket: the capture is of another state\n");
         std::exit(2);

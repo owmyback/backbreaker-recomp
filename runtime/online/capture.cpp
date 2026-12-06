@@ -29,10 +29,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-// The game's online update: every frame of a session it ticks the comms layer (sub_8266C3E8, then
-// sub_82668228), whose update (sub_82676AF8) reads the match socket (sub_826717F8), and goes on
-// with what came
-extern "C" PPC_FUNC(__imp__sub_822FDBA8);
+// The game's online update (sub_822FDBA8, which peer_guards.cpp hooks): every frame of a session
+// it ticks the comms layer (sub_8266C3E8, then sub_82668228), whose update (sub_82676AF8) reads
+// the match socket (sub_826717F8), and goes on with what came
 
 namespace
 {
@@ -174,32 +173,31 @@ namespace
     }
 }
 
-PPC_FUNC(sub_822FDBA8)
-{
-    if (g_armed.load(std::memory_order_relaxed) && g_peer.load(std::memory_order_relaxed))
-    {
-        std::lock_guard guard(g_lock);
-        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_armedAt).count();
-        if (g_armed && elapsed >= g_after)
-        {
-            g_armed = false;
-            std::string why;
-            if (const uint64_t size = writeCapture(ctx, why))
-            {
-                info("[capture] %llu MB of guest memory; the next %d datagrams go to %s.seeds/",
-                     (unsigned long long)(size >> 20), kSeeds, g_path.c_str());
-                ::mkdir((g_path + ".seeds").c_str(), 0700);
-                g_seedsLeft = kSeeds;
-            }
-            else
-                warn("[capture] not written: %s", why.c_str());
-        }
-    }
-    __imp__sub_822FDBA8(ctx, base);
-}
-
 namespace online::capture
 {
+    void beforeUpdate(PPCContext& ctx)
+    {
+        if (g_armed.load(std::memory_order_relaxed) && g_peer.load(std::memory_order_relaxed))
+        {
+            std::lock_guard guard(g_lock);
+            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_armedAt).count();
+            if (g_armed && elapsed >= g_after)
+            {
+                g_armed = false;
+                std::string why;
+                if (const uint64_t size = writeCapture(ctx, why))
+                {
+                    info("[capture] %llu MB of guest memory; the next %d datagrams go to %s.seeds/",
+                         (unsigned long long)(size >> 20), kSeeds, g_path.c_str());
+                    ::mkdir((g_path + ".seeds").c_str(), 0700);
+                    g_seedsLeft = kSeeds;
+                }
+                else
+                    warn("[capture] not written: %s", why.c_str());
+            }
+        }
+    }
+
     bool arm(const std::string& spec)
     {
         std::lock_guard guard(g_lock);
@@ -256,6 +254,7 @@ namespace online::capture
     }
 
     void received(uint32_t, const uint8_t*, size_t) {}
+    void beforeUpdate(PPCContext&) {}
 }
 
 #endif

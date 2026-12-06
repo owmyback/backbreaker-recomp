@@ -33,6 +33,7 @@ namespace fs = std::filesystem;
 
 // ---- What the linked files need from the rest of the runtime ----
 void TraceImport(const char*, PPCContext&) {}
+thread_local int g_importDepth = 0; // GUEST_IMPORT counts the imports a thread is in (kernel/trace.cpp)
 namespace kernel
 {
     uint64_t systemTime() { return 0; }

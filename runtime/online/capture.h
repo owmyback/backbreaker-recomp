@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <string>
 
+struct PPCContext;
+
 namespace online::capture
 {
     // "FILE" or "FILE@SECONDS": FILE is written at the game's first online update SECONDS (default
@@ -15,4 +17,7 @@ namespace online::capture
     bool arm(const std::string& spec);
     // WSARecvFrom: a datagram the game is given, from `peer` (its virtual address)
     void received(uint32_t peer, const uint8_t* data, size_t size);
+    // The game's online update (sub_822FDBA8) is about to run, with these registers: the capture
+    // is written now if it is due (peer_guards.cpp hooks that function and calls this first)
+    void beforeUpdate(PPCContext& ctx);
 }

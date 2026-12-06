@@ -3,7 +3,7 @@
 # LAN proof): the Xbox LIVE menu, the pregame lobby, team select, the coin toss and the kickoff.
 # Needs the Title Update 2 build and a saved profile; nothing leaves this computer.
 #
-#   scripts/online_test.sh [--code|--code-public|--code-late|--list|--tamper|--crash] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
+#   scripts/online_test.sh [--code|--code-public|--code-late|--list|--tamper|--crash|--fault|--hang] [BUILD_DIR] [OUT_DIR]     (build-tu2, and a new folder under /tmp)
 #
 # Without a mode, by Quick Match: the first copy finds no session and hosts; the second starts 20
 # seconds later, finds it and joins. With --code, by friend code: the first copy creates a private
@@ -19,7 +19,13 @@
 # games dropped those and the match went on all the same. With --crash, Quick Match, and 20
 # seconds into the match the test crashes the second copy (SIGSEGV) and starts it again, with
 # --keyboard-text to answer the question its next start asks: passes when the crash left its
-# note and the service kept a report after the crash (#223; runtime/online/crash_note.h).
+# note and the service kept a report after the crash (#223; runtime/online/crash_note.h). With
+# --fault, Quick Match, and 45 seconds after the players meet the second copy's online update
+# faults the way a message it can't take makes it (BB_TEST_PEER_FAULT), holding a guest lock;
+# with --hang the first copy's update goes round without end from then (BB_TEST_PEER_HANG). Each
+# passes when that game ends the match and not itself (runtime/online/peer_guards.h): the lock
+# let go, the other player cut off, both games back out of the session and running to the end,
+# and the question about a report asked at once and, answered with --keyboard-text, kept.
 #
 # The service needs Python's `cryptography` package; ONLINE_TEST_PYTHON names another python3
 # than the system's (one in a virtual environment that has it).
@@ -46,6 +52,8 @@ case "${1:-}" in
     --list) mode=list; shift ;;
     --tamper) mode=tamper; shift ;;
     --crash) mode=crash; shift ;;
+    --fault) mode=fault; shift ;;
+    --hang) mode=hang; shift ;;
 esac
 BUILD=${1:-build-tu2}
 OUT=${2:-$(mktemp -d /tmp/backbreaker-online-test.XXXXXX)}
@@ -79,7 +87,7 @@ service_script=tools/session_service.py
 # A small puzzle for new installations (4 bits: 16 tries on average, under a second), so that both
 # copies solve one before their Quick Match, as a player's game does in about a minute
 servicefiles="--work-bits 4 --identities-file $OUT/identities"
-[ "$mode" = crash ] && servicefiles="$servicefiles --reports-file $OUT/reports"
+case $mode in crash|fault|hang) servicefiles="$servicefiles --reports-file $OUT/reports" ;; esac
 # shellcheck disable=SC2086  # $servicefiles is a list of flags
 "$PYTHON" "$service_script" --port 0 --key-file "$OUT/service.key" --list-file "$OUT/hosting.json" $servicefiles --verbose >"$OUT/service.log" 2>&1 &
 service=$!
@@ -110,14 +118,18 @@ run() { # folder, name, presses, seconds, more flags, and the log's name if not 
 
 # Start, Xbox LIVE, Exhibition, Player Match
 menu="a@20,right@28,right@30,right@32,a@35,a@40,a@45"
-if [ $mode = quick ] || [ $mode = tamper ] || [ $mode = crash ]; then
+if [ $mode = quick ] || [ $mode = tamper ] || [ $mode = crash ] || [ $mode = fault ] || [ $mode = hang ]; then
     # Quick Match on both. The second copy is in the lobby 55 seconds after its start, 75 after the first's.
     delay=20
     total=$((delay + 70 + PLAY))
-    run host Hosty "$menu,a@50,left@85,a@88$(presses 93 $((total - 10)))" "$total" "$hostflags" &
+    # --fault and --hang: what the match's end asks is answered (one word: the flags are split on spaces)
+    hosttest='' clienttest=''
+    [ $mode = hang ] && hosttest=45 hostflags="$hostflags --keyboard-text stuck_by_the_test"
+    [ $mode = fault ] && clienttest=45 clientflags="$clientflags --keyboard-text ended_by_the_test"
+    BB_TEST_PEER_HANG=$hosttest run host Hosty "$menu,a@50,left@85,a@88$(presses 93 $((total - 10)))" "$total" "$hostflags" &
     first=$!
     sleep $delay
-    run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "$clientflags" &
+    BB_TEST_PEER_FAULT=$clienttest run client Clienty "$menu,a@50,right@67,a@70$(presses 75 $((total - delay - 10)))" "$((total - delay))" "$clientflags" &
     second=$!
     if [ $mode = crash ]; then
         for _ in $(seq 360); do
@@ -222,7 +234,7 @@ if [ "${ONLINE_TEST_CLIENT_FPS:-30}" = 30 ]; then
 else
     check client.log '\[game\] gameplay tick 1/60 s' "the second copy steps at 60"
 fi
-if [ $mode = quick ] || [ $mode = tamper ] || [ $mode = crash ]; then
+if [ $mode = quick ] || [ $mode = tamper ] || [ $mode = crash ] || [ $mode = fault ] || [ $mode = hang ]; then
     check client.log '\[session\] search: 1 session' "the second copy's Quick Match finds it"
 elif [ $mode = list ]; then
     if grep -Eq '127\.0\.0\.1|"10\.|[0-9A-Fa-f]{16}' "$OUT/hosting-listed.json"; then
@@ -249,7 +261,7 @@ check client.log '\[session\] remote player joined' "the second copy has the hos
 check host.log '\[session\] session [0-9A-F]+ started' "the host starts the match"
 check client.log '\[session\] session [0-9A-F]+ started' "the second copy starts the match"
 heard=2048 # the log counts in powers of two; a crash 20 seconds into the match is too soon for this one
-[ $mode = crash ] && heard=1
+case $mode in crash|fault|hang) heard=1 ;; esac
 check host.log "WSARecvFrom: .*datagram $heard from the relay" "the host hears the match's traffic"
 check client.log "WSARecvFrom: .*datagram $heard from the relay" "the second copy hears the match's traffic"
 if [ $mode = crash ]; then
@@ -262,6 +274,33 @@ if [ $mode = crash ]; then
     wait $service 2>/dev/null
     check service.log 'report from [0-9a-f]{8} about [0-9a-f]{8}: crash, the two played that match.*kept for review' "the service checked that the two played that match"
     check reports '"kind": "crash".*"note": "froze_at_their_kickoff"' "and kept the report, with the crash and the player's words"
+elif [ $mode = fault ] || [ $mode = hang ]; then
+    if [ $mode = fault ]; then
+        ended=client other=host
+        check client.log '\[online\] BB_TEST_PEER_FAULT: a fault in the online update' "the second copy's online update faults, from the test"
+        check client.log "stopped the game's online update \(match ended: a write at guest 00000014" "and the game ends the match, not itself"
+        check client.log '\[online\] BB_TEST_PEER_FAULT: the lock at [0-9A-F]{8} is free again' "the guest lock it held is let go"
+    else
+        ended=host other=client
+        check host.log '\[online\] BB_TEST_PEER_HANG: the online update goes round without end' "the first copy's online update is stuck, from the test"
+        check host.log "the game's online update has been stuck for 5 s on what the other player sent: ending the match" "the watch sees it after 5 seconds"
+        check host.log "stopped the game's online update \(match ended: stuck 5 s" "and the game ends the match, not itself"
+    fi
+    check $ended.log '\[online\] [0-9]+ player\(s\) cut off' "the other player is cut off"
+    check $ended.log '\[session\] remote player left' "the game takes the other player out of its session"
+    check $other.log '\[session\] remote player left' "and the other game finds it gone too"
+    check $ended.log '\[session\] session [0-9A-F]+ left' "the game leaves the session"
+    check $other.log '\[session\] session [0-9A-F]+ left' "and so does the other"
+    check $ended.log '\[session\] the game ended an online match 0 minute\(s\) ago \(match ended:' "the game asks about a report once out of the session"
+    check $ended.log '\[session\] a report after the crash, about [0-9A-F]{16}: status 0, kept' "and, answered with --keyboard-text, the service kept the report"
+    if [ -e "$OUT/$ended/logs/online-crash.txt" ]; then echo "FAIL  the note is still there after the report"; failed=1; else echo "ok    the note is gone once reported"; fi
+    for who in host client; do
+        if [ "$(cat "$OUT/$who.exit")" = 124 ]; then echo "ok    $who ran to the end"; else echo "FAIL  $who exited with $(cat "$OUT/$who.exit") ($OUT/$who.log)"; failed=1; fi
+    done
+    kill $service 2>/dev/null
+    wait $service 2>/dev/null
+    check service.log 'report from [0-9a-f]{8} about [0-9a-f]{8}: crash, the two played that match.*kept for review' "the service checked that the two played that match"
+    check reports '"crash": "match ended: .*"kind": "crash"' "and kept the report, with where the update stopped"
 else
     check host.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the host recorded what it heard, and the check dropped none of it"
     check client.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the second copy too"

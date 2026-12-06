@@ -185,6 +185,7 @@ namespace
     std::deque<Pending> g_requests; // the front one is on the wire
     std::deque<Datagram> g_incoming;
     std::set<uint32_t> g_peers;
+    std::set<uint32_t> g_cut; // cutPeers(): nothing from them reaches the game, nothing goes to them
     uint32_t g_nextSeq = 1;
     uint8_t g_refused = 0;
     uint16_t g_refusedDetail = 0; // after an update refusal the revision wanted, after a ban the days left
@@ -414,6 +415,7 @@ namespace
             g_incoming.pop_front(); // the game isn't reading: keep the newest
             if (g_dropped++ == 0) warn("[online] the game isn't reading its socket: the oldest waiting datagrams are dropped");
         }
+        if (g_cut.count(peer)) return; // what stopped the game's update came from them (peer_guards.cpp)
         g_incoming.push_back({ peer, std::vector<uint8_t>(plain, plain + size - noise::kDatagramOverhead) });
         g_peers.insert(peer); // only that player could have sealed it
     }
@@ -1221,6 +1223,10 @@ uint8_t call(Op op, std::vector<uint8_t> body, std::vector<uint8_t>* reply)
 bool sendTo(uint32_t peer, const uint8_t* data, size_t size)
 {
     if (!connected() || size > kMaxDatagram) return false;
+    {
+        std::lock_guard guard(g_lock);
+        if (g_cut.count(peer)) return false;
+    }
     bool ask = false, sent = false;
     uint32_t generation = 0;
     {
@@ -1263,13 +1269,29 @@ bool pending()
 void addPeer(uint32_t peer)
 {
     std::lock_guard guard(g_lock);
-    g_peers.insert(peer);
+    if (!g_cut.count(peer)) g_peers.insert(peer);
 }
 
 bool isPeer(uint32_t peer)
 {
     std::lock_guard guard(g_lock);
     return g_peers.count(peer) != 0;
+}
+
+size_t cutPeers()
+{
+    std::lock_guard guard(g_lock);
+    const size_t n = g_peers.size();
+    g_cut.insert(g_peers.begin(), g_peers.end());
+    g_peers.clear();
+    std::erase_if(g_incoming, [](const Datagram& d) { return g_cut.count(d.peer) != 0; });
+    return n;
+}
+
+void uncutPeers()
+{
+    std::lock_guard guard(g_lock);
+    g_cut.clear();
 }
 
 std::vector<uint32_t> peers()

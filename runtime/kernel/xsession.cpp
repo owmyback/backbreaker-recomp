@@ -21,6 +21,7 @@
 #include "../online/crash_note.h"
 #include "../online/game_tag.h"
 #include "../online/guest.h"
+#include "../online/peer_guards.h"
 
 #include <algorithm>
 #include <atomic>
@@ -396,6 +397,9 @@ namespace
     void tellHowToReport(const char* why)
     {
         info("[session] %s: View + B or F4 reports the other player", why);
+        // A match ended because of what the other player sent: the question at the session's end
+        // (offerCrashReport) says it all
+        if (online::peer_guard::endedMatchPending()) return;
         kernel::postNotice({ "MATCH OVER", "To report the other player, hold View and press B at the menus (F4 on a keyboard).", {} });
     }
 
@@ -420,6 +424,7 @@ namespace
                 s->state = State::Deleted;
                 s->members.clear();
                 online::crash_note::disarm(0); // no match with anyone now
+                online::uncutPeers();          // a match ended by what they sent (peer_guards.cpp) is over
                 if (s->host) g_friendCode.clear();
                 if (!memcmp(g_currentId, s->id, 8)) g_haveCurrent = false;
             }
@@ -436,6 +441,7 @@ namespace
         info("[session] session %s %s", hex(body.data(), 8).c_str(), what);
         if (over) tellHowToReport("the match is over");
         if (op == online::kLeave) frame_rate::onlineSession(false);
+        if (op == online::kLeave && online::peer_guard::takeEndedMatch()) kernel::offerCrashReport(); // asks now, not at the next start
         // The game's side of these is done whatever the service says: a session that is gone
         // there is deleted here all the same
         return ask(overlapped, op, std::move(body), [](uint8_t, const uint8_t*, size_t) { return ERROR_SUCCESS; });
@@ -773,19 +779,25 @@ namespace kernel
             online::crash_note::remove();
             return;
         }
-        info("[session] the game crashed in an online match %lld minute(s) ago (%s): asking whether to report it",
-             (long long)(age / 60), note.crash.c_str());
-        std::thread([note, age] {
+        // A note that a match was ended, not the game (online/peer_guards.cpp)
+        const bool ended = note.crash.rfind("match ended:", 0) == 0;
+        info("[session] the game %s an online match %lld minute(s) ago (%s): asking whether to report it",
+             ended ? "ended" : "crashed in", (long long)(age / 60), note.crash.c_str());
+        std::thread([note, age, ended] {
             const std::string when = age < 120 ? "just now" : age < 7200 ? std::to_string(age / 60) + " minutes ago"
                                                                           : std::to_string(age / 3600) + " hours ago";
             // A few minutes for the window and a free panel; the note stays for the next start after that
             for (int tries = 0; tries < 300; tries++)
             {
                 TextEntryRequest request;
-                request.title = u"THE GAME CRASHED IN AN ONLINE MATCH";
+                request.title = ended ? u"AN ONLINE MATCH WAS ENDED" : u"THE GAME CRASHED IN AN ONLINE MATCH";
                 request.description = spa::toUtf16(
-                    "That was " + when + ". Most crashes are the game's own bugs. If you think the other player caused it, "
-                    "Done sends a report to a moderator: where the game crashed, and anything you add here. Cancel sends nothing.");
+                    ended ? "The other player's game sent something this game could not read, so the match was ended there. "
+                            "It may be a bug in either game. Done sends a report to a moderator: where this game stopped "
+                            "reading, and anything you add here. Cancel sends nothing."
+                          : "That was " + when + ". Most crashes are the game's own bugs. If you think the other player caused "
+                            "it, Done sends a report to a moderator: where the game crashed, and anything you add here. Cancel "
+                            "sends nothing.");
                 request.maxLength = online::kMaxReportWords;
                 if (online::connected() && askText(std::move(request), [note](bool accepted, const std::u16string& text) {
                         if (!accepted)

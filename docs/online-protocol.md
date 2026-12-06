@@ -489,10 +489,13 @@ when several players report the same one, and a person decides.
 that many printable ASCII characters saying where the reporter's game crashed (1 to 120), then u8
 a length and the player's own words (0 to 120). A game that crashes in a match with another
 player leaves a note in its logs folder (`runtime/online/crash_note.h`): the signal or exception,
-the guest address of the fault, the crashing guest thread's link register and the build. A game
-whose update for what the other player sent is still going after 10 s stops the same way, with a
-note that says so (`runtime/online/peer_guards.cpp`), rather than freeze; a run keeps its first
-note. At its next start the runtime asks the player whether to report it, saying that most crashes
+the guest address of the fault, the crashing guest thread's link register and the build. In a match,
+what the other player sent that makes the game's online update fault in guest memory, or keeps its
+comms update going for 5 s, ends the match rather than the game (`runtime/online/peer_guards.h`):
+the note then begins "match ended:" and says where the update stopped, and the player is asked as
+soon as the game is out of the session ("AN ONLINE MATCH WAS ENDED"). A comms update that is stuck
+outside a match, or can't be ended within 5 s more, stops the game, with a note that says so; a
+run keeps its first note. A crash note is asked about at the next start, saying that most crashes
 are the game's own bugs; Done sends it, Cancel sends nothing, and the note is removed either way (it
 stays only when the service did not answer). For this the service remembers, in memory, each
 installation's last 8 matches for a day (its identity, the other player's, their XUIDs, names and

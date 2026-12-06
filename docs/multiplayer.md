@@ -619,6 +619,13 @@ What the game does by itself when things go wrong, as run:
   the title screen".
 - **Ranked Match**: a session with the arbitration flag is refused at `XSessionCreate`, and the
   game shows "Failed to host session" and stays in the menu.
+- **Something the other player sent stops the game's online update** (a message it can't take,
+  or an update that goes round without end): the match ends, not the game
+  (`runtime/online/peer_guards.h`). The game drops that message, lets go of the locks the update
+  took, cuts the other player off and marks their connection for the game's own comms layer to
+  end. Both games then find the other gone and return to the menus, and the one whose update was
+  stopped asks its player, once out of the session, whether to report it (a report after a crash,
+  docs/online-protocol.md). `scripts/online_test.sh --fault` and `--hang` run both cases.
 
 Decided 2026-12-02 (the maintainer, on the condition that each is done securely; see threat 9
 under "Security" for what that condition adds):
@@ -730,7 +737,12 @@ are about what the host does with guest data once it has it:
 comes after. The recompiled game is ordinary host code, so its packet handlers can be called
 directly with made-up input: #214 fuzzes them (both roles, every session packet type and every
 game message that crosses the network, the QoS payload, and whatever else a peer supplies), and
-each packet the game mishandles gets a check in front of the game.
+each packet the game mishandles gets a check in front of the game. Where the game mishandles a message
+only by reading or writing through a pointer it never got (the first 64 KB of guest memory, which
+the runtime keeps inaccessible as the console does), or goes round without end on one, the match
+ends and the game goes on: in a match its online update runs under a guard that catches that fault,
+or a comms update still going after 5 seconds, drops the message and ends the match
+(`runtime/online/peer_guards.h`; "What the game does by itself when things go wrong").
 
 **What a hijacked game can still do through the imports it is meant to have**: read and write
 the files in its mounts (saves, cache), and use its socket. So the socket layer lets the game

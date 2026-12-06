@@ -125,6 +125,12 @@ namespace online
     void addPeer(uint32_t peer);
     bool isPeer(uint32_t peer);
     std::vector<uint32_t> peers();
+    // What one of the match's players sent stopped the game's update (peer_guards.cpp): every
+    // peer is cut off, so nothing from them reaches the game and nothing goes to them, and both
+    // games then find the other gone. Until the session is left (kernel/xsession.cpp), which
+    // calls uncutPeers(). Says how many were cut.
+    size_t cutPeers();
+    void uncutPeers();
     // The fuzz harness's (BB_FUZZ builds only, #214): connected at `address`, knowing these peers,
     // as a game it loads a capture of was. Nothing goes to a service.
     void setIdentity(uint32_t address, const std::vector<uint32_t>& peers);
