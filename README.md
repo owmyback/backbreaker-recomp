@@ -15,8 +15,11 @@ and Windows using XenonRecomp. Requires a legally owned disc image; no game data
   (on Linux): quit RecompLauncher completely, delete
   `~/.local/share/com.recomplauncher.app/cache/releases/owmyback__backbreaker-recomp.json` and the
   `.json.tag` file next to it, then start it again. Your install, saves and settings stay.
-- **From a terminal:** the release's `Backbreaker-Recompiled-x86_64.AppImage install <your disc image>`
-  does the same; the release notes have the steps.
+- **On Linux without RecompLauncher:** double-click the release's
+  `Backbreaker-Recompiled-x86_64.AppImage` (made executable). It asks for your disc image, shows the
+  build's progress and adds the game to your applications menu and Steam. From a terminal,
+  `Backbreaker-Recompiled-x86_64.AppImage install <your disc image>` does the same; the release
+  notes have the steps.
 - **On Windows:** unzip the release's `Backbreaker-Recompiled-windows-x86_64.zip` and drag your
   disc image onto `Backbreaker-Recompiled.exe`. Its `README.txt` has the steps. Settings are in
   `%LOCALAPPDATA%\backbreaker-recomp\settings.ini` (`resolution_scale=2` sharpens the picture).

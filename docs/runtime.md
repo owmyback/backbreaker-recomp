@@ -76,7 +76,21 @@ with nothing from the host but glibc, a Vulkan driver and the kernel: no Python,
 
 The program inside is `backbreaker-installer`, but nothing puts it on the PATH: it runs as the
 AppImage, and its messages name the AppImage's own path (`$APPIMAGE`). With no command it plays,
-once the game is installed in the default folder, and prints its help otherwise.
+once the game is installed in the default folder, and before that prints its help in a terminal.
+
+**A double-click with nothing installed** (a file manager, or a Steam shortcut to the AppImage: no
+terminal on stdin or stderr) asks for the disc image and installs it in windows of the desktop's
+own dialog program (`installer/desktop.h`): zenity, which GNOME and a Steam Deck have, else kdialog
+(KDE's, driven over D-Bus with `dbus-send` for its progress window). A question first, then the
+file chooser (starting in the AppImage's folder), a progress window with the install's steps, and
+how it went. The menu entry and the Steam shortcut are added as from a terminal; while Steam is
+running, the last window has an Add to Steam button for once it is closed. What a terminal would
+have shown goes to `~/.local/share/backbreaker-recomp/logs/installer.log` (`$XDG_DATA_HOME`), which
+the window names when the install fails. With neither program, a notification (`notify-send`) gives
+the `install` command; with no display at all, it prints its help as before. Tested 2026-12-05 with
+the real zenity 4.2.2 (on a headless gamescope) and kdialog 26.08.3 (offscreen, on a private
+D-Bus), stand-ins answering for the player, installing from an image packed from the disc's
+files; not yet on a Steam Deck.
 
 `install` from a terminal also adds Backbreaker to the applications menu:
 `~/.local/share/applications/backbreaker-recomp.desktop` (`$XDG_DATA_HOME`, `installer/menu_entry.h`),
@@ -333,7 +347,8 @@ Windows the installer's commands are the same ("Installer tools"), with these di
 - Double-clicked in Explorer with nothing installed, `Backbreaker-Recompiled.exe` asks for the disc
   image in Windows' "Open" window and installs it; an image dropped on the program is installed
   too. Either way the console window stays open for the result. (Once the game is installed, a
-  double-click starts it, as on Linux.)
+  double-click starts it, as on Linux; Linux's double-click asks for the image in the desktop's own
+  dialogs, "Installer tools".)
 - The game goes in `%LOCALAPPDATA%\backbreaker-recomp\install`, with a Start-menu shortcut in
   place of the applications-menu entry.
 - **No console window beside the game.** `Backbreaker-Recompiled.exe` is a console program, so

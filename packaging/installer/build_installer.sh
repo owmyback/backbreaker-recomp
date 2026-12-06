@@ -198,6 +198,8 @@ RUN
 chmod 755 "$APPDIR/AppRun"
 suffix=
 [ $ONLINE_TEST = 0 ] || suffix=' (online test)'
+# No terminal: from a menu (AppImageLauncher, Gear Lever) it then installs in the desktop's own
+# windows, or plays once the game is installed (installer/desktop.h)
 cat >"$APPDIR/backbreaker-installer.desktop" <<DESK
 [Desktop Entry]
 Type=Application
@@ -206,7 +208,7 @@ Comment=Builds Backbreaker from your own disc image (static recompilation)
 Exec=backbreaker-installer
 Icon=backbreaker-installer
 Categories=Game;
-Terminal=true
+Terminal=false
 DESK
 # A plain 1x1 PNG: the game's own icon is the player's (tools/title_icon.py), never shipped
 printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x04\x00\x09\xfb\x03\xfd\xe3U\xf2\x9c\x00\x00\x00\x00IEND\xaeB`\x82' \
