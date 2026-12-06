@@ -13,7 +13,7 @@
 #include "harness.h"
 #include "kernel/kernel.h"
 #include "online/capture_format.h"
-#include "online/datagram_check.h"
+#include "online/packet_check.h"
 #include "online/online.h"
 #include "online/peer_guards.h"
 
@@ -32,6 +32,7 @@ namespace
 
     fuzz::Capture g_capture;
     std::vector<uint8_t> g_datagram;
+    online::Side g_side = online::Side::Unknown; // the captured game's, as its own flags say
     bool g_given = false;
     uint32_t g_lastError = 0, g_sends = 0;
     bool g_verbose = false;
@@ -110,19 +111,30 @@ extern "C" int LLVMFuzzerInitialize(int*, char***)
         std::fprintf(stderr, "fuzz_receive: the capture is at %08X, not the online update (%08X)\n", g_capture.entry, kEntry);
         std::exit(2);
     }
+    // Which side of the match the captured game is: the runtime checks packets as that side
+    // (kernel/xnet.cpp, matchSide)
+    uint8_t hosting = 0, joined = 0;
+    fuzz::get(0x82B7FF00, &hosting, 1);
+    fuzz::get(0x82B7A88B, &joined, 1);
+    g_side = hosting == joined ? online::Side::Unknown : hosting ? online::Side::Host : online::Side::Joined;
+    std::fprintf(stderr, "fuzz_receive: the captured game is %s\n", g_side == online::Side::Host ? "the host" : g_side == online::Side::Joined ? "the game that joined" : "neither side");
     return 0;
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     if (size == 0 || size > online::kMaxDatagram) return -1;
-    // What the runtime would hand the game: a datagram not in the game's framing never reaches the
-    // parse, so the fuzzer doesn't explore it either (runtime/online/datagram_check.h). Set
-    // BB_FUZZ_UNCHECKED=1 to run it anyway, for finding what the check should catch.
+    // What the runtime would hand the game (runtime/online/packet_check.h): a datagram the checks
+    // refuse never reaches the parse, so the fuzzer doesn't explore it either, and one that passes
+    // reaches it unpacked. Set BB_FUZZ_UNCHECKED=1 to hand the game the input as it is, for finding
+    // what the checks should catch.
     static const bool unchecked = std::getenv("BB_FUZZ_UNCHECKED") != nullptr;
-    if (!unchecked && !online::checkDatagram(data, size)) return -1;
+    uint8_t plain[online::packets::kMaxPlain];
+    size_t plainSize = 0;
+    if (!unchecked && !online::prepareDatagram(data, size, g_side, plain, plainSize)) return -1;
     PPCContext& ctx = fuzz::resetToCapture();
-    g_datagram.assign(data, data + size);
+    if (unchecked) g_datagram.assign(data, data + size);
+    else g_datagram.assign(plain, plain + plainSize);
     g_given = false;
     g_lastError = 0;
     g_sends = 0;

@@ -323,8 +323,8 @@ Then, in the checkout:
     tools/online_test_check.py player1-linux/ player2-windows/ service.log
 
 It tells the files apart by what is in them, says per file what happened (connections, sessions,
-round trips, sealed traffic, what the framing check dropped, how each run ended; per recording,
-datagrams, rate and the longest silence), runs the framing check as it is now over the
+round trips, sealed traffic, what the checks dropped, how each run ended; per recording,
+datagrams, rate and the longest silence), runs the checks as they are now over the
 recordings when `build/datagram_check_test` is built (docs/testing.md, "A match's datagrams"),
 and ends with what to look at, or "Nothing to look at". It also lists each installation's
 puzzle, the reports sent and kept, and the crash question. The players' notes say what the logs

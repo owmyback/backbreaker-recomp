@@ -17,16 +17,18 @@
 #include "import_support.h"
 #include "../log.h"
 #include "../online/capture.h"
-#include "../online/datagram_check.h"
+#include "../online/packet_check.h"
 #include "../online/guest.h"
 #include "../online/qos_payload.h"
 #include "../online/record.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <string>
@@ -193,6 +195,19 @@ namespace
         n++;
         countOut = n;
         return n == 1 || (n & 0x3FF) == 0;
+    }
+
+    // Which side of a match the game is, as its own flags say (docs/multiplayer.md). Title Update 2's
+    // addresses, where online play is; the disc's game is checked as either side.
+    online::Side matchSide(const uint8_t* base)
+    {
+#if BB_TU2
+        const bool hosting = base[0x82B7FF00] != 0, joined = base[0x82B7A88B] != 0;
+        return hosting == joined ? online::Side::Unknown : hosting ? online::Side::Host : online::Side::Joined;
+#else
+        (void)base;
+        return online::Side::Unknown;
+#endif
     }
 
     // Resolve the handle and check it is a live socket; anything else sets WSAENOTSOCK. The handle
@@ -483,18 +498,43 @@ GUEST_IMPORT(NetDll_WSARecvFrom)
             return;
         }
         size = std::min(size, sizeof data);
-        const bool framed = online::checkDatagram(data, size);
-        online::record::datagram(peer, data, size, framed); // online_record: a test match comes back as data (#214)
-        if (!framed)
+        // What the game is handed: the datagram with its packets unpacked, if they are what the
+        // other side's game sends this one (online/packet_check.h, #214), as the game's own flags
+        // say which side it is
+        const online::Side side = matchSide(base);
+        if (static std::atomic<uint8_t> told{ 0xFF }; told.exchange(uint8_t(side)) != uint8_t(side))
+            info("[net] checking the other player's packets as %s", side == online::Side::Host     ? "the host"
+                                                                    : side == online::Side::Joined ? "the game that joined"
+                                                                                                   : "either side");
+        uint8_t plain[online::packets::kMaxPlain];
+        size_t plainSize = 0;
+        const auto verdict = online::prepareDatagram(data, size, side, plain, plainSize);
+        online::record::datagram(peer, data, size, bool(verdict), side); // online_record: a test match comes back as data (#214)
+        if (!verdict)
         {
-            // Not the game's framing: drop it, so the game reads it as nothing arriving this frame
-            if (uint64_t n; shouldLog("WSARecvFrom framing", n))
-                warn("[net] dropped a %zu-byte match datagram that is not in the game's framing", size);
+            // Drop it, so the game reads it as nothing arriving this frame. The first of each of
+            // the eight reasons is logged, then every 1024th: whatever the other player sends, the
+            // log stays short
+            static const std::string kKeys[] = { "refused 0", "refused 1", "refused 2", "refused 3", "refused 4", "refused 5", "refused 6", "refused 7" };
+            const size_t reason = std::min<size_t>(size_t(verdict.refusal), std::size(kKeys) - 1);
+            if (uint64_t n; shouldLog(kKeys[reason].c_str(), n))
+            {
+                char what[160];
+                if (verdict.refusal >= online::packets::Refusal::Kind)
+                    std::snprintf(what, sizeof what, "%s (a %s packet of type %u, %u bytes)", online::packets::describe(verdict.refusal),
+                                  verdict.comms ? "comms" : "game", verdict.type, verdict.length);
+                else
+                    std::snprintf(what, sizeof what, "%s", online::packets::describe(verdict.refusal));
+                warn("[net] dropped a %zu-byte match datagram from the other player: %s (%llu so far for that reason)", size, what,
+                     (unsigned long long)n);
+            }
             if (numRecv) write32(numRecv, 0);
             t_lastError = WSAEWOULDBLOCK;
             ctx.r3.s64 = -1;
             return;
         }
+        std::memcpy(data, plain, plainSize);
+        size = plainSize;
         size_t copied = 0;
         for (uint32_t i = 0; i < count && copied < size; i++)
         {

@@ -205,6 +205,8 @@ check() { # file, pattern, what
 }
 check host.log '\[online\] connected to the session service .* encrypted' "the first copy's connection is encrypted"
 check client.log '\[online\] connected to the session service .* encrypted' "the second copy's connection is encrypted"
+check host.log '\[net\] checking the other player'"'"'s packets as the host' "the first copy checks what it is sent as the host (#214)"
+check client.log '\[net\] checking the other player'"'"'s packets as the game that joined' "the second copy as the game that joined"
 check host.log '\[sandbox\] system calls: ' "the first copy is in its sandbox (#213)"
 check client.log '\[sandbox\] system calls: ' "the second copy is in its sandbox"
 check host.log '\[sandbox\] window, audio and controllers are up' "the first copy takes no new local connections once it is up"
@@ -302,8 +304,8 @@ elif [ $mode = fault ] || [ $mode = hang ]; then
     check service.log 'report from [0-9a-f]{8} about [0-9a-f]{8}: crash, the two played that match.*kept for review' "the service checked that the two played that match"
     check reports '"crash": "match ended: .*"kind": "crash"' "and kept the report, with where the update stopped"
 else
-    check host.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the host recorded what it heard, and the check dropped none of it"
-    check client.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the framing check\)' "the second copy too"
+    check host.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the (framing check|checks)\)' "the host recorded what it heard, and the checks dropped none of it"
+    check client.log '\[online\] recorded [0-9]{4,} match datagram\(s\) \(0 dropped by the (framing check|checks)\)' "the second copy too"
     for who in host client; do
         # 124 is --timeout's exit: the game ran to the end of the test
         if [ "$(cat "$OUT/$who.exit")" = 124 ]; then echo "ok    $who ran to the end"; else echo "FAIL  $who exited with $(cat "$OUT/$who.exit") ($OUT/$who.log)"; failed=1; fi

@@ -112,6 +112,12 @@ jobs:
       - name: Run QoS payload check test
         run: ./build/qos_payload_test
 
+      - name: Build match packet check test (header-only, #214)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/packet_check_test.cpp -o build/packet_check_test
+
+      - name: Run match packet check test
+        run: ./build/packet_check_test
+
       - name: Build fuzz page tracker test (#214)
         run: clang++ -std=c++20 -Wall -Wextra -O2 tests/fuzz/dirty_pages_test.cpp tests/fuzz/dirty_pages.cpp -o build/dirty_pages_test
 

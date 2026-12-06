@@ -7,13 +7,13 @@ Give it the game logs both players sent (backbreaker.log, backbreaker.1.log, ...
 recordings (online-record-*.bin, from online_record=1) and the session service's log (journalctl -u
 backbreaker-session -o cat > service.log), as files or folders; it tells them apart by what is in
 them. For each it says what happened: who connected to which service with which build, the
-sessions hosted and joined, round trips, sealed traffic that did not open, datagrams the framing
-check dropped, how each run ended; for a recording, how many datagrams over how long, and the
+sessions hosted and joined, round trips, sealed traffic that did not open, datagrams the checks
+dropped (the framing and the packets, runtime/online/packet_check.h), how each run ended; for a recording, how many datagrams over how long, and the
 longest silence; each installation's puzzle, the online name asked for and changed, the reports
 sent and kept, and the question after a crash. Then, under "To look at", each thing that is not what a good match leaves.
 
-With --datagram-check (or build/datagram_check_test when it exists) it also runs the framing check
-as it is now over the recordings (tests/fuzz/datagram_check_test.cpp): every datagram must pass.
+With --datagram-check (or build/datagram_check_test when it exists) it also runs the checks as they
+are now over the recordings (tests/fuzz/datagram_check_test.cpp): every datagram must pass.
 
 Exit status: 0 nothing to look at, 1 something to look at, 2 nothing could be read. It reads only
 what it is given and writes nothing.
@@ -36,6 +36,12 @@ LONG_SILENCE_MS = 3000
 # The online name (docs/runtime.md, "The online name"): asked for, refused, chosen, changed
 NAME_LINE = re.compile(r'\[online\] (no online name chosen|the session service does not take the name|changing the name other '
                        r'players see|the name other players see is|the name did not change|the online name was not)')
+# A datagram the runtime dropped: "[net] dropped a N-byte match datagram from the other player: why",
+# or before the packet checks "[net] dropped a N-byte match datagram that is not in the game's framing"
+def dropped_line(l):
+    return 'not in the game\'s framing' in l or 'match datagram from the other player: ' in l
+
+
 CRASH_BANNER = re.compile(r'exception 0x|indirect call|Segmentation|Abort|Illegal|Bus error|Floating')
 
 
@@ -145,7 +151,7 @@ def check_game_log(path, text, report):
     # Refusals, bans, losing the service
     for l in lines:
         if ('WARNING' in l or 'ERROR' in l) and ('[online]' in l or '[session]' in l or '[net]' in l):
-            if 'did not open with the players' in l or 'not in the game\'s framing' in l:
+            if 'did not open with the players' in l or dropped_line(l):
                 continue  # counted below
             if NAME_LINE.search(l):
                 continue  # said above
@@ -189,10 +195,12 @@ def check_game_log(path, text, report):
     if rekey:
         report.flag(path, f'asked the service for a player\'s key again {rekey} time(s)')
 
-    framing = sum('not in the game\'s framing' in l for l in lines)
-    if framing:
-        say(f'framing check: {framing} drop line(s) (rate-limited; the recording counts them all)')
-        report.flag(path, 'the framing check dropped match datagrams: send the recording')
+    checked = [l for l in lines if dropped_line(l)]
+    if checked:
+        say(f'the checks: {len(checked)} drop line(s) (rate-limited; the recording counts them all)')
+        for l in checked[:5]:
+            say('  ' + strip(l))
+        report.flag(path, 'the checks dropped match datagrams: send the recording')
 
     recorded = [l for l in lines if '[online] recorded ' in l or '[online] recording the match' in l or
                 'the match recording' in l]
@@ -200,7 +208,7 @@ def check_game_log(path, text, report):
         say('  ' + strip(l))
         m = re.search(r'recorded (\d+) match datagram\(s\) \((\d+) dropped', l)
         if m and int(m.group(2)):
-            report.flag(path, f'the recording says {m.group(2)} of {m.group(1)} datagrams were dropped by the framing check')
+            report.flag(path, f'the recording says {m.group(2)} of {m.group(1)} datagrams were dropped by the checks')
     if not any('[online] recording the match' in l for l in recorded):
         report.flag(path, 'no match recording (online_record=1 in settings.ini)')
 
@@ -318,11 +326,11 @@ def check_recording(path, data, report):
         print_section(path, out)
         return
     seconds = max(last, 1) / 1000
-    say(f'{count} datagrams over {seconds:.0f} s ({count / seconds:.0f} a second), {dropped} dropped by the framing check')
+    say(f'{count} datagrams over {seconds:.0f} s ({count / seconds:.0f} a second), {dropped} dropped by the checks')
     say(f'from {", ".join(f"{ip_text(p)} ({n})" for p, n in sorted(peers.items()))}')
     say(f'sizes {min(sizes)} to {max(sizes)} bytes; longest silence {silence / 1000:.1f} s, at {silence_at / 1000:.0f} s')
     if dropped:
-        report.flag(path, f'{dropped} datagram(s) dropped by the framing check when it was recorded')
+        report.flag(path, f'{dropped} datagram(s) dropped by the checks when it was recorded')
     if silence >= LONG_SILENCE_MS:
         report.flag(path, f'{silence / 1000:.1f} s without a datagram, at {silence_at / 1000:.0f} s (a stall, or a menu)')
     print_section(path, out)
@@ -332,12 +340,12 @@ def run_datagram_check(binary, recordings, report):
     try:
         r = subprocess.run([binary, *recordings], capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.TimeoutExpired) as e:
-        report.flag(binary, f'could not run the framing check: {e}')
+        report.flag(binary, f'could not run the checks: {e}')
         return
     text = (r.stdout + r.stderr).strip().splitlines()
-    print_section(f'the framing check as it is now ({binary})', text[-12:])
+    print_section(f'the checks as they are now ({binary})', text[-12:])
     if r.returncode:
-        report.flag(binary, 'datagrams of the recordings fail the framing check as it is now')
+        report.flag(binary, 'datagrams of the recordings fail the checks as they are now')
 
 
 # --------------------------------------------------------------------------------------------------

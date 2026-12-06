@@ -218,13 +218,24 @@ The game's types:
 | Type | From | What | Handler |
 |---:|---|---|---|
 | 1 | both | a list of packet messages (`kPacketMessage_*`, 47 of them: match setup, pregame lobby, coin toss, play selection, audibles, depth chart, pause, timeouts, replay) | `sub_82304BC0` |
-| 2 | both | pregame lobby: a player's state | `sub_822FE590` |
+| 2 | host | pregame lobby: its four places | `sub_822FE590` |
 | 5 | host | frames: game messages (`kGameMessage_*`, 61) and 22 player states | `sub_822FD6F0`, `sub_822FCB18`; the messages `sub_82301960` |
 | 6 | host | the match stage | `sub_822FE668` |
 | 7 | client | controllers | `sub_822FE208` |
 | 8, 9 | host | match statistics | `sub_822FE388`, `sub_822FE4D0` |
 
 The handler of each packet message and each game message is listed in #108.
+
+**What the runtime lets through** (#214, `runtime/online/packet_check.h`). Before the game reads a
+datagram from the other player, the runtime checks the game's framing, unpacks packed game data
+itself and hands the game the plain datagram (so the game's own zlib never reads a stream a peer
+made), and checks each packet against what the other side's game sends: the types above, by the
+side that receives them (as the game's two flags say), with the reliable bit each is sent with and
+the lengths its sender makes. A datagram that fails any of it is dropped whole, and the log says
+why. The rules come from the senders, and every datagram of the matches recorded so far passes
+them (135,331 by 2026-12-06): none of those carried voice, left bytes after its last packet or
+unpacked to more than 975 bytes. What the game's own packets carry, the packet messages and the
+frames' game messages, isn't checked yet.
 
 **The LAN proof, 2026-12-02** (order of work, step 2): two copies of the Title Update 2 build,
 started with `--online`, find each other through a local session service, by Quick Match or by a
@@ -938,8 +949,11 @@ on 2026-12-06:
   each packet type and game message, the sizes and ranges a real game produces, checked in the
   runtime before the game's handler sees the packet, and everything unknown dropped. Finding
   every bug in the game's code can't be finished; saying what a valid packet is can. *In part:*
-  the framing of every match datagram (`runtime/online/datagram_check.h`) and the QoS payload
-  (`qos_payload.h`) are checked; the sizes and ranges of each game message are not yet.
+  the QoS payload (`qos_payload.h`) is checked, and every match datagram down to its packets
+  (`runtime/online/packet_check.h`, 2026-12-06): the framing, each packet's type by the side that
+  receives it, its reliable bit and its length, with packed data unpacked by the runtime rather
+  than the game ("The game's packets"). The sizes and ranges inside the game's messages are not
+  checked yet.
 - **The same tools first, on our side**: an adversarial read of every handler #108 lists, of the
   imports a hijacked game could call and of the runtime's own online code, before strangers can
   meet. Fuzzing covers the imports and the online client as well as the game's handlers. *In

@@ -81,6 +81,8 @@ class CheckTest(unittest.TestCase):
             '[rt] WARNING: [online] 12 datagram(s) of match traffic did not open with the players\' key (changed on the way, '
             'sent twice, or not from that player): dropped before the game saw them\n'
             '[rt] WARNING: [net] dropped a 40-byte match datagram that is not in the game\'s framing\n'
+            '[rt] WARNING: [net] dropped a 120-byte match datagram from the other player: a type the other side never sends '
+            'this one (a game packet of type 7, 26 bytes) (1 so far)\n'
             '[rt] WARNING: [online] the session service has not answered for 10 s: not connected\n'
             '[rt] unimplemented XamShowSomethingUI(r3=00000000 r4=00000001 r5=00000000) from 82903360\n'
             '[rt] WARNING: [sandbox] online play goes on without part of its sandbox: file rules (this kernel has no Landlock: Linux 5.13 or later has it). If a packet took over the game, it could do more than it should (#213)\n'
@@ -93,9 +95,11 @@ class CheckTest(unittest.TestCase):
         code, out = self.run_check(self.dir.name)
         self.assertEqual(code, 1)
         look = out.split('== To look at', 1)[1]
+        self.assertIn('the checks: 2 drop line(s)', out)
+        self.assertIn('a type the other side never sends this one', out)
         for what in ('a/backbreaker.log: built from uncommitted changes', '12 datagram(s) of match traffic did not open',
-                     'the framing check dropped match datagrams', 'has not answered for 10 s', 'a run crashed: exception 0xC0000005',
-                     'b/backbreaker.log: no session started', '1 datagram(s) dropped by the framing check when it was recorded',
+                     'the checks dropped match datagrams', 'has not answered for 10 s', 'a run crashed: exception 0xC0000005',
+                     'b/backbreaker.log: no session started', '1 datagram(s) dropped by the checks when it was recorded',
                      '5.0 s without a datagram, at 0 s', 'the game called XamShowSomethingUI, which the runtime does not',
                      '[xam] the game asked for the sign-in screen', 'goes on without part of its sandbox'):
             self.assertIn(what, look)

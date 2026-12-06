@@ -416,44 +416,61 @@ don't match its runtime: after such a change, take a new one.
         -artifact_prefix=.local/fuzz/findings/receive- \
         .local/fuzz/receive .local/fuzz/captures/client.capture.seeds
 
-The runtime hands the game only a datagram in the game's own framing: `online::checkDatagram`
-(`runtime/online/datagram_check.h`, header-only, standard C++) checks a received match datagram in
-`NetDll_WSARecvFrom` and drops one that does not conform, so the game reads it as nothing arriving
-that frame. It mirrors the QoS payload check (`qos_payload.h`). `fuzz_receive` applies the same
-predicate to its input, so the fuzzer explores only what the runtime would deliver;
-`BB_FUZZ_UNCHECKED=1` runs an input anyway, to find what the check should catch.
-`tests/fuzz/datagram_check_test.cpp` checks the predicate directly against a capture's seeds (all
-must pass) and, with `--reject`, the fuzzer's findings (each must be rejected); it reads files, so it
-runs where the captures are, not in CI:
+The runtime hands the game only a datagram whose packets are what the other side's game sends
+this one: `online::prepareDatagram` (`runtime/online/packet_check.h`, header-only, standard C++)
+checks a received match datagram in `NetDll_WSARecvFrom`, as the side the game's own flags say it
+is, and drops one that does not conform, so the game reads it as nothing arriving that frame. It
+checks the game's framing (`datagram_check.h`), unpacks packed game data itself (`inflate.h`) so
+the game is handed it plain, and checks each packet's kind, reliable bit and length. It mirrors the
+QoS payload check (`qos_payload.h`). `fuzz_receive` applies the same checks to its input, as the
+side the capture's game is, and hands the game what the runtime would: the fuzzer explores only
+that. `BB_FUZZ_UNCHECKED=1` hands the game the input as it is, to find what the checks should catch.
+`tests/fuzz/datagram_check_test.cpp` runs the checks over a capture's seeds (all must pass) and,
+with `--reject`, the fuzzer's findings (each must be refused); `--side host` or `--side joined`
+checks files that aren't recordings as that side, and `--framing` checks the framing alone (the
+session service's copy of it, `framing_problem`, is held to that by `tests/test_session_service.py`). It reads files, so it runs where the captures
+are, not in CI:
 
     clang++ -std=c++20 -Wall -Wextra -O2 -I runtime \
         tests/fuzz/datagram_check_test.cpp -o build/datagram_check_test
-    build/datagram_check_test .local/fuzz/captures/client.capture.seeds \
+    build/datagram_check_test --side joined .local/fuzz/captures/client.capture.seeds \
         --reject .local/fuzz/findings/receive-*
+
+`tests/packet_check_test.cpp` (in CI) checks the same without files: the unpacker against streams
+of each kind of block and against streams it must refuse, and the packets each side takes.
+`tests/fuzz/fuzz_packets.cpp` fuzzes the checks alone, without the game, under the sanitizers: what
+passes must be a plain datagram that passes again unchanged.
+
+    clang++ -std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -I runtime \
+        tests/fuzz/fuzz_packets.cpp -o build/fuzz_packets
+    build/datagram_check_test host.bin client.bin --export .local/fuzz/match-seeds
+    build/fuzz_packets -max_len=1276 .local/fuzz/packets .local/fuzz/match-seeds
 
 ### A match's datagrams
 
 A game started with `--online-record` (or `online_record=1` in its settings) writes every match
 datagram it receives from the other player to `<user>/logs/online-record-YYYYMMDD-HHMMSS.bin`,
-whether the framing check handed it to the game or dropped it (`runtime/online/record.h`).
-`scripts/online_test.sh` records in every run and fails if either copy's check dropped anything.
+whether the checks handed it to the game or dropped it (`runtime/online/record.h`).
+`scripts/online_test.sh` records in every run and fails if either copy's checks dropped anything.
 For a test match between two people, each player's recording holds the other's half of the
 match, so the two together are all of it. The format, every number big-endian:
 
 | Where | What |
 |---|---|
 | 0 | `BBONLREC` |
-| 8 | u16 the format's version (1), u16 the protocol, u16 the runtime's online revision, u16 0 |
+| 8 | u16 the format's version (2; 1 before the records said the side), u16 the protocol, u16 the runtime's online revision, u16 0 |
 | 16 | 16 bytes the game tag (docs/online-protocol.md) |
-| 32 | records to the end: u32 milliseconds since the recording began, u32 the sender's virtual address, u8 1 if the game was handed the datagram and 0 if the check dropped it, u8 0, u16 the datagram's size, then the datagram |
+| 32 | records to the end: u32 milliseconds since the recording began, u32 the sender's virtual address, u8 1 if the game was handed the datagram and 0 if the checks dropped it, u8 which side of the match the game was (0 not known, 1 the host, 2 the game that joined; 0 in version 1), u16 the datagram's size, then the datagram as it came |
 
 A game that stops in the middle of a record leaves it short: readers stop at the last whole one.
 A recording stops at 256 MB (a match is about 7). It holds the match as the game saw it, both
 players' names among it, so on Linux it is readable by its owner only (on Windows the logs folder
 is in the player's own profile); a player who sends one sends that.
 `datagram_check_test` takes recordings where it takes seeds, checks every datagram in them with
-the check as it is now (whatever the recording game's said), and with `--export DIR` writes each
-different datagram once to DIR, as inputs for the fuzzer:
+the checks as they are now (whatever the recording game's said), as the side that received it (a
+version 1 recording's side is the one its game types say: frames go only to the game that joined,
+controllers only to the host), and with `--export DIR` writes each different datagram once to
+DIR, as inputs for the fuzzer:
 
     build/datagram_check_test host.bin client.bin --export .local/fuzz/match-seeds
 

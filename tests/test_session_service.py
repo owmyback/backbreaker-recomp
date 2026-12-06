@@ -1660,7 +1660,8 @@ class FramingTest(unittest.TestCase):
         self.assertGreater(counts[None], 300, 'enough of each side to mean something')
         self.assertGreater(len(failing), 300)
         self.assertGreaterEqual(len(counts), 8, f'most of the rules are reached: {sorted(map(str, counts))}')
-        run = subprocess.run([binary, passing, '--reject', *failing], capture_output=True, text=True)
+        # The framing alone: the runtime goes on to the packets (packet_check.h), which the service doesn't check
+        run = subprocess.run([binary, '--framing', passing, '--reject', *failing], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr[-2000:])
 
 
