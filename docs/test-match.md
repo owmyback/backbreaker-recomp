@@ -264,20 +264,16 @@ stutter, a message, a player who is somewhere else):
    press B (F4 on a keyboard), type `test report` and Done, and it says REPORT SENT. Then both
    start again and meet by friend code once more.
 8. **Quick Match**, once, Linux with Windows is enough, after both logs say the puzzle is solved.
-   Turn matchmaking on at the server, every other option staying as it is:
+   Both players choose Quick Match: the first finds nothing and hosts, the second finds that
+   match. The firewall rule keeps strangers out of a test server's Quick Match. A server for
+   friend codes only gets Quick Match switched off, every other option staying as it is:
 
        sudo mkdir -p /etc/systemd/system/backbreaker-session.service.d
-       printf '[Service]\nEnvironment=MATCHMAKING=\n' | sudo tee /etc/systemd/system/backbreaker-session.service.d/quick-match.conf
+       printf '[Service]\nEnvironment=MATCHMAKING=--no-matchmaking\n' | sudo tee /etc/systemd/system/backbreaker-session.service.d/no-quick-match.conf
        sudo systemctl daemon-reload && sudo systemctl restart backbreaker-session
 
-   The journal no longer says `matchmaking is off`; games already connected notice within ten
-   seconds and connect again. Both players choose Quick Match: the first finds nothing and
-   hosts, the second finds that match. Afterwards, friend codes only again:
-
-       sudo rm /etc/systemd/system/backbreaker-session.service.d/quick-match.conf
-       sudo systemctl daemon-reload && sudo systemctl restart backbreaker-session
-
-   The firewall rule keeps strangers out meanwhile.
+   The journal then says `matchmaking is off`; games already connected notice within ten seconds
+   and connect again.
 9. **The crash question**, optional, Linux, the last thing of a pairing. In a match, from
    another terminal on one player's computer:
 

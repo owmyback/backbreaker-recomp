@@ -41,8 +41,9 @@ and Windows using XenonRecomp. Requires a legally owned disc image; no game data
 
 ## Playing online
 
-Two players can play an Exhibition match over the internet, by friend code. Quick Match, which
-pairs strangers, isn't open yet.
+Two players can play an Exhibition match over the internet, by friend code or by Quick Match,
+which pairs strangers. https://play.owmybackbreaker.com/ shows who is hosting a public match right
+now.
 
 **What you need:** the game with Title Update #2 (`docs/title-update.md`): online play is built on
 the update. Both players need the same disc release and the same update, on Linux or Windows in any
@@ -60,11 +61,18 @@ While it's on, each start connects to the project's server: `docs/privacy.md` sa
 server learns, what it keeps and for how long. The first time, the game asks CHOOSE YOUR ONLINE
 NAME, up to 15 characters.
 
-**Play a friend:** the host picks Xbox LIVE > Exhibition > Create Match, with Availability set to
-Private, then shows the friend code in the lobby (below). It appears at the top of the screen for
-twelve seconds, like `K7M-2QX`, and is copied to the clipboard: send it to your friend. Your friend
-opens the code panel at the main menu and types it; the dash and upper or lower case don't matter.
-A notice says whether the match was found, or why not.
+**Play a friend:** the host picks Xbox LIVE > Exhibition > Player Match > Create Match, with
+Availability set to Private, then shows the friend code in the lobby (below). It appears at the top
+of the screen for twelve seconds, like `K7M-2QX`, and is copied to the clipboard: send it to your
+friend. Your friend opens the code panel at the main menu and types it; the dash and upper or lower
+case don't matter. A notice says whether the match was found, or why not.
+
+**Play a stranger:** Xbox LIVE > Exhibition > Player Match > Quick Match joins an open public
+match, or hosts one and waits for a player when there is none; Custom Match lists them all to
+pick from, the same list as https://play.owmybackbreaker.com/. A new installation plays strangers
+once it has solved a puzzle, about a minute of one core in the background after its first online
+start; friend codes work at once. A game too old for the server stays offline, and its log says
+`takes only a newer game than this one`: update it.
 
 | What | Xbox controller, Steam Deck | PlayStation controller | Keyboard |
 |---|---|---|---|

@@ -938,8 +938,10 @@ assumes a hostile peer; these are the additions (agreed 2026-12-02, not yet buil
   imports a hijacked game could call and of the runtime's own online code, before strangers can
   meet. Fuzzing covers the imports and the online client as well as the game's handlers.
 - **Strangers last.** Friend codes come first: a player then only meets someone they gave a code
-  to. Quick match and the list stay switched off at the service until the sandbox (#213) is done
-  and the ban list and the reports the service can check work (decided 2026-12-03; see 10).
+  to. Quick match and the list stayed switched off at the service until the sandbox (#213) was done
+  and the ban list and the reports the service can check worked (decided 2026-12-03; see 10), and
+  opened with online revision 3, once what the other player sends that stops a game's online
+  update ends the match rather than the game (decided 2026-12-06).
 - **A minimum version at the service.** A game says which release it is, and the service refuses
   one with a known hole, with a message to update. A modified game can lie; an honest player with
   an old one is kept out of reach. The service can also switch matchmaking off altogether.
@@ -1012,8 +1014,8 @@ someone who was sent away can come back under a new name. Decided by the maintai
   says so when a match ends or the other player is gone from it: the console's Recent Players,
   one deep.
 - **Quick Match and the list open** only when the ban list and these reports work, and after
-  the sandbox (#213). Until then a public instance runs with `--no-matchmaking`, as
-  `packaging/service` does: friend codes only.
+  the sandbox (#213). They opened with online revision 3: `packaging/service` runs the service
+  with Quick Match on and `--min-revision 3`, and the list is on https://play.owmybackbreaker.com/.
 
 ## Order of work
 

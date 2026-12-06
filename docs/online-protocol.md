@@ -578,8 +578,10 @@ It runs from the files in `packaging/service` (docs/test-match.md puts them on a
   and executable. `systemd-analyze security` rates it 1.2 ("OK"). It needs
   `session_service.py`, `online_noise.py` and `ban.py` in `/opt/backbreaker-session` and
   Python's `cryptography` package. The service itself refuses to start as root. It runs with
-  `--no-matchmaking` (friend codes only) until Quick Match may open (docs/multiplayer.md,
-  "Moderation").
+  Quick Match open and `--min-revision 3`, so strangers meet only on games whose online update
+  ends a match rather than the game on what the other player sent (`MIN_REVISION`, raised with
+  each release that raises `kRevision` for a hole); `MATCHMAKING=--no-matchmaking` in a drop-in
+  switches Quick Match off.
 - **`nftables.conf`**: everything closed but the game's port, the page and SSH, and at most 400
   packets a second from one address to the game's port; an address over that is dropped for a
   minute before its packets reach the service.
