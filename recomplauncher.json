@@ -38,7 +38,8 @@
         "show_fps": "0",
         "show_achievements": "0",
         "timing_reports": "0",
-        "memory_export": "auto"
+        "memory_export": "auto",
+        "online": "0"
       }
     }
   ],
@@ -138,6 +139,17 @@
       "defaults": { "timing_reports": "0" }
     },
     {
+      "id": "online",
+      "label": "Online Play",
+      "group": "Online",
+      "help": "Play a friend over the internet by friend code. Needs Title Update #2. While on, each start connects to the project's server: docs/privacy.md in the repository says what it keeps.",
+      "choices": [
+        { "label": "Off", "set": { "online": "0" } },
+        { "label": "On", "set": { "online": "1" } }
+      ],
+      "defaults": { "online": "0" }
+    },
+    {
       "id": "native_720p",
       "label": "Match Picture",
       "group": "Advanced",
@@ -170,10 +182,12 @@
     "saves": [{ "path": "{local}/backbreaker-recomp/saves" }],
     "logs": [{ "path": "{local}/backbreaker-recomp/logs" }],
     "mods": [{ "path": "{local}/backbreaker-recomp/mods" }],
+    "update": [{ "path": "{local}/backbreaker-recomp/update" }],
     "screenshots": [{ "path": "{local}/backbreaker-recomp/screenshots" }]
   },
   "actions": [
     { "id": "mods", "label": "Open Mods Folder", "help": "A file here replaces the disc's file at the same path.", "open": "mods" },
+    { "id": "update", "label": "Open Update Folder", "help": "Put Title Update #2's package here, then press Play: that start builds the updated game. Take it out to go back to the disc's version.", "open": "update" },
     { "id": "screenshots", "label": "Open Screenshots", "help": "F12 saves the picture you see.", "open": "screenshots" }
   ],
   "exit_codes": {

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing from anywhere else, and no script but the one file next to this page -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Backbreaker: who's hosting</title>
+<link rel="stylesheet" href="hosting.css">
+</head>
+<body>
+<main>
+<h1>Who's hosting</h1>
+<p id="status">Loading the list...</p>
+<table id="matches" hidden>
+<thead><tr><th>Host</th><th>Match</th><th>Players</th><th>Hosting for</th><th>Friend code</th></tr></thead>
+<tbody></tbody>
+</table>
+<p id="totals"></p>
+<p class="how">To join one: in the game, Xbox LIVE, Exhibition, Player Match, then Custom Match lists the same
+matches. Or press F2 in the game (Guide, then Y, on a controller) and enter a host's friend code.</p>
+<noscript><p>This page needs JavaScript to read the list.</p></noscript>
+</main>
+<script src="hosting.js"></script>
+</body>
+</html>

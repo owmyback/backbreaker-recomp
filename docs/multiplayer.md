@@ -1,7 +1,9 @@
 # Online multiplayer: feasibility and security - 2026-11-15
 
-Research for roadmap phase 12, the last phase. Nothing here is implemented: the runtime has
-only ever run offline (`runtime/kernel/xnet.cpp`, see docs/runtime.md).
+Research for roadmap phase 12, the last phase. Of what it describes, the LAN proof exists (below,
+"The LAN proof"): two copies on one computer play a match through a local session service,
+encrypted since 2026-12-02 (a game to the service, and the two players through the relay).
+Nothing here is released, and nothing reaches the internet.
 
 **Reviewed 2026-12-01.** Since this was written the game got a Windows build (#182) and can be
 built from Title Update 2 ([`title-update.md`](title-update.md)). What the review changed:
@@ -138,6 +140,44 @@ build, or two releases of this project, can play each other. Not yet tried with 
 each player's own update and its physics from the host's state, so the two screens can differ in
 detail (how a body falls, say) without the match diverging.
 
+They do have to take their steps at the same rate, which on the console was always 30 a second:
+the host sends a frame for each step and the client plays one back for each of its own. In the
+first match between two people (a PC at 60 fps hosting a Steam Deck at 30) the client fell behind
+and then caught up in jumps, as the rules above for frames that wait say it would. So online
+sessions take the same number of gameplay steps a second on both machines whatever the players
+chose: from the moment a session is made or joined (the lobby, then the match) until it is
+deleted, the runtime sets the game's tick for it, and the player's own comes back after
+(`runtime/frame_rate.cpp`). That was 30, the console's rate, until 2026-12-04; it is 60 since,
+because a match at 30 felt slow beside the game at 60 offline (the player switch's camera, for
+one, moves once a step: it lasts the same 1.3 seconds at either rate, but at 30 it moves 30 times
+a second). The screen keeps the player's rate: at 30 each frame takes two steps, at full speed.
+The log says so when the player chose 30: `[game] gameplay steps at 60 a second while in an online
+session`. A machine that can't keep 60 steps a second falls behind, and a slow host slows the
+match for both. Games that step at different rates can't play each other: the session service
+only lets games of the same online revision meet (`kRevision`, 2 since the change;
+docs/online-protocol.md, "The way in"), and a friend code of the other kind says so.
+
+The client's rule also keeps it behind the host on purpose: the count of frames waiting is the word
+at `0x82B7E514`, and with two or three waiting it still plays only one. Once a hiccup has left two
+or more waiting, the client stays one or two frames (33 or 67 ms) behind for the rest of the match.
+On one machine with no network between the two games, two waited at every step, so the client
+played each frame 1/30 s after it arrived; over the relay between two homes the joining player said
+the match felt slow (its game kept 30 fps at full speed, and the host was 42 ms away). So the
+joining game takes two steps while two or three wait as well, and settles at none behind
+(`runtime/online/playback.cpp`). What that costs: a frame of the host's that comes late holds the
+match for a step, which a frame in reserve would have hidden, and the next step catches up. Two
+games on one PC, both at 60, held a step up to once a second that way. So after a step that found
+nothing waiting the joining game keeps 1/30 s of frames in reserve (one frame at 30 steps a
+second, two at 60; the game's rule keeps up to two), and tries none again after 30 seconds without
+a late frame: at most one held step every 30 seconds, and never more than 1/30 s behind (in the
+same test at 30 steps, a late frame about every 30 seconds kept the reserve on, and the client 25
+to 32 ms behind). `--online-catch-up 0` keeps the game's own rule.
+The game's step can't simply be told to take more: its loop pops a frame for each step whether one
+is there or not, and the pop ends the game (a write to address 0) when the count goes below none.
+So the runtime calls the step a second time, and each call takes its steps from the count as it is
+then. Every 30 seconds of a match the joining game's log has `[online] the host's frames waiting at
+each step` and how far behind that left it on average.
+
 ## The game's packets
 
 All match traffic is one UDP socket (below). A datagram is the console's VDP layout: a 16-bit
@@ -185,6 +225,11 @@ The game's types:
 
 The handler of each packet message and each game message is listed in #108.
 
+**The LAN proof, 2026-12-02** (order of work, step 2): two copies of the Title Update 2 build,
+started with `--online`, find each other through a local session service, by Quick Match or by a
+friend code, and play: pregame lobby, team select, coin toss, kickoff and downs, all traffic
+through the service's relay. See "The LAN proof".
+
 ## What the menus ask the system for
 
 From runs of the Title Update 2 build with the profile reported as signed in to LIVE (a local
@@ -218,14 +263,39 @@ listeners, the voice engine (`XHV2CreateEngine`), and a presence context
    public slots, no private ones, and it expects the session's ID, key and host address and a
    nonce back.
 5. `XNetQosListen` with a payload of 63 bytes (71 once the lobby is up) and 32000 bits per second.
-6. `XSessionJoinLocal` for its own player (not reached in the experiment: no session handle).
+6. `XSessionJoinLocal` for its own player.
 7. More contexts (the match's settings, presence "in a lobby"), `XamReadTileToTexture` (its
    gamer picture) and `XUserReadStats` (0x000B0021) for the lobby.
 8. From then on it reads the socket every frame.
 
-That is where the menus stop: the pregame lobby, "Players 1/2", waiting for a second machine. In
-the lobby, Invite Friends opens the friends screen (`XamShowFriendsUI`), Options changes stadium
+That is where one machine stops: the pregame lobby, "Players 1/2", waiting for a second machine.
+In the lobby, Invite Friends opens the friends screen (`XamShowFriendsUI`), Options changes stadium
 and settings and publishes the session again, and Leave Session asks first.
+
+**The machine that joins** (seen in the LAN proof), with a search that found a session:
+1. `XNetQosLookup` for each result, and from the answer the host's payload: the XUIDs of the host's
+   and the joined machines' players.
+2. It joins the first result after sorting by ping. The game mode and type it then publishes with
+   `XUserSetContextEx` are the ones in that search result's own contexts (`XSESSION_SEARCHRESULT`'s
+   context list), not the ones it searched with: a result without them ends in "remember to set
+   the user contexts X_CONTEXT_GAME_TYPE and X_CONTEXT_GAME_MODE", and the game deletes the session
+   it had started to make and returns to the menu.
+3. `XSessionCreate` without the host flag and with the result's session ID, key and host address:
+   the console's way of joining.
+4. A join request of 65 bytes on the socket, to the host's address from the result, port 1000. The
+   host answers with 65 or 66 bytes, and both sides then call `XSessionJoinLocal` for their own
+   player and `XSessionJoinRemote` for the other's. The host learns the other machine from where
+   the request came from, and asks `XNetInAddrToXnAddr` about it.
+5. The lobby shows "Players 2/2" on both. Each asks for the other's gamer picture
+   (`XamReadTileToTextureEx`, looked up by ordinal in `xam.xex`, with `XamParseGamerTileKey` and
+   `XamReadTileToTexture` as the older way) and stats (`XUserReadStats`, which fails here: won,
+   lost and rank show "-"), and whether the other is muted (`XMsgInProcessCall`, app 0xFC, message
+   0x0005800E).
+6. Each picks a side, then a team, then confirms; the host calls `XSessionStart` (so does the
+   other machine, on its own session object), publishes its QoS payload again, and the match loads.
+   A custom team (LT at team select swaps to the CUSTOM group) has its names checked first by
+   `XStringVerify`, 119 strings for one team, which the runtime answers as all fine
+   (`runtime/kernel/string_verify.cpp`): it is LIVE's string service, which isn't there.
 
 **The other choices:**
 - **Create Match** asks for the stadium, the time and weather and the match options, among them
@@ -235,7 +305,11 @@ and settings and publishes the session again, and Leave Session asks first.
   nothing found, offers to search again or to create a match. The game's own list of hosted
   games (`AvailableMatches.xui`, the Hosted Games table) is the screen for a search with
   results, so it is reachable, behind Custom Match, and a session service that answers the
-  search fills it. Not seen yet: the search here always came back empty.
+  search fills it. Seen 2026-12-02 with a second copy hosting: AVAILABLE MATCHES, a table with
+  HOST, RANK, QTR LENGTH and QOS, the lobby's game type, stadium and condition beside it, and
+  Join on A. The host's name is the result's `X_PROPERTY_GAMER_HOSTNAME` (0x40008109, a wide
+  string; `sub_826783E8` looks for it), the rest is from the host's QoS payload. View Gamer
+  Card (Y) is `XamShowGamerCardUIForXUID`.
 - **Ranked Match** is the same with game type 0 and flags 0x43F (arbitration added). Starting a
   ranked session runs the arbitration steps first (`sub_82672B48`: `XSessionArbitrationRegister`
   on the host, then on each client); starting a player match does not.
@@ -349,7 +423,9 @@ The relay:
 - each player connects out to it, and it forwards packets between the members of one session and
   to no one else; it never tells one member another's address
 - the traffic is encrypted and authenticated end to end between the players, so the relay passes
-  packets along and can neither read nor change them
+  packets along and can neither read nor change them. The players' keys reach each other through
+  the session service, so this holds against a relay machine and against anyone on the network,
+  not against the session service itself handing out false keys
 - size and rate limits per session
 
 With a relay there is nothing to set up between two players' networks: no rendezvous for hole
@@ -372,10 +448,11 @@ Three ways (decided 2026-12-01):
    online, which is why it comes first.
 2. **Quick match**, the original's menu option: the game asks who is hosting and joins, or hosts
    and waits. The service answers the question.
-3. **A "who's hosting" list** outside the game (a web page, the launcher, or the overlay: to
-   decide), showing open public sessions without any address. Joining from it starts the game
-   into that session by the same invite path. If the game's own Hosted Games table is reachable
-   in its menus (#109), the service fills it as well.
+3. **A "who's hosting" list**, in two places. In the game it is the game's own Hosted Games
+   table, behind Custom Match (#109): the service's search fills it, and Join is the game's.
+   Outside the game it is a web page that shows the open public sessions without any address,
+   each with its friend code: a player sees that someone is hosting before starting the game,
+   and joins from the game's table or with the code.
 
 ### Compatibility check
 
@@ -388,11 +465,189 @@ refused with a message saying which part differs.
   disc's build doesn't offer online play.
 - **The update's archive** (`PatchPackedOutputX360`), which holds the plays both sides select from.
 - **The mods folder.** A mod can replace plays, playbooks and other files a match is played from
-  (docs/modding.md), and the two sides would then not have the same play behind a number. To
-  decide: no online play with mods at all, or both sides compare a hash of what their mods folders
-  replace. Start with none.
+  (docs/modding.md), and the two sides would then not have the same play behind a number.
+  Decided 2026-12-02: no online play with mods to start with. A game with files in its mods
+  folder stays offline; comparing a hash of what the two sides' mods replace can come later.
 - **This project's release** is only shown, for bug reports: one side simulates (#108), so two
   releases, or Linux and Windows, don't have to compute the same thing.
+
+## The LAN proof
+
+Step 2 of the order of work, done 2026-12-02 on the Title Update 2 build: two copies on one
+computer (two Linux builds; the Windows build under Proton joining a Linux host), each started
+with `--online 127.0.0.1:PORT`, and `tools/session_service.py` between them.
+`scripts/online_test.sh` runs it both ways. By Quick Match: the first copy's search finds
+nothing and it hosts, the second's finds that session and joins. By friend code (`--code`): the
+first copy creates a private match, the second is started with its code. Either way they go
+through the lobby, team select and the coin toss to the kickoff and play downs, the host
+simulating and the other side sending its controller (#108).
+
+A whole match was played that way, by scripted button presses on both sides, with quarters of one
+minute: four quarters, overtime at 0-0, the final whistle, and from the lobby a second match. At
+the end the host's game writes statistics (`XSessionWriteStats`, twice; accepted and dropped: no
+leaderboards), calls `XSessionEnd` and saves. In those 23 minutes the relay passed 106,069
+packets, 5.7 MB, none larger than 1,192 bytes, and dropped none: about 80 packets and 4 KB a
+second for the two players together.
+
+People have played whole matches too: on 2026-12-03 two players in homes far apart played two
+through the project's session service, with one-minute quarters, to the end: 16 and 14 minutes,
+the relay passing about 9,500 packets a minute and dropping none while they played.
+
+What exists (`docs/online-protocol.md` has the protocol, docs/runtime.md the runtime's side):
+- **One UDP socket per game, connected to the service.** The game's own socket (VDP, port 1000)
+  is not a host socket at all: what the game sends on it goes into that connection, addressed to
+  a peer's virtual address, and what the relay passes on comes out of the game's `WSARecvFrom`.
+  The middleware's three debugging sockets stay connected to nothing.
+- **Virtual addresses.** The service gives each game a 10.x.y.z address when it connects. Every
+  `XNADDR`, every address the game sends to and every sender it sees is made from those; no
+  message of the service's carries a real address, and a test checks that.
+- **The session calls** (`runtime/kernel/xsession.cpp`): create (hosting or joining), search,
+  search by ID, join and leave (local and remote), modify, start, end, delete and get details, as
+  requests to the service, completed the way the console completes them (overlapped). QoS: the
+  host's payload is kept by the service, and a lookup returns it with a made-up ping of 30 ms.
+- **A pending call can be cancelled** (`XCancelOverlapped`): it completes as aborted, and the
+  reply, when it comes, writes nothing into memory the game may have freed.
+- **Sign-in**: with a connection to the service the profile counts as signed in to LIVE (state 2,
+  an online XUID made from this installation's identity file, the name the player chose), the
+  link is up, and the "connection established" notification is sent; when the service stops
+  answering, "connection lost".
+- **Friend codes.** Every hosted session, public or private (Create Match, Availability: private),
+  gets a six-character code from the service, which the host's log shows. A game started with
+  `--online-join CODE` asks the service which session that is and tells the game it accepted an
+  invitation to it (`XN_LIVE_INVITE_ACCEPTED`, then the game's `XInviteGetAcceptedInfo`): the
+  game's own invitation handler does the rest, from the title screen to the lobby, with no menu
+  in between. No search returns a private session. Where the host reads the code and where the
+  friend types it, other than the log and the command line, is #223's first open decision.
+- **What answers "no"**: voice (`XamVoiceCreate` fails, and the game goes on without a talker),
+  gamer pictures, stats, ranked sessions, and any module or function the game looks up by name
+  or ordinal.
+- **Not for the disc's build**, and not where the 4 GB after the guest's window could not be kept
+  inaccessible (#212): both say why in the log and stay offline.
+- **In every build, off until the player turns it on** (2026-12-05; before then only builds
+  configured with `-DBB_ONLINE=ON` had it, and the installer's builds passed OFF, while the
+  encryption and the rest of "Security" were not in place). `online=1` (RecompLauncher's Online
+  Play) connects to the project's service, `play.owmybackbreaker.com`, whose public key is built
+  in (`runtime/settings.h`, `kProjectServer`); `online_server` and `online_server_key` name
+  another. A build configured with `-DBB_ONLINE=OFF` answers `--online` and `online=1` with a
+  line that says so and opens no socket.
+- **Encrypted between a game and the service** (protocol version 2, 2026-12-02;
+  docs/online-protocol.md). The game is given the service's public key and believes nobody else;
+  each installation has a key of its own in `online_identity`, the handshake proves it holds it,
+  and the XUID is a hash of the public half, so nobody can claim another installation's. Every
+  packet after the handshake is sealed and numbered: one that was changed, made up or sent again
+  is dropped unread. A game has to prove its address before the service does any work for it. A
+  service can be told to take no game whose online code is older than a given revision
+  (addition 4 of threat 9). Run: both ways by `scripts/online_test.sh`, the Windows build's
+  handshake under Proton, and a wrong key, a missing key and a service that wants a newer game,
+  which each leave the game offline with a line that says why.
+- **The compatibility check** (the same day; "Compatibility check" above). A game's tag at the
+  service is a hash of its executable and of the update's archive, in two halves; sessions of
+  another tag are not found, a friend code for one says which half differs, and a game with
+  files in its mods folder stays offline with a line that says why. This project's release is
+  not part of it: the service's revision gate is what keeps old online code out.
+- **Friend codes on screen** (the same day; docs/runtime.md, "Online play"). The host presses the
+  lobby's Invite Friends (X): its game shows the code at the top of the picture and puts it on
+  the clipboard. The friend presses F2, or holds View and presses Y (since 2026-12-04; it was
+  the Guide button, which Steam takes too), types the code into the panel the game's own keyboard requests use, on a
+  keyboard or with the controller, and a notice says how it went. That works with the game
+  already running: the invitation reaches a game at its main menu the same way as one that was
+  started with the code. A code is six characters of 31 (887 million); after five wrong ones an
+  address waits between tries, 2 seconds doubling to ten minutes (docs/online-protocol.md).
+- **The online name** (2026-12-04; docs/runtime.md, "The online name"). The first online start
+  asks the player for the name other players see, in the same panel as a friend code, and
+  `settings.ini` keeps it. Until then, or after Cancel, the player is `Player` and four digits. A
+  name the service's word list refuses asks again, saying it isn't allowed. At the menus F3, or
+  View held with X pressed, changes it: the game connects again under the new name, which the
+  service checks as at the start. RecompLauncher gives a game no account name, so the game can't
+  take one from it.
+- **Sealed between the players** (the same day). The match traffic the service relays is sealed
+  by one game for the other with keys made from a key pair each game makes per connection; the
+  service passes the public halves between members of a session and holds no secret. A relay
+  can't read, change, make or repeat a match packet; what a game's packet handlers are given is
+  only what the other player's game sealed. The limit: the public keys come through the
+  service, so this guards against a relay and the network, not against the service itself
+  (docs/online-protocol.md, "The players' own keys"). Run against a relay that repeats every
+  match packet, changes one in seven and adds its own (`scripts/online_test.sh --tamper`): both
+  games drop all of it and the match goes on.
+
+- **The "who's hosting" list** (the same day). In the game: Custom Match, Search, and the game's
+  own Hosted Games table lists the open public matches of the same game with their hosts' names
+  (the service now sends a host's name with each session, and the runtime hands it to the game
+  as the property its table reads); A joins. View Gamer Card there says that there are none.
+  Outside the game: the service writes the list to a file every five seconds (`--list-file`),
+  and `tools/hosting_page` is a page that shows it: host's name, players, how long, friend
+  code. The file has no address, XUID, session id or key in it, nothing of a private match, and
+  of a match being played only that there is one. Run: `scripts/online_test.sh --list` (the
+  first copy is listed in the file, the second finds it in the table and joins, and they play),
+  and the page in a browser with a made-up list. Not done: the page is not hosted anywhere (the
+  public service isn't either), and a name on it is whatever its player typed.
+- **Matchmaking can be switched off** at the service (`--no-matchmaking`): no search finds a
+  match and the list is empty, so nobody meets a stranger, and friend codes go on working. For
+  the day a hole in the game's own network code is known and not yet fixed.
+
+- **A measured ping** (the same day; docs/online-protocol.md, "The round trip"). The service
+  times each game (a token in every pong, sent straight back), and a lookup of a session is told
+  the asker's round trip and the host's added up: the delay between the two players through the
+  relay. The game's table draws its QOS bars from it: three green at a few milliseconds, two
+  yellow at 180, one red at 450 (seen by having a test service report those numbers). Measured for real: two copies
+  on one computer get 0 ms, and with a proxy between them and the service that holds every
+  packet for 40 ms in each direction, 160 ms, which is the sum it should be. A game can make
+  itself look slower, not faster.
+- **The service, hardened as far as code goes** (the same day; docs/online-protocol.md, the
+  limits and "A public instance"). One address can't fill it (8 games, 4 unfinished handshakes),
+  handshakes from everyone together have a rate so that a crowd can't take the processor from
+  the matches being played, it refuses to run as root or with a key others can read, logs a
+  line of numbers a minute to watch it by, and three tests throw made-up packets at it. With it
+  come a systemd unit that shuts it in, firewall rules and a web server's configuration for the
+  list's page.
+
+What it does not have yet, all of it step 3:
+- **A public instance.** Where it runs, who has access, what it may cost and what is published
+  about the data it holds are the maintainer's to decide (#223, "To decide"). It is still one
+  Python process: a flood large enough stops online play while it lasts, and gives nobody
+  anything else.
+- **Names** are whatever a player typed, in the table and on the list's page: no filter, no
+  reporting, no blocking yet (#223, "To decide").
+
+What the game does by itself when things go wrong, as run:
+- **The other player's game disappears in a match** (it was ended, no goodbye): the host's game
+  notices by itself within about fifteen seconds, takes the player out of its session (`XSessionLeaveRemote`), ends and
+  deletes the session and returns to the menus. The service forgets a silent game after 20
+  seconds.
+- **The service stops answering**: after 10 seconds the runtime tells the game the connection is
+  lost, and both games show "The connection to Xbox LIVE has been lost. You are being returned to
+  the title screen".
+- **Ranked Match**: a session with the arbitration flag is refused at `XSessionCreate`, and the
+  game shows "Failed to host session" and stays in the menu.
+
+Decided 2026-12-02 (the maintainer, on the condition that each is done securely; see threat 9
+under "Security" for what that condition adds):
+- **One UDP protocol for the requests and the relay**, not HTTPS as this document first said
+  (unless the encryption chosen below is TLS over TCP). The
+  game then holds no TLS stack, HTTP client or certificate store, and has one socket, opened
+  before the game starts, so the sandbox (#213) can forbid every new socket. The service's key is
+  pinned in the build. The "who's hosting" list gets its own read-only HTTPS endpoint, on the
+  service's side only.
+- **Encryption: a Noise handshake** (decided the same day, after TLS was weighed: "go with
+  Noise"). TLS would have replaced only the handshake with the service, at the price of a large
+  library with a certificate parser inside the game and a second socket for the sandbox; the
+  sealing of each UDP packet and the players' own keys would have been this project's code either
+  way. The handshake is `Noise_IK_25519_ChaChaPoly_BLAKE2b` unchanged (WireGuard's pattern), on
+  Monocypher in the game. The maintainer's concern that Monocypher's last outside audit is from
+  2020 (libsodium's is from 2017) is answered by not relying on it: the vendored copy is held to
+  the RFCs' vectors and Project Wycheproof's in every CI run, only three primitives of it are
+  used, behind one file (`runtime/online/crypto.cpp`) that another library could replace, and
+  the service computes the same handshake with OpenSSL, so each connection checks one against
+  the other. **Built** (docs/online-protocol.md, version 2): between a game and the service, and
+  between the two players through the relay, with keys the relay doesn't have.
+- **The service stays in Python** while the protocol changes, with one package for the ciphers;
+  a rewrite (Go) is decided with the hosting. Never C++: it faces the internet.
+- **Settings**: `online` (off unless the player turns it on, since on means every start contacts
+  the service), `online_name`, `online_server` and the server's key, so a group can run its own.
+  The flags stay for tests. All four exist (docs/runtime.md): the key is `online_server_key`.
+- **Friend codes**: the host's lobby button "Invite Friends" shows the code and copies it; the
+  friend types it in the overlay with the on-screen keyboard, so a controller is enough. Every
+  hosted match gets a code, public ones too. A launcher field or a join link comes with the list.
 
 ## Security
 
@@ -482,17 +737,120 @@ the files in its mounts (saves, cache), and use its socket. So the socket layer 
 reach the session's peers and the session service and nothing else, whatever address the guest
 asks for; otherwise the game could be used to reach other computers on the player's network.
 
-Defense in depth (#213): run the game in a sandbox that allows only the game directory, its saves,
-the GPU, audio, input and its one network socket. On Linux, Landlock and seccomp applied by the
-game to itself, or a bubblewrap / Flatpak wrapper; on Windows, an AppContainer or a restricted
-token with a job object. Which, and what the game does where none can be set up, is decided in
-the issue. Then even a full takeover can't read the rest of the home directory.
+Defense in depth (#213): the game runs in a sandbox while online play is on, so that even a full
+takeover can't read the rest of the home folder, start a program or reach other computers.
+
+#### The sandbox (#213)
+
+Every start, offline too: what a game taken over online writes (saves, settings, the caches) is
+read by the next start, and an offline start outside the sandbox would undo it (the maintainer,
+2026-12-03; it was online only before). Where it can't be set up, the game goes on with a warning in
+the log, and online on the screen too. Offline the steps come at the same point of the start, and
+the network rules are simply that there is none. `runtime/sandbox.cpp` (Linux),
+`runtime/sandbox_windows.cpp`.
+
+**Linux**, applied by the game to itself, so it works the same from the AppImage, an installed
+game, Steam or the Steam Deck. Two steps:
+
+1. Once online play has its socket to the session service and before anything is read from it,
+   and before the runtime starts its own threads:
+   - **Files** (Landlock). Read: the game's files, the update, the system's libraries, drivers and
+     their settings (`/usr`, `/etc`, `/sys`, ...) and the libraries the installed Vulkan layers name
+     (the Steam overlay's, MangoHud), each file alone, and the player's folder. Read and write only
+     where the game writes: saves, logs, achievements, screenshots, captures, the settings file, the
+     game's shader cache and the drivers' own. Not `install` (the installer puts the program and
+     the game's files there) nor `mods` (a file there replaces the disc's at every later start), nor
+     a new folder beside them. `--audio-dump`'s file is allowed alone.
+     Devices: the GPU, sound, `/dev/input` and the controllers plugged in at start (`hidraw`); not
+     `/dev` as a whole, since `/dev/uinput` would let a program type into other windows. The rest of
+     the home folder can't be read, listed or written. No rule is given for anything that holds the
+     home folder, whatever a link leads to (Fedora's `/run/host` is `/`).
+   - **Network** (Landlock): no TCP from version 4 of Landlock; from version 10, UDP only to the
+     address the game's socket was connected to. Offline there is no socket, and none can be made.
+   - **System calls** (seccomp, every thread): no starting a program (`execve`, `fork`, a `clone`
+     that isn't a thread), no new internet sockets nor local datagram ones, no `sendto` to an
+     address, no debugging or reading another process, no handle on one (`pidfd_open`), no
+     signals but plain ones to itself (`kill` and `tgkill` name its own process; none whose details
+     the sender writes, `rt_sigqueueinfo`, which could pass for a fault), no listening socket, no
+     mounts, namespaces, kernel modules, BPF, `io_uring` or `userfaultfd`. A refused call fails
+     with `EPERM` (not a signal: libraries make some calls with every signal blocked, and a
+     blocked signal from the filter ends the process).
+   - **D-Bus**: the game is pointed at no bus. The session bus can start programs outside any
+     sandbox (the service manager is on it), so SDL goes without it: the screen saver is no longer
+     held off that way (Wayland's own way still works).
+2. Once the first frame is on the screen, when the window, audio and the GPU's swapchain have
+   connected: no new local sockets or connections, and nothing bound.
+
+On a kernel that can't add running threads to Landlock, threads started earlier are outside the
+file rules: the runtime's own start after step 1, and the log's mirror, which runs from the first
+line, adds itself. What each kernel has, and what the log says, is in the `[sandbox]` lines:
+
+| Landlock version | Linux | adds |
+|---|---|---|
+| 1 | 5.13 | files |
+| 2, 3 | 5.19, 6.2 | renames between folders, truncating |
+| 4 | 6.7 | TCP |
+| 5 | 6.10 | devices' controls (`ioctl`) |
+| 6 | 6.12 | no signals to other processes (the system call filter refuses them on any kernel) |
+| 8 | later | adding the threads already running |
+| 9 | later | local sockets by path (until step 2) |
+| 10 | later | UDP |
+
+**Windows**, applied by the game to itself too, with nothing that needs an administrator:
+
+1. Before the first packet: a job object the game puts itself in, whose handle it closes, so nothing
+   can loosen it. It starts no other program, can't read the clipboard (it can still write it: a
+   notice can copy a friend code), change the display's mode or the system's settings, switch
+   desktops or log the user off. No DLL is loaded from a network share or from a file labelled
+   Low, so after step 2 not from one the game wrote. A game started from Steam is in a job
+   already, and Windows puts a process in a second job only if that one sets no limits on the
+   clipboard and the desktop: there the job only keeps other programs from starting, and the log
+   says so (`started in a job already (by steam.exe)`).
+2. Once the first frame is on the screen: the game labels the folders it writes in Low (saves,
+   logs, achievements, screenshots, captures, the shader cache, `settings.ini`; not the player's
+   folder as a whole, which holds `install` and `mods`) and lowers its own integrity level to Low. Windows then refuses
+   it writing anywhere else, the user's registry, opening other programs' processes and sending
+   their windows messages or input. If a folder can't be labelled, the game stays as it is (saves
+   would fail otherwise) and warns. The pipeline cache (`pipelines.bin`) moved into the `spirv`
+   folder for this, since the player's folder isn't writable as a whole.
+
+What it does not cover:
+- **Windows: reading the user's files, and the network.** A game taken over can read what the
+  user can and send to any address, the home network's included. Only an AppContainer stops both
+  (the game would start itself again inside one, with its folders given to it); it is next, once
+  it is known which drivers, controllers and overlays work inside one. Limiting which addresses
+  it sends to needs an administrator either way. The labelled folders stay Low, so other
+  low-integrity programs can write in them too.
+- Before Landlock version 10, UDP: a game taken over can still send over its one socket to any
+  address, with `sendmsg` or by connecting it again, whose addresses a system call filter can't
+  read. Before version 4, TCP to anywhere the same way, over that socket's copy.
+- Before step 2, connections to local sockets: by path from Landlock version 9 only to the window,
+  audio and launcher, before that to any (the buses among them); in the abstract namespace to any,
+  on every kernel, and no file permission guards a name there. An X server may listen on nothing
+  else (gamescope's), and the X library (every released libxcb) tries the abstract name first and
+  doesn't fall back to the path when it is refused, so the window would not open. No match traffic arrives before
+  step 2 (a session is joined through the menus); what is read before it is the game's own files
+  and the caches (the pipeline cache is handed to the GPU's driver as the game starts).
+- Harmless, as far as is known: a pair of connected local sockets (`socketpair`), a name in the
+  abstract namespace bound but not listened on, and a socket for the kernel's device notices, which
+  only the kernel can send on.
+- What the game is already connected to: the window system (on an X11 desktop, a program with a
+  connection to it can type into other windows; Wayland doesn't let it), the audio server (it can
+  record) and RecompLauncher.
+- What it is allowed: saves, settings and the caches can be changed, and the next start reads them
+  (inside the sandbox too); the system's files that anyone can read.
+- Without D-Bus, on any start: the screen saver isn't held off that way (Wayland's own way and
+  gamescope still work), and input methods that run over D-Bus (IBus, Fcitx) don't reach the game's
+  text entry; typing plain letters works.
+
+`--sandbox-check` makes the game act as one taken over would and log what stopped each step;
+`--no-sandbox` turns it off, to find out whether it is what breaks something (docs/testing.md).
 
 ### 2. Strangers injecting packets
 
 The runtime puts back what XNet provided. Only peers the session service admitted can talk to a
-session. Each gets a per-session key, and every packet is encrypted and authenticated (libsodium
-or the Noise protocol, for example). Anything else is dropped before the game sees it. Packet
+session. Each gets a per-session key, and every packet is encrypted and authenticated (which
+protocol and library is open: "The LAN proof"). Anything else is dropped before the game sees it. Packet
 sizes are capped as on the console, and rates are limited. This doesn't protect against a
 malicious player inside your own session, so threat 1 still needs fixing.
 
@@ -505,7 +863,7 @@ With direct peer-to-peer, the players in a session would see each other's IP add
 denial-of-service attack on a home connection and a rough location. So there is none (decided
 2026-12-01): match traffic goes through the project's relay, a player's computer only ever
 connects to the service, and no player learns another's address. The service sees everyone's. It
-keeps as little as it can, briefly, and says what it keeps.
+keeps as little as it can, briefly, and says what it keeps (docs/privacy.md).
 
 ### 4. Opening the router
 
@@ -517,13 +875,16 @@ own) and no hole punching.
 
 The project runs it (decided 2026-12-01), which means someone pays for it, watches it and answers
 for it, and it faces the internet. With the relay, online play depends on it being up.
-- HTTPS only, rate limits per IP, size limits on everything it stores
+- one encrypted UDP protocol for the game (decided 2026-12-02, "The LAN proof"; this said HTTPS
+  before, and TLS for the requests is one of the three ways still open there) and HTTPS for the
+  list's page only; rate limits per IP, size limits on everything it
+  stores
 - player names and session descriptions are free text: a word filter (the game asks for string
   verification anyway) and a way to report abuse
 - store the minimum (IP, session properties, heartbeat) and keep logs briefly; a public instance
   has privacy obligations (GDPR for EU players)
-- whether the server address stays a setting in `settings.ini`, so that a group can run its own
-  when the project's is down or gone, is still to decide (#223; proposed: yes)
+- the server's address and key are settings in `settings.ini` (decided 2026-12-02), so that a
+  group can run its own when the project's is down or gone
 - it's the project's own service: no Microsoft or Xbox LIVE names or logos, and it never connects
   to Microsoft's servers
 
@@ -546,6 +907,102 @@ Each player needs their own copy of the game (the build needs their disc), and t
 no game content. The game's menus say "Xbox LIVE"; that's the game's own text and stays. The
 service and the project's own UI don't use Microsoft's names or logos.
 
+### 9. Attackers with AI tools
+
+Raised by the maintainer on 2026-12-02. What it changes is cost: reading a 2010 game's packet
+code, writing a fuzzer for it, reading this project's source and every fix it publishes, and
+running many made-up players at once are all cheap now. So assume that every mistake in the
+game's packet handling will be found by someone, that a published fix tells them where it was,
+and that whoever joins a public match may be a program. The rest of this section already
+assumes a hostile peer; these are the additions (agreed 2026-12-02, not yet built):
+- **The only hostile bytes the game reads are match packets from a player in its own session.**
+  The game talks to the pinned service and to nothing else, and what the relay passes on is
+  accepted only with the session's key. That is the whole surface, and it stays that way.
+- **A validator in front of the game**, not only fixes for what the fuzzing finds (#214): for
+  each packet type and game message, the sizes and ranges a real game produces, checked in the
+  runtime before the game's handler sees the packet, and everything unknown dropped. Finding
+  every bug in the game's code can't be finished; saying what a valid packet is can.
+- **The same tools first, on our side**: an adversarial read of every handler #108 lists, of the
+  imports a hijacked game could call and of the runtime's own online code, before strangers can
+  meet. Fuzzing covers the imports and the online client as well as the game's handlers.
+- **Strangers last.** Friend codes come first: a player then only meets someone they gave a code
+  to. Quick match and the list stay switched off at the service until the sandbox (#213) is done
+  and the ban list and the reports the service can check work (decided 2026-12-03; see 10).
+- **A minimum version at the service.** A game says which release it is, and the service refuses
+  one with a known hole, with a message to update. A modified game can lie; an honest player with
+  an old one is kept out of reach. The service can also switch matchmaking off altogether.
+- **Fixes before details.** A private way to report (SECURITY.md, GitHub's private reports); a
+  hole is fixed, released and made the minimum version before what it was is written down
+  anywhere public. The game's own bugs are also the console's and Xenia netplay's.
+- **Programs as players**: limits per address on new games, sessions joined and codes tried, with
+  a wait that grows on wrong codes; a game that the validator catches sending bad packets is
+  reported to the service, and the report goes to a person (10).
+- **Build hardening** for the runtime and the game on both systems (stack protection, hardened
+  library checks, position-independent code, control-flow checks where the compilers have them).
+- **The service** stays small and in a memory-safe language, parses fixed binary records only,
+  keeps nothing on disk but its key and what moderation needs (10), and runs alone and
+  unprivileged. A flood can still take it down: that costs play, not anyone's computer or
+  address.
+
+What this does not give: a proof. It is layers: keep strangers out, check before the game
+parses, contain what gets through (the guest's window, the checks of #210 to #213, the sandbox),
+and close a hole for everyone on the day it is known. Cheating is not prevented at all: the host
+simulates the match, which is why there are no ranked matches.
+
+### 10. Moderation
+
+Whoever plays with strangers can meet someone who means harm, and on a service anyone can join,
+someone who was sent away can come back under a new name. Decided by the maintainer on
+2026-12-03:
+- **No outside accounts**, at least for now: the community is small. Players who want to find
+  each other do it on a Discord server and play by friend code. A game's identity stays its own
+  key (`online_identity`), with nothing linking it to a person.
+- **Quick Match is not held back for new players.** Not everyone will use the Discord, so a new
+  installation gets no waiting period and no number of matches to play before it can meet
+  strangers. To make a new identity cost something, the plan is a one-time proof of work when
+  the game first connects (memory-hard, so a graphics card doesn't make it cheap) and a limit on
+  new identities from one range of addresses. Neither is built yet.
+- **Bans are kept by the service**, never by the game. The service reads a ban list
+  (`--ban-file`, written with `tools/ban.py`; docs/online-protocol.md, "Bans"). A ban names a
+  game by a 128-bit hash of its key, not by its XUID, and covers either matches with strangers
+  (Quick Match and the list, in both directions; friend codes still work) or the whole service.
+  A game is told which, and for how long, in its own log. **Built 2026-12-03.**
+- **Names**: the service refuses a name with a word on its list (`--names-file`, kept on the
+  server, not in the repository), and a ban can hide a name instead of sending its game away:
+  others see `Player` and four digits, and its player is told on the screen
+  (docs/online-protocol.md, "Names"). A reported name is hidden by a maintainer, like every
+  other report. **Built 2026-12-04.**
+- **The service may keep what moderation needs on disk**: the ban list, and what the limit per
+  network needs. **New installations, built 2026-12-04**: a new identity plays friends by friend
+  code at once and strangers once it has solved a puzzle (Argon2id, about a minute of one core,
+  once, in the background while its player is in the menus); at most 5 new installations a week
+  are let in from one network (/24, /56), and a network a banned installation came from lets in
+  no new one for 30 days (docs/online-protocol.md, "New installations"). The service keeps the
+  identities it let in, and a network for a week (30 days for a closed one). The privacy
+  statement (docs/privacy.md) says so.
+- **No report bans anyone by itself.** A report the service can check (the game's runtime saw
+  a datagram that opened with the players' key and failed its checks, and the relay's short
+  record shows the other player sent it) is flagged for review the same as one it can't check
+  (a crash, a name, how someone played). A maintainer reviews every flagged report before there
+  is a ban. **Built 2026-12-04**: the runtime reports such a datagram by itself, and the game's
+  Player Review asks the player what happened (docs/online-protocol.md, "Reports"); the service
+  keeps both in `--reports-file`, and `tools/reports.py` reads them. **A report after a crash,
+  built 2026-12-04**: a game that crashes in a match with another player leaves a note, and its
+  next start asks the player whether to report it (most crashes are the game's own bugs, so it
+  is never sent unasked). The service checks only that the two played that match: it remembers
+  each installation's last 8 matches for a day, in memory, for this. **Report notices, built
+  2026-12-04**: each report kept puts a line in the moderators' Discord channel (its kind and
+  whom it is about, nothing the player wrote), so nobody has to watch the server for them.
+  **Reporting a player who left, built 2026-12-04**: the game's Player Review is on the results
+  screen of a whole match only, and a match the other player leaves goes back to the menus
+  without it (the maintainer's test with the Steam Deck). At the menus, View held with B pressed
+  (F4) reports the other player this game was last in a session with, and a notice (MATCH OVER)
+  says so when a match ends or the other player is gone from it: the console's Recent Players,
+  one deep.
+- **Quick Match and the list open** only when the ban list and these reports work, and after
+  the sandbox (#213). Until then a public instance runs with `--no-matchmaking`, as
+  `packaging/service` does: friend codes only.
+
 ## Order of work
 
 All of it waits until the game is complete offline. The issues carry the label
@@ -566,29 +1023,33 @@ All of it waits until the game is complete offline. The issues carry the label
    (#211). The sandbox (#213) and the fuzzing of the game's packet handlers (#214, which needs
    #108's result) come before step 3: the LAN proof can run without them, play with strangers
    can't.
-2. **LAN proof**: two instances on one machine or LAN, a local session service, plain sockets, the
-   signed-in state. Goal: from the Xbox LIVE menu to a pregame lobby, then a kickoff.
+2. **LAN proof**, done 2026-12-02 ("The LAN proof"): two instances on one machine, a local
+   session service, plain sockets, the signed-in state. From the Xbox LIVE menu to a pregame
+   lobby, then a kickoff and downs; a Windows copy (under Proton) against a Linux host as well.
+   Two computers on one network and a copy on Windows itself are still to be tried.
 3. **Internet play** (#223): the project's session service and relay, encryption end to end,
    friend codes, quick match, the compatibility check. The sandbox (#213) and the fuzzing (#214)
    come before a public instance.
-4. **The "who's hosting" list**, and the game's own Hosted Games table if its menus reach it.
+4. **The "who's hosting" list**: the game's own Hosted Games table, and a web page (built; the
+   page is hosted with the public service).
 5. **Later, if at all**: voice, stats and leaderboards (unverified), friends.
 
 ## Open questions
 
 1. Is in-match play host-authoritative or lockstep? Answered (#108): host-authoritative. The
    host simulates and sends state, the client sends its controllers. Linux against Windows and
-   two releases of this project can play each other as far as the model goes; two instances
-   playing a match is still to be shown (the LAN proof).
+   two releases of this project can play each other as far as the model goes. Two instances
+   on Linux have played downs against each other, and so have the Windows build (run under
+   Proton) and a Linux host (the LAN proof).
 2. Which ports and socket types does the game ask for? Answered (#109): one UDP socket with the
    VDP protocol (254) on port 1000 for the match, and nothing else of its own. The three TCP
    sockets it also opens are the middleware's debugging tools ("Where the game sends").
 3. Does starting a player match need arbitration or a stats session, or only ranked? Narrowed
    (#109): arbitration is for ranked only, in the session's flags (0x43F against 0x42F) and in
    the steps that start it. Stats are asked for in both kinds of session (the flag is set, and
-   the lobby reads stats), and the game's code that posts stats when a match ends has a case
-   for standard games as well as ranked ones; whether a finished player match does write them
-   needs two instances. The service can accept such a write and drop it.
+   the lobby reads stats), and a finished player match does write them (seen in the LAN
+   proof: `XSessionWriteStats` twice, then `XSessionEnd`). The runtime accepts the write and
+   drops it.
 4. How good can latency get? Reviews criticized the original online play, so the best case may be
    "as it was in 2010".
 5. Did a title update change the network code? Partly answered: Title Update 2 has another set of
@@ -600,9 +1061,11 @@ All of it waits until the game is complete offline. The issues carry the label
    that hides players' addresses from each other. What is still open about it is in #223: where
    a code is entered and the list shown, where the relay runs, whether the server address stays
    a setting, and how it is hosted and watched.
-7. Which sandbox on Windows, and what happens where none can be set up: no online play, or a
-   warning (#213)?
-8. Mods online: none at all, or the same on both sides ("Compatibility check")?
+7. Which sandbox on Windows (#213)? Where none can be set up, online play goes on with a warning
+   (answered 2026-12-03). A job object and low integrity for now ("The sandbox (#213)"); an
+   AppContainer next.
+8. Mods online: none at all, or the same on both sides ("Compatibility check")? Answered
+   2026-12-02: none to start with.
 
 ## Sources
 

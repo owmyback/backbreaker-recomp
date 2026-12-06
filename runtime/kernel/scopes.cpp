@@ -7,10 +7,23 @@
 #include "kernel.h"
 #include "../memory.h"
 
+#include <atomic>
 #include <cstdio>
+
+namespace
+{
+    std::atomic<bool> g_gameLog{false};
+}
+
+namespace kernel
+{
+    void setGameLog(bool on) { g_gameLog = on; }
+}
 
 PPC_FUNC(sub_824972A8)
 {
+    if (g_gameLog.load(std::memory_order_relaxed))
+        kernel::printGameLog(ctx);
     if (auto* t = kernel::currentThread())
         t->scopes[t->scopePos++ % 16] = ctx.r4.u32;
 }

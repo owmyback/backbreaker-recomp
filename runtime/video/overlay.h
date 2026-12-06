@@ -5,7 +5,10 @@
 // Guide's. Also the fps readout (show_fps, #146): the game's own frames a second and speed. And
 // the text-entry panel, which stands in for the console's on-screen keyboard when the game asks
 // for it (XamShowKeyboardUI: a custom team's name, city and abbreviation): text typed on a
-// keyboard or picked from a grid of keys with the controller (text_entry.h).
+// keyboard or picked from a grid of keys with the controller (text_entry.h). For online play
+// (roadmap phase 12) the same panel takes a friend code (F2, View held with Y pressed, or Y in
+// the list; not during a match), and short notices from the runtime show at the top: the host's friend code when
+// the lobby's Invite Friends is pressed, and how joining by a code went.
 //
 // Everything here runs on the presenter thread (window events, controller presses, the present
 // path). Drawing happens on the CPU (SDL's software renderer and its built-in 8x8 font, icons
@@ -54,6 +57,9 @@ namespace overlay
     // --overlay-preview: draws the list and a pop-up over a grey backdrop into a PNG, with no
     // window or GPU. Needs the achievements loaded (kernel::initAchievements). `detail`
     // (--overlay-preview-detail): with the achievement with the longest text open in full.
-    // `keyboard` (--overlay-preview-keyboard): the text-entry panel instead.
-    bool writePreview(const char* path, uint32_t width, uint32_t height, bool detail = false, bool keyboard = false);
+    // `keyboard` (--overlay-preview-keyboard): the text-entry panel instead. `friendCode`
+    // (--overlay-preview-friend-code): the notice the host sees with its code, and the panel a
+    // friend types one into.
+    bool writePreview(const char* path, uint32_t width, uint32_t height, bool detail = false, bool keyboard = false,
+                      bool friendCode = false);
 }

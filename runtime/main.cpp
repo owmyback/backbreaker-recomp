@@ -3,6 +3,12 @@
 #include <ppc_context.h>
 
 #include "kernel/kernel.h"
+#include "online/capture.h"
+#include "online/crash_note.h"
+#include "online/game_tag.h"
+#include "online/online.h"
+#include "online/playback.h"
+#include "online/record.h"
 #include "kernel/objects.h"
 #include "gpu/gpu.h"
 #include "apu/apu.h"
@@ -23,6 +29,7 @@
 #include "log_file.h"
 #include "paths.h"
 #include "run_info.h"
+#include "sandbox.h"
 #include "settings.h"
 #include "timing_reports.h"
 #include "ppc_hooks.h"
@@ -59,10 +66,28 @@ namespace
     // what the log file's copies haven't sent it yet (log_file.h), since _exit follows.
     void printExitSummary()
     {
+        online::goodbye(); // first: the other player's game hears of it while this one still prints
+        online::record::stop();
         kernel::printSummary();
         apu::printAudioSummary();
         vkctx::logValidationSummary();
         log_file::drain();
+    }
+
+    // A crash in a match with another player leaves a note for the next start, which asks the
+    // player whether to report it (online/crash_note.h): what it was, where in the game, and the
+    // build. First thing in a crash handler, so the note is there even if the rest goes wrong.
+    // `fault`: the address a fault was at, or 0.
+    void noteOnlineCrash(const char* what, uintptr_t fault)
+    {
+        char where[32] = "", lr[32] = " (not on a game thread)";
+        if (fault && mem::isGuest((void*)fault)) std::snprintf(where, sizeof where, " at guest %08X", uint32_t(fault - (uintptr_t)mem::base));
+        else if (fault) std::snprintf(where, sizeof where, " at a host address");
+        if (kernel::Thread* th = kernel::currentThreadObject(); th && th->ctx) std::snprintf(lr, sizeof lr, " (lr %08X)", uint32_t(th->ctx->lr));
+        char text[160];
+        std::snprintf(text, sizeof text, "%s%s%s, build %s", what, where, lr, build_id::revision());
+        if (online::crash_note::write(text))
+            std::fprintf(stderr, "[online] the game crashed in a match with another player: the next start asks whether to report it\n");
     }
 
     // The crash report's guest part: the crashing guest thread's registers, scopes and trace
@@ -90,6 +115,9 @@ namespace
     // --timeout, kill and Ctrl+C all end a run with this report, then the process
     void endRun(const char* banner, int code)
     {
+        // Before the threads' lines, which take a while: Steam closes a game with SIGINT and kills
+        // it soon after, and the Deck's goodbye never went out (the service waited out 20 s)
+        online::goodbye();
         std::fprintf(stderr, "\n==== %s ====\n", banner);
         for (kernel::GuestThread* t : kernel::allThreads())
         {
@@ -122,6 +150,11 @@ namespace
         if (crashing.exchange(true))
             for (;;) Sleep(INFINITE);
         const EXCEPTION_RECORD* r = e->ExceptionRecord;
+        {
+            char what[32];
+            std::snprintf(what, sizeof what, "exception %08lX", r->ExceptionCode);
+            noteOnlineCrash(what, r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 ? r->ExceptionInformation[1] : 0);
+        }
         std::fprintf(stderr, "\n==== exception 0x%08lX ====\n", r->ExceptionCode);
         if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
         {
@@ -161,6 +194,8 @@ namespace
         SetConsoleCtrlHandler(consoleCtrl, TRUE);
     }
 
+    void startEndSignalWatcher() {}
+
     void startTimeout(int seconds)
     {
         std::thread([seconds] {
@@ -188,6 +223,9 @@ namespace
             for (;;) pause();
         auto* uc = (ucontext_t*)uctx;
         uintptr_t fault = (uintptr_t)si->si_addr;
+        noteOnlineCrash(sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL" : sig == SIGFPE ? "SIGFPE"
+                        : sig == SIGTRAP ? "SIGTRAP" : "SIGABRT",
+                        (sig == SIGSEGV || sig == SIGBUS) && si->si_code > 0 ? fault : 0); // > 0: a fault, not kill(1)
         uintptr_t rip = uc->uc_mcontext.gregs[REG_RIP];
         std::fprintf(stderr, "\n==== %s ====\n", strsignal(sig));
         if (mem::isGuest((void*)fault))
@@ -253,11 +291,25 @@ namespace
         sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
         for (int sig : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT })
             sigaction(sig, &sa, nullptr);
-        std::thread(endSignalWatcher).detach();
     }
+
+    // Started once the game has its sandbox (sandbox.h): a thread that exists before it would be
+    // outside its file rules on kernels that can't add running threads. Until then a Ctrl+C or a
+    // kill waits, blocked, and is taken when the watcher starts.
+    void startEndSignalWatcher() { std::thread(endSignalWatcher).detach(); }
 
     void startTimeout(int seconds) { alarm(unsigned(seconds)); }
 #endif
+
+    // Whether a folder holds any file at all, however deep
+    bool hasFiles(const std::string& folder)
+    {
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec))
+            if (!it->is_directory(ec)) return true;
+        return false;
+    }
 
     void loadImage(const std::string& path)
     {
@@ -276,6 +328,9 @@ namespace
     // and who made it, and ends the game
     [[noreturn]] void reportBadIndirectCall(const PPCContext& ctx, uint32_t target, const char* why)
     {
+        char what[64];
+        std::snprintf(what, sizeof what, "indirect call to guest %08X", target);
+        noteOnlineCrash(what, 0);
         std::fprintf(stderr, "\n==== indirect call to guest %08X: %s (caller lr %08X) ====\n", target, why, uint32_t(ctx.lr));
         kernel::GuestThread* gt = kernel::currentThread();
         kernel::printScopes(gt);
@@ -392,8 +447,13 @@ int main(int argc, char** argv)
     settings::MemoryExport exportArg = settings::MemoryExport::Auto; // --memory-export auto|import|staging (#185)
     bool haveExportArg = false;
     std::string overlayPreview;
-    bool overlayPreviewDetail = false, overlayPreviewKeyboard = false;
+    bool overlayPreviewDetail = false, overlayPreviewKeyboard = false, overlayPreviewFriendCode = false;
     std::string audioDump;
+    std::string fuzzCapture; // --fuzz-capture's FILE[@SECONDS]
+    std::string onlineServer, onlineName, onlineJoin, onlineKey; // --online, --online-name, --online-join, --online-key (roadmap phase 12)
+    bool onlineRecord = false; // --online-record
+    bool sandboxOff = false, sandboxCheck = false; // --no-sandbox, --sandbox-check (#213)
+    int sandboxAbi = 0;                            // --sandbox-abi N (#213, tests)
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -410,6 +470,31 @@ int main(int argc, char** argv)
             pathOptions.dataDir = argv[++i]; // the game's files (disc/, extracted/); player files go to the per-user folders
         else if (a == "--user-dir" && i + 1 < argc)
             pathOptions.userDir = argv[++i]; // all of the player's files (settings, saves, screenshots, ...) in one directory
+        else if (a == "--online" && i + 1 < argc)
+            onlineServer = argv[++i]; // the session service, host or host:port: turns online play on
+        else if (a == "--online-name" && i + 1 < argc)
+            onlineName = argv[++i]; // the name other players see
+        else if (a == "--online-key" && i + 1 < argc)
+            onlineKey = argv[++i]; // the session service's public key, as it prints it
+        else if (a == "--online-join" && i + 1 < argc)
+            onlineJoin = argv[++i]; // a friend code: join that session once the game is up
+        else if (a == "--online-catch-up" && i + 1 < argc && (std::string(argv[i + 1]) == "0" || std::string(argv[i + 1]) == "1"))
+            online::playback::setCatchUp(argv[++i][0] == '1'); // 0: the joining game keeps the game's own rule (#223)
+        else if (a == "--online-record")
+            onlineRecord = true; // the match datagrams this game receives, to a file in the logs folder (#214)
+        else if (a == "--no-sandbox")
+            sandboxOff = true; // online play without its sandbox, to find out whether the sandbox is what breaks something (#213)
+        else if (a == "--sandbox-check")
+            sandboxCheck = true; // once it is in place, try what a hijacked game would and log what stopped each (#213)
+        else if (a == "--sandbox-abi" && i + 1 < argc)
+            sandboxAbi = std::atoi(argv[++i]); // use no newer Landlock than this: an older kernel's sandbox, for tests (#213)
+        else if (a == "--fuzz-capture" && i + 1 < argc)
+        {
+            fuzzCapture = argv[++i];
+            online::capture::arm(fuzzCapture); // FILE[@SECONDS]: a copy of the game in a session, for tests/fuzz (#214)
+        }
+        else if (a == "--game-log")
+            kernel::setGameLog(true); // the game's own debug text, in the log
         else if (a == "--fixed-seed")
             kernel::setFixedSeed(true); // the same random numbers in every test run (issue #71)
         else if (a == "--headless")
@@ -420,11 +505,13 @@ int main(int argc, char** argv)
             audio = true; // play audio in a headless run too
         else if (a == "--audio-dump" && i + 1 < argc)
             audioDump = argv[++i]; // the stereo output as a 32-bit float WAV
-        else if ((a == "--overlay-preview" || a == "--overlay-preview-detail" || a == "--overlay-preview-keyboard") && i + 1 < argc)
+        else if ((a == "--overlay-preview" || a == "--overlay-preview-detail" || a == "--overlay-preview-keyboard" ||
+                  a == "--overlay-preview-friend-code") && i + 1 < argc)
         {
             overlayPreview = argv[++i]; // file.png or file.png@WxH: draw the achievements overlay into a PNG, then exit
             overlayPreviewDetail = a == "--overlay-preview-detail";     // with one achievement open in full
             overlayPreviewKeyboard = a == "--overlay-preview-keyboard"; // the text-entry panel instead
+            overlayPreviewFriendCode = a == "--overlay-preview-friend-code"; // the friend code's notice and its entry panel
         }
         else if (a == "--keyboard-text" && i + 1 < argc)
             kernel::setTextEntryAnswer(argv[++i]); // what the game's on-screen keyboard answers, without showing it
@@ -438,6 +525,8 @@ int main(int argc, char** argv)
             gpu::render::disable();
         else if (a == "--resolution-scale" && i + 1 < argc)
             scaleArg = std::atoi(argv[++i]);
+        else if (a == "--console-frame-clamp")
+            frame_rate::consoleFrameClamp(); // a slow frame counts as 1/30 s, as on the console: slow motion below 30 fps
         else if (a == "--fps" && i + 1 < argc)
         {
             fpsArg = std::atoi(argv[++i]);
@@ -621,7 +710,6 @@ int main(int argc, char** argv)
     buildFunctionTable();
     kernel::loadXexHeader(xex);
     kernel::patchImports();
-    kernel::startTimeStampThread(); // keeps KeTimeStampBundle current while the game runs
     // update:\ is where the console mounts an installed title update: its patched executable looks
     // for the update's own archive there (UPDATE:PatchPackedOutputX360, registered after the disc's)
     kernel::initFileSystem(paths::data() + "/disc", paths::user() + "/cache", paths::user() + "/saves",
@@ -642,10 +730,118 @@ int main(int argc, char** argv)
             std::sscanf(overlayPreview.c_str() + at + 1, "%ux%u", &w, &h);
             overlayPreview.resize(at);
         }
-        return overlay::writePreview(overlayPreview.c_str(), w, h, overlayPreviewDetail, overlayPreviewKeyboard) ? 0 : 1;
+        return overlay::writePreview(overlayPreview.c_str(), w, h, overlayPreviewDetail, overlayPreviewKeyboard, overlayPreviewFriendCode) ? 0 : 1;
     }
     kernel::reportAchievementsToLauncher(); // RecompLauncher, if it started the game (#178)
 
+    // Online play (roadmap phase 12): off unless a session service is named, by --online for this
+    // run or by online=1 in the settings, with online_server or else the project's service
+    // (settings::kProjectServer). Connected before the game starts, so its first questions about
+    // the profile and the link get the answer that holds.
+    if (!online::built() && (!onlineServer.empty() || !onlineJoin.empty() || file.online))
+    {
+        warn("[online] this build has no online play: it was configured with -DBB_ONLINE=OFF (%s asks for it)",
+             !onlineServer.empty() || !onlineJoin.empty() ? "a flag" : settingsName);
+        onlineServer.clear();
+    }
+    else if (onlineServer.empty() && file.online)
+    {
+        onlineServer = file.onlineServer.empty() ? settings::kProjectServer : file.onlineServer;
+        const std::string which = file.onlineServer.empty() ? "the project's session service, " + onlineServer : "online_server=" + onlineServer;
+        info("[online] online play is on (online=1 in %s): %s", settingsName, which.c_str());
+    }
+    if (onlineName.empty())
+        onlineName = file.onlineName;
+    if (onlineKey.empty())
+        onlineKey = file.onlineServerKey;
+    // The project's key goes with its name only: another server without a key gets none
+    if (onlineKey.empty() && settings::isProjectServer(onlineServer))
+        onlineKey = settings::kProjectServerKey;
+
+    // The sandbox (#213, sandbox.h): every start, once, at the online socket's opening when online
+    // play starts, otherwise just after the online block. socket: online play's, or -1
+    bool sandboxDone = false;
+    auto lockSandbox = [&](int64_t socket) {
+        if (sandboxDone) return;
+        sandboxDone = true;
+        if (sandboxOff)
+        {
+            warn("[sandbox] off (--no-sandbox): if the game were taken over, it could do what you can");
+            return;
+        }
+        sandbox::Plan plan;
+        plan.read.push_back(paths::data());
+        std::error_code ec;
+        if (const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec); !ec) plan.read.push_back(exe.parent_path().string());
+        if (const char* appDir = std::getenv("APPDIR"); appDir && *appDir) plan.read.push_back(appDir);
+        // The player's folder is read only as a whole and written only where the game writes: it
+        // holds the installed program (install/), and a file in mods/ replaces the disc's at every later start
+        plan.read.push_back(paths::user());
+        for (const char* sub : { "/saves", "/cache", "/logs", "/achievements" }) plan.write.push_back(paths::user() + sub);
+        plan.write.push_back(paths::screenshots());
+        plan.write.push_back(paths::captures());
+        const std::filesystem::path settingsFile(paths::settingsFile());
+        if (std::filesystem::equivalent(settingsFile.parent_path(), paths::user(), ec))
+            plan.writeFiles.push_back(settingsFile.string()); // Windows, --user-dir: written in place
+        else
+            plan.write.push_back(settingsFile.parent_path().string()); // ~/.config/backbreaker-recomp
+        plan.write.push_back(gpu::render::shaderCacheFolder());
+        if (!audioDump.empty() && std::ofstream(audioDump, std::ios::app)) // made now, so the file alone can be allowed
+            plan.writeFiles.push_back(audioDump);
+        if (!fuzzCapture.empty()) plan.outputs.push_back(fuzzCapture.substr(0, fuzzCapture.rfind('@')));
+        if (const char* s = std::getenv("RL_SESSION"); s && *s) plan.launcherSocket = s;
+        plan.onlineSocket = socket;
+        plan.mods = paths::mods();
+        plan.abiLimit = sandboxAbi;
+        plan.check = sandboxCheck;
+        sandbox::lockDown(plan);
+    };
+    if (!onlineServer.empty())
+    {
+        online::crash_note::init(paths::user() + "/logs"); // before the sandbox: it may make the folder
+        if (!BB_EXE(false, true))
+            warn("[online] online play is for the game with Title Update 2 (docs/title-update.md); this is the disc's version: staying offline");
+        else if (!mem::guardedAfter())
+            warn("[online] no online play: the address space after the game's memory could not be kept inaccessible on this system (see the [mem] line above)");
+        else if (hasFiles(paths::mods()))
+            // A mod can replace plays, playbooks and other files a match is played from: the two
+            // sides would not have the same play behind a number (docs/multiplayer.md)
+            warn("[online] no online play with mods: %s holds files. Move them away to play online", paths::mods().c_str());
+        else if (std::array<uint8_t, 16> game{};
+                 !online::gameTag(game.data(), image, { paths::data() + "/extracted/tu2/PatchPackedOutputX360.pkh",
+                                                        paths::data() + "/extracted/tu2/PatchPackedOutputX360.pkd" }))
+            warn("[online] no online play: the game's executable or the update's archive (%s/extracted/tu2/PatchPackedOutputX360.pkh, .pkd) "
+                 "could not be read to say which game this is", paths::data().c_str());
+        else if (online::start({ onlineServer, onlineName, paths::user() + "/online_identity", onlineKey, game,
+                                 [&] { lockSandbox(online::socketHandle()); } })) // once the socket is open, before a packet is read
+        {
+            online::onConnectionChange(kernel::onlineConnectionChanged);
+            kernel::offerCrashReport(); // a note the last run left, if it crashed in a match
+            // No name chosen yet: the player is asked for one. Headless runs don't read
+            // settings.ini, so a name chosen in one isn't written there either.
+            if (headless) kernel::startOnlineName(nullptr);
+            else kernel::startOnlineName([](const std::string& name) { return settings::chooseOnlineName(name, paths::settingsFile()); });
+            if (onlineRecord || file.onlineRecord)
+                online::record::start(paths::logs(), game.data());
+            if (const size_t at = onlineJoin.find('@'); at != std::string::npos)
+            {
+                // CODE@SECONDS: as a player does who types the code with the game already running
+                const double after = std::atof(onlineJoin.c_str() + at + 1);
+                std::thread([code = onlineJoin.substr(0, at), after] {
+                    std::this_thread::sleep_for(std::chrono::duration<double>(after));
+                    if (code == "ask") kernel::askFriendCode(); // the overlay's panel, as F2 opens it (windowed runs)
+                    else kernel::joinByCode(code);
+                }).detach();
+            }
+            else if (!onlineJoin.empty())
+                kernel::joinByCode(onlineJoin);
+        }
+    }
+
+    lockSandbox(-1); // offline, or online play didn't start: the sandbox all the same
+    // The runtime's own threads, after the sandbox (startEndSignalWatcher)
+    startEndSignalWatcher();
+    kernel::startTimeStampThread(); // keeps KeTimeStampBundle current while the game runs
     g_mainThread = kernel::createGuestThread(g_mainCtx, 0x100000);
     gpu::init();
     apu::initXma();
@@ -660,6 +856,7 @@ int main(int argc, char** argv)
     {
         hid::setVirtualPad(true); // keep user 0 connected for headless test runs
         hid::startInputThread();  // real controllers still work, polled on their own thread
+        sandbox::windowUp();      // no window to wait for (sandbox.h, step 2)
         runGuestMain(); // no window: the game runs on the process main thread, as before
     }
 

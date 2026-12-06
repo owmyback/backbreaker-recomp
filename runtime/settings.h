@@ -57,7 +57,42 @@ namespace settings
         // buffer. Auto is Import for now: it is there so the default can change per graphics card
         // without changing what a player chose. Windowed runs only; --memory-export overrides it.
         MemoryExport memoryExport = MemoryExport::Auto;
+        // Online play (roadmap phase 12; docs/multiplayer.md). Off unless the player turns it on,
+        // because on means every start of the game contacts the session service that
+        // online_server names (host or host:port), the project's (kProjectServer) when it is
+        // empty. online_name is what other players see: 1 to 15 printable ASCII characters. The
+        // game asks for it at the first online start, and the player can change it at the menus
+        // (kernel/online_name.cpp); without one, other players see "Player" and four digits.
+        // Windowed runs only; --online and --online-name override them for one run.
+        bool online = false;
+        std::string onlineName;
+        std::string onlineServer;
+        // The session service's public key, 64 hexadecimal characters, as the service prints it
+        // when it starts: the game believes nobody at online_server's address who doesn't hold
+        // its secret half. No online play without it; empty, kProjectServerKey when the server is
+        // the project's. --online-key overrides it for one run.
+        std::string onlineServerKey;
+        // online_record: every match datagram the game receives goes to a file in the logs
+        // folder (online/record.h), for a test match between people (#214). Off unless set;
+        // --online-record turns it on for one run.
+        bool onlineRecord = false;
     };
+
+    // The project's session service (docs/privacy.md, docs/online-protocol.md "A public
+    // instance"): what online=1 connects to while online_server is empty. Its key is used only
+    // with its name, so a server named without a key gets none, and the handshake says so.
+    // Saved settings keep the two empty, so a release that moves the service moves every game.
+    constexpr const char* kProjectServer = "play.owmybackbreaker.com";
+    constexpr const char* kProjectServerKey = "5dd9123a2da2f79701f3de9f16ef71cb1afa6db283e2a52461aea3a7fa7eaa3b";
+    // server (host or host:port) is the project's: its name, either case, with or without :31000
+    bool isProjectServer(const std::string& server);
+
+    constexpr size_t kMaxOnlineName = 15, kMaxOnlineServer = 100;
+    // What online_name and online_server may hold, so that neither a name with control characters
+    // reaches other players nor anything but a host name and a port reaches the name lookup
+    bool validOnlineName(const std::string& text);
+    bool validOnlineServer(const std::string& text);
+    bool validOnlineServerKey(const std::string& text);
 
     // No file or no key: the defaults above. A value out of range gets a warning and the nearest
     // valid one (for fps, the default). Keys may have spaces around them (the file is edited by hand).
@@ -65,4 +100,9 @@ namespace settings
 
     // false (and a warning) when the file cannot be written
     bool save(const Settings& s, const std::string& path = kPath);
+
+    // The online name the player chose in the game (kernel/online_name.cpp): written to the file
+    // now, and kept by every later save in this run (the window's, when it closes, writes the
+    // settings it read at the start). Any thread.
+    bool chooseOnlineName(const std::string& name, const std::string& path = kPath);
 }

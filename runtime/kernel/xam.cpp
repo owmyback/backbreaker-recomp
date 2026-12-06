@@ -1,9 +1,14 @@
 // XAM: system notifications and the signed-in user. One local profile ("Player") is signed in
-// on controller 0; no Xbox LIVE. Behavior follows Xenia's xam_notify.cc / xam_user.cc.
+// on controller 0. It counts as signed in to LIVE while the runtime is connected to the project's
+// session service (runtime/online/online.h, roadmap phase 12): that is what the game's online
+// menus ask for (docs/multiplayer.md, "What gates the menu"). Behavior follows Xenia's
+// xam_notify.cc / xam_user.cc.
 #include "kernel.h"
 #include "objects.h"
+#include "listener_list.h"
 #include "import_support.h"
 #include "../log.h"
+#include "../online/online.h"
 
 #include <cstdio>
 #include <cstring>
@@ -11,6 +16,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <vector>
 
 using namespace mem;
 
@@ -25,6 +31,12 @@ namespace
     // Notification IDs
     constexpr uint32_t XN_SYS_UI = 0x00000009;
     constexpr uint32_t XN_SYS_SIGNINCHANGED = 0x0000000A;
+    constexpr uint32_t XN_LIVE_CONNECTIONCHANGED = 0x02000001;
+    constexpr uint32_t XN_LIVE_LINK_STATE_CHANGED = 0x02000003;
+    constexpr uint32_t XONLINE_S_LOGON_CONNECTION_ESTABLISHED = 0x001510F0;
+    constexpr uint32_t XONLINE_E_LOGON_CONNECTION_LOST = 0x80151004;
+    // A notification's kind is bits 25-30 of its number, and a listener's mask has one bit a kind
+    constexpr uint64_t kindBit(uint32_t id) { return 1ull << ((id >> 25) & 0x3F); }
 
     struct Listener : kernel::Event
     {
@@ -34,6 +46,8 @@ namespace
     };
 
     bool g_startupNotified = false;
+    std::mutex g_listenersLock;
+    std::vector<uint32_t> g_listeners; // handles: a closed one no longer resolves
 
     void enqueue(Listener* l, uint32_t id, uint32_t param)
     {
@@ -41,6 +55,19 @@ namespace
         l->queue.emplace_back(id, param);
         l->signaled = true;
         kernel::signalObject(l);
+    }
+
+    // A handle is a listener the title still holds when the object table resolves it: closing a handle
+    // erases it from the table, so a closed listener stops resolving and drops out of the list.
+    bool listenerHandleOpen(uint32_t handle) { return kernel::objectFromHandle(handle) != nullptr; }
+
+    // The listeners to notify now: the list first loses the ones the title has closed. Both ends of it
+    // are guest imports, so it is never allowed to keep every listener the title ever made (#223).
+    std::vector<uint32_t> openListenerHandles()
+    {
+        std::lock_guard guard(g_listenersLock);
+        kernel::pruneListenerHandles(g_listeners, listenerHandleOpen);
+        return g_listeners;
     }
 }
 
@@ -58,6 +85,19 @@ GUEST_IMPORT(XamNotifyCreateListener)
         enqueue(l, XN_SYS_UI, 0);
         enqueue(l, XN_SYS_SIGNINCHANGED, 1);
     }
+    // A listener for LIVE's notifications learns the connection's state as it is now: the game
+    // takes itself for offline until it has been told "connection established"
+    if (online::connected() && (l->mask & kindBit(XN_LIVE_CONNECTIONCHANGED)))
+    {
+        enqueue(l, XN_LIVE_CONNECTIONCHANGED, XONLINE_S_LOGON_CONNECTION_ESTABLISHED);
+        enqueue(l, XN_LIVE_LINK_STATE_CHANGED, 1);
+    }
+    {
+        std::lock_guard guard(g_listenersLock);
+        kernel::pruneListenerHandles(g_listeners, listenerHandleOpen); // pruned as it grows, not only when read
+        g_listeners.push_back(handle);
+    }
+    kernel::tellOfInvite(); // a friend code given at launch: an invitation accepted before the game ran
     ctx.r3.u64 = handle;
 }
 
@@ -92,6 +132,27 @@ namespace
 
 namespace kernel
 {
+    bool notify(uint32_t id, uint32_t param)
+    {
+        const std::vector<uint32_t> handles = openListenerHandles();
+        bool taken = false;
+        for (uint32_t h : handles)
+            if (auto* l = dynamic_cast<Listener*>(kernel::objectFromHandle(h)); l && (l->mask & kindBit(id)))
+            {
+                enqueue(l, id, param);
+                taken = true;
+            }
+        return taken;
+    }
+
+    // The connection to the session service came or went (on the network thread): what the
+    // console says when LIVE does
+    void onlineConnectionChanged(bool connected)
+    {
+        notify(XN_LIVE_CONNECTIONCHANGED, connected ? XONLINE_S_LOGON_CONNECTION_ESTABLISHED : XONLINE_E_LOGON_CONNECTION_LOST);
+        notify(XN_SYS_SIGNINCHANGED, 1); // user 0's sign-in state changed (LIVE <-> local)
+    }
+
     // XOVERLAPPED { u32 Result; u32 Length; u32 Context; HANDLE Event; void* Routine; u32 RoutineCtx; u32 ExtendedError; }
     uint32_t completeOverlapped(uint32_t overlapped, uint32_t result, uint32_t length)
     {
@@ -268,14 +329,29 @@ GUEST_IMPORT(XamUserReadProfileSettings)
 }
 
 // ---- Users ----
+// u32 XamShowSigninUI(u32 Panes, u32 Flags): the Guide's sign-in screen. User 0 is always signed in
+// here (XamUserGetSigninState), and the first controller to press a button is user 0
+// (hid/user_slots.h), so the game has no reason to ask. Before that rule it did when the
+// title screen's Start came from another controller (#110). If it does, the answer must be
+// ERROR_SUCCESS, as it was before this was written: for anything but that and ERROR_ACCESS_DENIED
+// the game writes to address 0 on purpose (TU2 sub_82655AE8). Logged, so a run that gets here says so.
+GUEST_IMPORT(XamShowSigninUI)
+{
+    warn("[xam] the game asked for the sign-in screen (%u pane(s), flags %X): user 0 is signed in already",
+         ctx.r3.u32, ctx.r4.u32);
+    ctx.r3.u64 = 0;
+}
+
 // u32 XamUserGetSigninState(u32 UserIndex): 0 = not signed in, 1 = local, 2 = LIVE
-GUEST_IMPORT(XamUserGetSigninState) { ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0; }
+GUEST_IMPORT(XamUserGetSigninState) { ctx.r3.u64 = ctx.r3.u32 == 0 ? (online::connected() ? 2 : 1) : 0; }
 
 // u32 XamUserGetXUID(u32 UserIndex, u32 Type, u64* Xuid)
 GUEST_IMPORT(XamUserGetXUID)
 {
     if (ctx.r3.u32 != 0) { ctx.r3.u64 = ERROR_NO_SUCH_USER; return; }
-    write64(ctx.r5.u32, kXuid);
+    // Signed in to LIVE the profile has an online XUID, this installation's (online.h): it is how
+    // the other machines of a session tell its player from theirs
+    write64(ctx.r5.u32, online::connected() ? online::xuid() : kXuid);
     ctx.r3.u64 = ERROR_SUCCESS;
 }
 
@@ -286,9 +362,13 @@ GUEST_IMPORT(XamUserGetName)
     uint32_t buf = ctx.r4.u32, size = ctx.r5.u32;
     if (size)
     {
-        const size_t n = std::min<size_t>(strlen(kGamertag), size - 1);
+        // Online the name is the one the player chose for other players to see (it can change while
+        // the game runs: kernel/online_name.cpp)
+        const std::string name = online::connected() ? online::name() : std::string(kGamertag);
+        const char* gamertag = name.c_str();
+        const size_t n = std::min<size_t>(strlen(gamertag), size - 1);
         char text[32] = {};
-        memcpy(text, kGamertag, std::min(n, sizeof text - 1));
+        memcpy(text, gamertag, std::min(n, sizeof text - 1));
         if (!copyIn(buf, text, std::min(n, sizeof text - 1) + 1)) // the name and its zero
         {
             badGuestBuffer("XamUserGetName", buf, n + 1);
@@ -306,8 +386,8 @@ GUEST_IMPORT(XamUserCheckPrivilege)
     ctx.r3.u64 = ERROR_SUCCESS;
 }
 
-// u32 XamUserGetMembershipTierFromXUID(u64 Xuid) -> 0 = silver (offline profile)
-GUEST_IMPORT(XamUserGetMembershipTierFromXUID) { ctx.r3.u64 = 0; }
+// u32 XamUserGetMembershipTierFromXUID(u64 Xuid) -> 0 = silver (offline profile), 6 = gold
+GUEST_IMPORT(XamUserGetMembershipTierFromXUID) { ctx.r3.u64 = online::connected() ? 6 : 0; }
 GUEST_IMPORT(XamUserGetOnlineCountryFromXUID) { ctx.r3.u64 = 103; } // US
 GUEST_IMPORT(XamUserAreUsersFriends) { if (ctx.r7.u32) write32(ctx.r7.u32, 0); ctx.r3.u64 = ERROR_SUCCESS; }
 
@@ -349,6 +429,16 @@ GUEST_IMPORT(XMsgInProcessCall)
         ctx.r3.u64 = 0;
         return;
     }
+    if (app == 0xFC && msg == 0x00058023)
+    {
+        // XInviteGetAcceptedInfo, as an argument list in r6: entries of { u32 size; u32; u64 value },
+        // the first the user's index, the second the XINVITE_INFO to fill
+        const uint32_t list = ctx.r6.u32;
+        // (a value is the pointer sign-extended: its low half is the address)
+        const bool have = span(list, 0x20) && kernel::acceptedInvite(read32(list + 0x1C));
+        ctx.r3.u64 = have ? 0 : 0x80070490; // or "element not found": no invitation was accepted
+        return;
+    }
     warn("XMsgInProcessCall(app %02X, message %08X) not implemented", app, msg);
     ctx.r3.u64 = 0x80004005; // E_FAIL
 }
@@ -368,4 +458,37 @@ GUEST_IMPORT(KeInitializeDpc)
 }
 
 GUEST_IMPORT(KiApcNormalRoutineNop) {}
-GUEST_IMPORT(XMsgCancelIORequest) { ctx.r3.u64 = 0; }
+// u32 XMsgCancelIORequest(XOVERLAPPED* Overlapped, BOOL Wait): only a session call that is
+// waiting for the session service is ever pending; everything else completed before it returned
+GUEST_IMPORT(XMsgCancelIORequest)
+{
+    kernel::cancelSessionRequest(ctx.r3.u32);
+    ctx.r3.u64 = 0;
+}
+
+// ---- Gamer pictures ----
+// u32 XamParseGamerTileKey(const wchar_t* Key, u32* TitleId, u32* BigTileId, u32* SmallTileId):
+// what the game does with another player's picture key before it reads the picture. There are no
+// pictures to read (nothing of one player's is sent to another but what the game itself sends),
+// so the key is refused and the game shows none.
+GUEST_IMPORT(XamParseGamerTileKey) { ctx.r3.u64 = ERROR_INVALID_PARAMETER; }
+
+// u32 XamReadTileToTexture(u32 Type, u32 TitleId, u64 TileId, u32 User, void* Texture, u32 Pitch,
+// u32 Height, XOVERLAPPED*): reads a picture into a texture of the game's. None exists here.
+GUEST_IMPORT(XamReadTileToTexture) { ctx.r3.u64 = 2; } // ERROR_FILE_NOT_FOUND
+
+// ---- Voice chat ----
+// Left out of online play at first (docs/multiplayer.md). The game makes its voice object when
+// it joins a session and goes on without one when that fails, as on a console with no headset:
+// it then neither records nor sends anything. Left unimplemented, the call "succeeded" without
+// giving the game the object it then used.
+
+// HRESULT XamVoiceCreate(u32 User, u32 MaxPackets, HANDLE* Voice)
+GUEST_IMPORT(XamVoiceCreate)
+{
+    if (mem::span(ctx.r5.u32, 4)) write32(ctx.r5.u32, 0);
+    ctx.r3.u64 = 0x80004005; // E_FAIL
+}
+GUEST_IMPORT(XamVoiceClose) { ctx.r3.u64 = 0; }
+GUEST_IMPORT(XamVoiceHeadsetPresent) { ctx.r3.u64 = 0; }
+GUEST_IMPORT(XamVoiceSubmitPacket) { ctx.r3.u64 = 0x80004005; }

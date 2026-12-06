@@ -2,10 +2,11 @@
 // Frame timing from the guest's swaps (#146): frames, the longest frame and the game's speed over
 // each second, for the [gpu] status line and the overlay's fps readout.
 //
-// Why speed and not only fps: the game clock counts a frame as at most 1/30 s (docs/runtime.md,
-// "Frame rate"), so every frame that takes longer loses game time and the game plays in slow motion,
-// while the frame count over a second can still read close to 30. Speed is game time over real time:
-// a frame of dt seconds advances the game by min(dt, 1/30), so it loses max(0, dt - 1/30). It is an
+// Why speed and not only fps: the game clock counts a frame as at most 1/15 s (1/30 on the console
+// and with --console-frame-clamp; docs/runtime.md, "Frame rate"), so every frame that takes longer
+// loses game time and the game plays in slow motion, while the frame count over a second can still
+// read close to its rate. Speed is game time over real time: a frame of dt seconds advances the game
+// by min(dt, longest), so it loses max(0, dt - longest). It is an
 // estimate from the swaps' host times; the game measures its frames with its own timer (mftb), which
 // runs at the same pace. A loading screen that stops drawing reads as slow too.
 //
@@ -28,7 +29,8 @@ namespace gpu
     class FrameStats
     {
     public:
-        static constexpr double kClamp = 1.0 / 30.0; // the game clock's longest frame
+        // The game clock's longest frame
+        void setLongestFrame(double seconds) { m_clamp = seconds; }
 
         // A swap at host time t (seconds, steady clock)
         void onSwap(double t)
@@ -36,7 +38,7 @@ namespace gpu
             if (m_started)
             {
                 const double dt = t - m_last;
-                m_lostClosed += std::max(0.0, dt - kClamp);
+                m_lostClosed += std::max(0.0, dt - m_clamp);
                 m_longest = std::max(m_longest, dt);
             }
             else
@@ -58,7 +60,7 @@ namespace gpu
             if (!m_started)
                 return s;
             const double open = std::max(0.0, now - m_last);
-            const double lostNow = m_lostClosed + std::max(0.0, open - kClamp);
+            const double lostNow = m_lostClosed + std::max(0.0, open - m_clamp);
             const double window = now - m_windowStart;
             if (window > 0)
             {
@@ -74,6 +76,7 @@ namespace gpu
         }
 
     private:
+        double m_clamp = 1.0 / 30.0;    // the game clock's longest frame
         bool m_started = false;
         double m_last = 0;              // the last swap
         double m_windowStart = 0;       // where this second started

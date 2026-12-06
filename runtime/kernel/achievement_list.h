@@ -1,22 +1,21 @@
 #pragma once
-// The achievements list the player sees (the overlay and --achievements), as the maintainer asked on
-// 2026-11-19: without the online ones, and the others rescaled to 1000 G. The game itself is
-// unchanged: XAM's enumerator and the unlocks it reports still use the title's own list (29, 1000 G),
-// as on the console. Header-only so tests/achievement_list_test.cpp can check it without game files.
+// The achievements list the player sees (the overlay and --achievements) and RecompLauncher gets
+// (#178): all 29 of the title's, at the title's own gamerscore (1000 G), since online play is in
+// the game (roadmap phase 12; the maintainer's decision of 2026-12-05). The game itself was never
+// changed: XAM's enumerator and the unlocks it reports use the title's list, as on the console.
+// Header-only so tests/achievement_list_test.cpp can check it without game files.
 //
-// Online play isn't there (roadmap phase 12), so Online, On form (31, 80 G), Head to Head (32, 20 G)
-// and Create and Dominate (33, 20 G) can't be earned, and the other 26 come to 880 G. Each of them is
-// scaled by 1000/880 and rounded to the nearest 5 G, so achievements worth the same stay worth the
-// same. That comes to 1010 G; the two 60 G ones get 65 instead of 70, the step that moves them least
-// from their exact share (68.2), to make it 1000:
-//   10 -> 10, 20 -> 25, 30 -> 35, 40 -> 45, 60 -> 65, 80 -> 90, 90 -> 100, 100 -> 115
+// From 2026-11-19 to 2026-12-05 the list left out the three online ones, which couldn't be earned
+// then: Online, On form (31, 80 G), Head to Head (32, 20 G) and Create and Dominate (33, 20 G), and
+// showed the other 26 (880 G) rescaled to 1000 G. The game awards the three in its own match code
+// (TU2: sub_821620D8 at the end of an Exhibition won online gives 32 and counts toward 31's 20 wins,
+// a counter the game keeps in its save; sub_82161E78 gives 33 for a custom team online).
+//
 // The table is checked against the title's list when it loads: for another title, or a list that
-// isn't the one it was made for, the title's own list is shown unchanged.
-//
-// RecompLauncher (#178) gets the same 26, with the gamerscore the title's list gives them, not the
-// 1000 G scale. It turns gamerscore into its own points (launcherPoints below), and the maintainer
-// set a game's total at no more than 500 of them on 2026-11-30, as its other games have: the
-// title's own values come to 445, the 1000 G scale's would come to 505.
+// isn't the one it was made for, the title's own list is shown all the same, and the log says so.
+// RecompLauncher turns gamerscore into its own points (launcherPoints below): the 29 come to 515.
+// The maintainer had set a game's total at no more than 500 on 2026-11-30 (445 without the online
+// ones); with them it is 515, which they accepted on 2026-12-05.
 #include "spa.h"
 
 #include <cstdint>
@@ -35,18 +34,18 @@ namespace kernel::achievement_list
     };
 
     constexpr Entry kEntries[] = {
-        { 1, 40, 45 },  { 2, 10, 10 },   { 3, 20, 25 },   { 4, 30, 35 },  { 5, 10, 10 },  { 6, 10, 10 },
-        { 7, 20, 25 },  { 8, 10, 10 },   { 9, 20, 25 },   { 10, 10, 10 }, { 11, 20, 25 }, { 12, 10, 10 },
-        { 15, 30, 35 }, { 16, 20, 25 },  { 17, 30, 35 },  { 18, 10, 10 }, { 19, 80, 90 }, { 20, 60, 65 },
-        { 21, 40, 45 }, { 22, 80, 90 },  { 23, 100, 115 }, { 24, 60, 65 }, { 25, 90, 100 }, { 26, 20, 25 },
-        { 27, 20, 25 }, { 29, 30, 35 },
-        { 31, 80, 0 },  { 32, 20, 0 },   { 33, 20, 0 }, // online
+        { 1, 40, 40 },  { 2, 10, 10 },   { 3, 20, 20 },   { 4, 30, 30 },  { 5, 10, 10 },  { 6, 10, 10 },
+        { 7, 20, 20 },  { 8, 10, 10 },   { 9, 20, 20 },   { 10, 10, 10 }, { 11, 20, 20 }, { 12, 10, 10 },
+        { 15, 30, 30 }, { 16, 20, 20 },  { 17, 30, 30 },  { 18, 10, 10 }, { 19, 80, 80 }, { 20, 60, 60 },
+        { 21, 40, 40 }, { 22, 80, 80 },  { 23, 100, 100 }, { 24, 60, 60 }, { 25, 90, 90 }, { 26, 20, 20 },
+        { 27, 20, 20 }, { 29, 30, 30 },
+        { 31, 80, 80 }, { 32, 20, 20 },  { 33, 20, 20 }, // online
     };
 
     // What RecompLauncher makes of an Xbox 360 achievement's gamerscore (its Recomp Achievements
     // README, "Points"): up to 10 G is 5 points, up to 30 G is 10, up to 75 G is 25, more is 50.
-    // Here to check the list's total against the cap, and for the log: the launcher does the sum.
-    constexpr uint32_t kLauncherPointsCap = 500;
+    // Here to check the list's total, and for the log: the launcher does the sum.
+    constexpr uint32_t kLauncherPointsTotal = 515;
     constexpr uint32_t launcherPoints(uint32_t gamerscore)
     {
         return gamerscore <= 10 ? 5 : gamerscore <= 30 ? 10 : gamerscore <= 75 ? 25 : 50;

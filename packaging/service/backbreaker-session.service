@@ -1,0 +1,113 @@
+# The session service of backbreaker-recomp's online play (tools/session_service.py) as a systemd
+# service: alone, unprivileged, and shut in. docs/online-protocol.md, "A public instance", says
+# what to put where.
+#
+# It needs: Python 3 with the `cryptography` package, and Argon2id for new installations' puzzle
+# (`cryptography` 44 or later, or python3-argon2), tools/session_service.py,
+# tools/online_noise.py and tools/ban.py in /opt/backbreaker-session, and one UDP port open in
+# the firewall.
+# It gets: a user of its own that exists only while it runs, its key, the ban list, the reports
+# and the new installations it let in in /var/lib/backbreaker-session (the list written by root
+# with ban.py), the "who's hosting" list in /run/backbreaker-session (for the web server to
+# read), the moderators' Discord webhooks if there are any (below), and nothing else of the machine.
+
+[Unit]
+Description=backbreaker-recomp session service and relay
+Documentation=https://github.com/owmyback/backbreaker-recomp/blob/main/docs/online-protocol.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+# MATCHMAKING=--no-matchmaking: friend codes only. Quick Match and the list stay off until the
+# ban list and the reports the service can check are working and the game's sandbox (#213) is
+# done (docs/multiplayer.md, "Moderation"). A drop-in that empties it turns them on with every
+# other option kept (docs/test-match.md, step 4):
+#   /etc/systemd/system/backbreaker-session.service.d/quick-match.conf: [Service] Environment=MATCHMAKING=
+Environment=MATCHMAKING=--no-matchmaking
+ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py \
+    --bind 0.0.0.0 --port 31000 \
+    --key-file /var/lib/backbreaker-session/session_service.key \
+    --ban-file /var/lib/backbreaker-session/bans \
+    --names-file /var/lib/backbreaker-session/names \
+    --reports-file /var/lib/backbreaker-session/reports \
+    --identities-file /var/lib/backbreaker-session/identities \
+    --list-file /run/backbreaker-session/hosting.json \
+    --discord-webhook-file ${CREDENTIALS_DIRECTORY}/backbreaker-session-discord-webhook \
+    --alerts-webhook-file ${CREDENTIALS_DIRECTORY}/backbreaker-session-alerts-webhook \
+    $MATCHMAKING
+Restart=on-failure
+RestartSec=2
+
+# A line in the moderators' Discord channel for each report kept: the channel's webhook URL, which
+# root keeps in /etc/credstore/backbreaker-session-discord-webhook (mode 600), handed to the
+# service as a credential when it starts (systemd 254 or later). No file there: no notices, and
+# the service runs the same (docs/test-match.md, "Report notices").
+ImportCredential=backbreaker-session-discord-webhook
+
+# Alerts in another channel when the service starts and when it stops, and why (crashed, killed,
+# out of memory, stopped by someone): that channel's webhook, the same way, in
+# /etc/credstore/backbreaker-session-alerts-webhook. systemd takes credentials away before a stop
+# hook runs, so each start keeps a copy in the state directory, readable by the service alone, and
+# the stop hook below reads that; a start without the credential removes it. "-": the hook never
+# fails the unit (docs/test-match.md, "Server alerts").
+ImportCredential=backbreaker-session-alerts-webhook
+ExecStopPost=-/usr/bin/python3 -I /opt/backbreaker-session/session_service.py --alert-stopped \
+    --key-file /var/lib/backbreaker-session/session_service.key
+
+# A user of its own, made for the run. The key outlives it in the state directory.
+DynamicUser=yes
+StateDirectory=backbreaker-session
+StateDirectoryMode=0700
+RuntimeDirectory=backbreaker-session
+RuntimeDirectoryMode=0755
+UMask=0022
+
+# What it may spend: a flood must not take the machine with it
+MemoryMax=512M
+TasksMax=16
+CPUQuota=100%
+LimitNOFILE=256
+LimitCORE=0
+
+# No privilege, now or later
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+KeyringMode=private
+RemoveIPC=yes
+
+# The file system: read-only but for its two directories, and without anyone's home
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+# The network: IPv4 only, and it binds no port but its one UDP port (the report notices connect
+# out to Discord, over IPv4, when there is a webhook)
+RestrictAddressFamilies=AF_INET
+SocketBindAllow=ipv4:udp:31000
+SocketBindDeny=any
+IPAddressDeny=multicast
+
+# System calls: what a service needs, nothing that changes the machine
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -29,6 +29,9 @@ namespace gpu::render
     // --no-shader-cache: compile every shader with shaderc instead of reusing compiled SPIR-V from
     // the disk cache ($XDG_CACHE_HOME/backbreaker-recomp/spirv)
     void setShaderCache(bool on);
+    // The folder the shader caches are written in (the SPIR-V and pipelines.bin), for online play's
+    // sandbox (#213); empty when the cache is off or has no folder
+    std::string shaderCacheFolder();
 
     void onShaderLoad(uint32_t type, const uint32_t* bigEndianWords, uint32_t dwords, uint64_t hash); // hash: shader_hash.h
     // indexBase / indexSizeWord: DRAW_INDX DMA index buffer (physical address, VGT_DMA_SIZE)

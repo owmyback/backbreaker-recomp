@@ -22,9 +22,10 @@ is looked up as a place inside a matched function (same offset, when the functio
 as data.
 
 `--names` writes the header a runtime built for B is compiled with: a `#define sub_A sub_B` (and
-`__imp__sub_A`) for every guest function the runtime's sources name, so the hooks keep the names
-they were written under. It stops if one of them has no match; `--pair A=B` supplies a pairing
-found by hand (and overrides the matcher's).
+`__imp__sub_A`) for every guest function the runtime's code names, so the hooks keep the names
+they were written under. Comments don't count, nor code compiled for the update only (an `#if` on
+BB_TU2), which names the update's functions by their own addresses. It stops if one of them has no
+match; `--pair A=B` supplies a pairing found by hand (and overrides the matcher's).
 """
 import bisect
 import collections
@@ -153,6 +154,28 @@ def data_map(a, b, pairs):
     return votes
 
 
+def code_of(text):
+    """A source's code for --names: without its comments, and without what is compiled for the title
+    update only (an `#if` on BB_TU2, up to its `#else` or `#endif`), which names the update's
+    functions by their own addresses."""
+    text = re.sub(r'/\*.*?\*/', ' ', text, flags=re.S)
+    text = re.sub(r'//[^\n]*', '', text)
+    out, stack = [], []  # stack: for each open #if, whether its current branch is skipped
+    for line in text.split('\n'):
+        directive = line.strip()
+        if directive.startswith('#if'):
+            stack.append('BB_TU2' in directive and '!BB_TU2' not in directive.replace(' ', ''))
+        elif directive.startswith('#else') or directive.startswith('#elif'):
+            if stack:
+                stack[-1] = False
+        elif directive.startswith('#endif'):
+            if stack:
+                stack.pop()
+        elif not any(stack):
+            out.append(line)
+    return '\n'.join(out)
+
+
 def write_names(runtime_dir, out_path, pairs, by_hand):
     import os
     used = {}
@@ -160,7 +183,7 @@ def write_names(runtime_dir, out_path, pairs, by_hand):
         dirs[:] = [d for d in dirs if d != 'generated']
         for f in sorted(files):
             if f.endswith(('.cpp', '.h')) and os.path.join(root, f) != out_path:
-                for m in re.finditer(r'sub_(8[0-9A-F]{7})', read(os.path.join(root, f))):
+                for m in re.finditer(r'sub_(8[0-9A-F]{7})', code_of(read(os.path.join(root, f)))):
                     used.setdefault(int(m.group(1), 16), set()).add(os.path.relpath(os.path.join(root, f), runtime_dir))
     missing = [x for x in used if x not in pairs]
     if missing:

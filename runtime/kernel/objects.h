@@ -29,7 +29,7 @@ namespace kernel
         // What the object is. Every kind has a tag of its own, and a handle or a guest pointer is
         // only ever used as a kind after objectAs has looked at the tag (#211): the guest chooses
         // the number, so it can name any object where an import expects a particular one.
-        enum class Type { Event, Semaphore, Thread, Timer, Socket, File, Enumerator };
+        enum class Type { Event, Semaphore, Thread, Timer, Socket, File, Enumerator, Session };
         Type type;
         uint32_t guest = 0; // guest DISPATCHER_HEADER address
         std::vector<Waiter*> waiters; // threads waiting for it (under g_dispatchLock)

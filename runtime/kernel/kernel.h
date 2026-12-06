@@ -3,6 +3,7 @@
 #include <ppc_context.h>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,21 @@ namespace kernel
     bool textEntryAsked();                            // a request nobody took yet (cheap: an atomic)
     bool takeTextEntry(TextEntryRequest& out);        // false when there is none
     void finishTextEntry(bool accepted, const std::u16string& text);
+    // The same panel for a text the runtime itself wants (a friend code). `done` runs on the
+    // presenter thread when the player confirms or cancels. False without a window, or while
+    // the panel is up for something else. With --keyboard-text, answered with it at once: `done`
+    // runs on the calling thread before this returns.
+    bool askText(TextEntryRequest request, std::function<void(bool accepted, const std::u16string& text)> done);
+    // A few words from the runtime for the player (a friend code, why a code did not work): the
+    // overlay shows each for some seconds, and puts `clipboard`, when there is one, on the
+    // clipboard. Without a window nobody takes them; the log has the same.
+    struct Notice
+    {
+        std::string title, text, clipboard;
+    };
+    void postNotice(Notice notice);
+    bool noticePosted(); // one waits (cheap: an atomic)
+    bool takeNotice(Notice& out);
     // Runtime mounts, used by XAM content packages: device path prefix such as
     // "\Device\Content\1" -> host directory, and symbolic links such as "save:" -> device path.
     void addMount(const std::string& devicePrefix, const std::string& hostRoot, bool writable);
@@ -75,12 +91,60 @@ namespace kernel
     // ERROR_IO_PENDING, or `result` itself when there is no overlapped.
     uint32_t completeOverlapped(uint32_t overlapped, uint32_t result, uint32_t length = 0);
 
+    // The XGI app's session messages (xsession.cpp; XMsgStartIORequest passes them on). False when
+    // the message isn't one of them; otherwise `result` is what the call returns and the
+    // overlapped is completed, now or when the session service has answered.
+    bool sessionMessage(uint32_t msg, uint32_t overlapped, uint32_t buf, uint32_t length, uint32_t& result);
+    // A system notification to every listener that asked for its kind (xam.cpp): `id` is an XN_*
+    // number, whose bits 25-30 are the kind's bit in a listener's mask. False when no listener
+    // asked for that kind.
+    bool notify(uint32_t id, uint32_t param);
+    // The ID of the session this machine is in (its latest one), or false
+    bool currentSessionId(uint8_t out[8]);
+    void setCurrentSessionId(const uint8_t id[8]); // the fuzz harness's (BB_FUZZ builds only), from a capture
+    // XCancelOverlapped on a session call that waits for the service: completes it as aborted,
+    // and the reply, when it comes, writes nothing. False when `overlapped` is no such call's.
+    bool cancelSessionRequest(uint32_t overlapped);
+    // Friend codes (xsession.cpp). joinByCode asks the service for the code's session (waits for
+    // the answer) and hands it to the game as an invitation the player accepted. `why`: when it
+    // fails, a sentence for the player.
+    bool joinByCode(const std::string& code, std::string* why = nullptr);
+    bool canJoinByCode(); // online play is connected, and no match or practice is being played
+    // The overlay's "join a friend's match" (F2, View held with Y pressed, or Y in the achievements
+    // list): asks for the code in the text-entry panel, joins, and says how it went in a notice
+    void askFriendCode();
+    void tellOfInvite();                  // sends the notification, once a listener for it exists
+    bool acceptedInvite(uint32_t info);   // XInviteGetAcceptedInfo's XINVITE_INFO
+    std::string friendCode();             // of the private session this game hosts, or empty
+    void onlineConnectionChanged(bool connected); // xam.cpp: tells the game, as the console does for LIVE
+    // The last run crashed in a match with another player (online/crash_note.h): asks the player,
+    // once the window is up, whether to report it. Once, after online play has started.
+    void offerCrashReport();
+    // The online name (online_name.cpp), once online play has started: with none chosen yet (the
+    // first start, or the service refused the one in the settings), the player is asked for one
+    // once the window is up and the panel is free. `save` keeps a name the service took (in
+    // settings.ini), or is empty (headless runs, which don't read the file).
+    void startOnlineName(std::function<bool(const std::string&)> save);
+    // The overlay's "change your online name" (F3, View held with X pressed): the same panel.
+    // In a match lobby it says the name changes only at the menus.
+    void askOnlineName();
+    bool canChangeOnlineName(); // connected, no match or session, no change on its way
+    // Reports (xsession.cpp). reportPlayer: the panel that asks what happened and sends it to the
+    // service, for Player Review and the overlay's. askReport: the overlay's (F4, View held with B
+    // pressed), about the other player this game was last in a session with, which the game
+    // itself offers only on the results screen of a whole match.
+    void reportPlayer(uint64_t player, const char* how);
+    void askReport();
+    bool canReportPlayer(); // connected, no match being played, and a player to report
+
     // Patch variable and function-pointer import slots in the loaded image.
     void patchImports();
 
     // Windows FILETIME: 100 ns intervals since 1601-01-01. Used by KeQuerySystemTime, the
     // KeTimeStampBundle updater and absolute-timeout waits, so they all agree on "now".
     uint64_t systemTime();
+    // BB_FUZZ builds only (tests/fuzz): the time base and the system time stand still at these
+    void freezeTime(uint64_t timeBase, uint64_t systemTime);
     // --fixed-seed (issue #71): systemTime() starts at the same date at every launch and the boot
     // clock holds for its first second, so the C runtime's rand() gets the same seeds; the game's
     // own generator gets one stream per call site (fixed_seed.cpp).
@@ -116,6 +180,11 @@ namespace kernel
     std::vector<GuestThread*> allThreads();
 
     void fillVideoMode(uint32_t guestMode);
+
+    // --game-log: print the game's own debug text, which its code still passes to a print function
+    // that was compiled to nothing (strings.cpp, scopes.cpp)
+    void setGameLog(bool on);
+    void printGameLog(PPCContext& ctx);
 
     void printTrace();
     void printTrace(uint32_t tid, size_t limit);

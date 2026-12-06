@@ -2,8 +2,9 @@
 // from swap times. No game files, no generated headers:
 //   clang++ -std=c++20 -Wall -Wextra -O2 tests/frame_stats_test.cpp -o build/frame_stats_test
 //
-// Expected speeds are worked out by hand: a frame of dt seconds loses max(0, dt - 1/30) of game time,
-// and speed = 1 - lost / the second's length. One 50 ms frame in a second loses 16.7 ms: 98%.
+// Expected speeds are worked out by hand: a frame of dt seconds loses max(0, dt - 1/30) of game time
+// with the console's clamp (the default here), max(0, dt - 1/15) with the runtime's, and speed = 1 -
+// lost / the second's length. One 50 ms frame in a second loses 16.7 ms with the first: 98%.
 #include "../runtime/gpu/frame_stats.h"
 
 #include <cstdio>
@@ -92,6 +93,19 @@ int main()
         checks++;
         if (s.longestMs != 50 || s.speedPercent != 98)
             failures++, printf("FAIL across the boundary: longest %u ms, speed %u%%; expected 50 ms, 98%%\n", s.longestMs, s.speedPercent);
+    }
+
+    {
+        // Steady 20 fps: the console's clamp plays it at 2/3 speed, the runtime's 1/15 at full speed
+        gpu::FrameStats console, runtime;
+        runtime.setLongestFrame(1.0 / 15);
+        swaps(console, 0.0, 1.0 / 20, 21);
+        swaps(runtime, 0.0, 1.0 / 20, 21);
+        expect("20 fps, the console's clamp", console.closeSecond(1.0), 21, 50, 67); // 21 swaps: 0 to 1.0
+        expect("20 fps, the runtime's", runtime.closeSecond(1.0), 21, 50, 100);
+        // 12 fps: frames of 83 ms lose 16.7 ms each past 1/15 s, 12 of them 200 ms: 80%
+        swaps(runtime, 1.0 + 1.0 / 12, 1.0 / 12, 12);
+        expect("12 fps, the runtime's", runtime.closeSecond(2.0), 12, 83, 80);
     }
 
     printf("%d checks, %d failed\n", checks, failures);

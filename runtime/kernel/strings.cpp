@@ -275,6 +275,28 @@ GUEST_IMPORT(RtlFillMemoryUlong)
         write32(dst + i, pattern);
 }
 
+// The game's own debug text (--game-log). Its print function was compiled to nothing, but every
+// call still passes a channel, a format and the arguments (scopes.cpp has the hook: the linker
+// folded all empty functions into one, so the profiler's scope markers arrive there too, and only
+// calls whose second argument is printable text in the image are taken for a print). Channels 4,
+// 6 and 7 are the network layer's: sessions, voice and searches.
+namespace kernel
+{
+    void printGameLog(PPCContext& ctx)
+    {
+        const uint32_t channel = ctx.r3.u32, f = ctx.r4.u32;
+        if (channel > 64 || f < PPC_IMAGE_BASE || f >= PPC_IMAGE_BASE + PPC_IMAGE_SIZE) return;
+        const std::string text = cstring(f, 400);
+        if (text.size() < 3) return;
+        for (unsigned char c : text)
+            if ((c < 0x20 && c != '\n' && c != '\t') || c > 0x7E) return;
+        PPCContext copy = ctx; // the format's arguments start at r5; the reader moves through a copy
+        std::string s = format(f, { &copy, 5, 0 });
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        bbLogLine("[game:%u] %s\n", channel, s.c_str());
+    }
+}
+
 GUEST_IMPORT(RtlCompareMemoryUlong)
 {
     uint32_t src = ctx.r3.u32, len = ctx.r4.u32, pattern = ctx.r5.u32, i = 0;

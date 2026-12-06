@@ -35,9 +35,12 @@ namespace overlay
     {
         using clock = std::chrono::steady_clock;
         constexpr double kToastSeconds = 5.0; // each pop-up; several unlocks at once take turns
+        constexpr double kNoticeSeconds = 12.0; // a notice from the runtime: long enough to read a friend code out
         constexpr uint16_t kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kStart = 0x0010, kBack = 0x0020,
                            kLs = 0x0040, kLb = 0x0100, kRb = 0x0200, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000,
-                           kGuide = 0x0400;
+                           kGuide = 0x0400, kCodeChord = 0x0800; // kCodeChord: View held with Y pressed (hid.h)
+        constexpr uint32_t kNameChord = 0x10000;                  // View held with X pressed (hid.h)
+        constexpr uint32_t kReportChord = 0x20000;                // View held with B pressed (hid.h)
 
         // ---- what is shown ----
         bool g_listOpen = false;
@@ -51,6 +54,9 @@ namespace overlay
         clock::time_point g_toastUntil;
         kernel::AchievementView g_toastItem;
         std::deque<kernel::AchievementView> g_toastQueue; // unlocks waiting for their pop-up
+        bool g_notice = false; // a few words from the runtime (kernel::postNotice): a friend code, why one did not work
+        clock::time_point g_noticeUntil;
+        kernel::Notice g_noticeItem;
         bool g_dirty = true;
         bool g_showAchievements = false; // the list and the pop-up (show_achievements, #178)
         bool g_showFps = false;        // the readout (#146)
@@ -65,7 +71,7 @@ namespace overlay
         SDL_Surface* g_surface = nullptr;
         SDL_Renderer* g_sw = nullptr;
         std::map<const uint8_t*, SDL_Texture*> g_icons; // by PNG address in the SPA
-        SDL_FRect g_listRect{}, g_toastRect{}, g_fpsRect{}, g_entryRect{};
+        SDL_FRect g_listRect{}, g_toastRect{}, g_fpsRect{}, g_entryRect{}, g_noticeRect{};
 
         // ---- GPU ----
         struct Gpu
@@ -385,7 +391,8 @@ namespace overlay
             // Footer
             fill({ P.x, P.y + P.h - footerH, P.w, footerH }, kHeader);
             text(P.x + pad * 1.5f, P.y + P.h - footerH + (footerH - 8.0f * small) / 2, small, kDim,
-                 "Up/Down: move   LB/RB: page   A, Enter, click: read   B, Esc, F1: close", // fits 2160p's 78
+                 kernel::canJoinByCode() ? "Up/Down: move  LB/RB: page  A: read  Y, F2: join by friend code  B, F1: close" // with online play connected; both fit 2160p's 78
+                                         : "Up/Down: move   LB/RB: page   A, Enter, click: read   B, Esc, F1: close",
                  P.w - pad * 3);
             outline(P, kBorder, std::max(2.0f, float(s)));
         }
@@ -484,6 +491,32 @@ namespace overlay
             outline(R, kGold, std::max(2.0f, float(s) * 0.75f));
         }
 
+        // A notice: a title and a line under it, top centre, under the unlock pop-up when both show
+        void drawNotice(float W, float H)
+        {
+            const int s = g_scale, small = std::max(1, s - 1);
+            const float glyph = 8.0f * s;
+            const float maxW = W * 0.9f - glyph * 3.4f;
+            const std::vector<std::string> lines = wrap(g_noticeItem.text, size_t(std::max(20.0f, maxW / (8.0f * small))));
+            float contentW = textWidth(g_noticeItem.title, s);
+            for (const std::string& l : lines) contentW = std::max(contentW, textWidth(l, small));
+            const float w = std::min(W * 0.9f, contentW + glyph * 3.4f); // a glyph to spare: the rectangle is floored
+            const float h = glyph * 2.6f + lines.size() * 8.0f * small * 1.5f + glyph * 0.6f;
+            float y = H * 0.06f;
+            if (g_toast && g_toastRect.h > 0 && !g_listOpen) y = g_toastRect.y + g_toastRect.h + glyph * 0.6f;
+            g_noticeRect = { std::floor((W - w) / 2), std::floor(y), std::floor(w), std::floor(h) };
+            const SDL_FRect& R = g_noticeRect;
+            fill(R, kPanel);
+            text(R.x + glyph * 1.2f, R.y + glyph * 0.9f, s, kText, g_noticeItem.title, R.w - glyph * 2.4f);
+            float ly = R.y + glyph * 2.6f;
+            for (const std::string& l : lines)
+            {
+                text(R.x + glyph * 1.2f, ly, small, kDim, l, R.w - glyph * 2.4f);
+                ly += 8.0f * small * 1.5f;
+            }
+            outline(R, kBorder, std::max(2.0f, float(s) * 0.75f));
+        }
+
         // The text-entry panel, centred: what the game asks for, the text so far, the grid of keys
         // (text_entry.h) with the selected one lit, and what the buttons do.
         void drawEntry(float W, float H)
@@ -500,7 +533,15 @@ namespace overlay
                                                      "X: delete   Y: space   Left stick click: abc/ABC",
                                                      "Start, Enter: done   B, Esc: cancel" };
             const float smallLine = 8.0f * small + glyph * 0.4f;
-            const float headerH = glyph * 0.8f + 8.0f * big + glyph * 0.6f + about.size() * smallLine + glyph * 0.4f;
+            // The title in big letters, or in normal ones when it is wider than the grid (THE GAME
+            // CRASHED IN AN ONLINE MATCH), on more lines if it must be: never cut short
+            const std::string titleText = g_entryTitle.empty() ? "ENTER TEXT" : g_entryTitle;
+            const int titleScale = textWidth(titleText, big) <= innerW ? big : s;
+            const std::vector<std::string> title = titleScale == big ? std::vector<std::string>{ titleText }
+                                                                      : wrap(titleText, size_t(innerW / (8.0f * s)));
+            const float titleLine = 8.0f * titleScale + glyph * 0.3f;
+            const float titleH = title.size() * titleLine - glyph * 0.3f;
+            const float headerH = glyph * 0.8f + titleH + glyph * 0.6f + about.size() * smallLine + glyph * 0.4f;
             const float fieldH = glyph * 2.6f;
             const float footerH = glyph * 0.7f + hints.size() * smallLine + glyph * 0.3f;
             const float panelW = innerW + pad * 2;
@@ -512,8 +553,9 @@ namespace overlay
             // Header: the game's title for the field, and its description
             fill({ P.x, P.y, P.w, headerH }, kHeader);
             float y = P.y + glyph * 0.8f;
-            text(P.x + pad, y, big, kText, g_entryTitle.empty() ? "ENTER TEXT" : g_entryTitle, innerW);
-            y += 8.0f * big + glyph * 0.6f;
+            for (size_t i = 0; i < title.size(); i++)
+                text(P.x + pad, y + i * titleLine, titleScale, kText, title[i], innerW);
+            y += titleH + glyph * 0.6f;
             for (const std::string& l : about)
             {
                 text(P.x + pad, y, small, kDim, l);
@@ -616,11 +658,12 @@ namespace overlay
                 SDL_SetRenderDrawColor(g_sw, 70, 90, 70, 255); // stands in for the game in a preview
                 SDL_RenderClear(g_sw);
             }
-            g_listRect = g_toastRect = g_fpsRect = g_entryRect = {};
+            g_listRect = g_toastRect = g_fpsRect = g_entryRect = g_noticeRect = {};
             if (g_listOpen) drawList(float(w), float(h));
             if (g_listOpen && g_detail) drawDetail();
             if (g_entryOpen) drawEntry(float(w), float(h));
             if (g_toast) drawToast(float(w), float(h));
+            if (g_notice) drawNotice(float(w), float(h));
             if (g_showFps && !g_listOpen) drawFps(); // last: on top, as its own upload and blit leave it
             SDL_FlushRenderer(g_sw);
         }
@@ -662,6 +705,36 @@ namespace overlay
                 info("[overlay] pop-up: %s (%u G)%s", g_toastItem.label.c_str(), g_toastItem.gamerscore,
                      g_toastQueue.empty() ? "" : (", " + std::to_string(g_toastQueue.size()) + " more waiting").c_str());
             }
+        }
+
+        // The runtime's notices, one after another; a new one replaces the one showing
+        void updateNotice()
+        {
+            const auto now = clock::now();
+            if (kernel::noticePosted() && kernel::takeNotice(g_noticeItem))
+            {
+                g_notice = true;
+                g_noticeUntil = now + std::chrono::milliseconds(int(kNoticeSeconds * 1000));
+                g_dirty = true;
+                if (!g_noticeItem.clipboard.empty() && !SDL_SetClipboardText(g_noticeItem.clipboard.c_str()))
+                    warn("[overlay] nothing put on the clipboard: %s", SDL_GetError());
+                info("[overlay] notice: %s", g_noticeItem.title.c_str());
+            }
+            else if (g_notice && now >= g_noticeUntil)
+            {
+                g_notice = false;
+                g_dirty = true;
+            }
+        }
+
+        // The friend-code panel (F2, View held with Y pressed, or Y in the list): only while online
+        // play is connected and no match is being played (kernel::canJoinByCode). Not Guide: Steam
+        // and the system take that button too, and opened their own over it.
+        bool askFriendCode()
+        {
+            if (g_entryOpen || !kernel::canJoinByCode()) return false;
+            kernel::askFriendCode();
+            return true;
         }
 
         // A new second of the game's swaps (once a second): the readout's numbers
@@ -811,6 +884,21 @@ namespace overlay
         }
         if (e.type != SDL_EVENT_KEY_DOWN) return false;
         SDL_Keycode k = e.key.key;
+        if (k == SDLK_F2 && kernel::canJoinByCode())
+        {
+            if (!e.key.repeat) askFriendCode();
+            return true;
+        }
+        if (k == SDLK_F3 && kernel::canJoinByCode() && !g_entryOpen)
+        {
+            if (!e.key.repeat) kernel::askOnlineName(); // in a match lobby, a notice that it can't be now
+            return true;
+        }
+        if (k == SDLK_F4 && !(e.key.mod & SDL_KMOD_ALT) && kernel::canJoinByCode() && !g_entryOpen) // Alt+F4 closes the window
+        {
+            if (!e.key.repeat) kernel::askReport(); // with nobody to report, a notice that says so
+            return true;
+        }
         if (k == SDLK_F1)
         {
             if (!g_showAchievements) return false; // the list is off (show_achievements): not our key
@@ -843,6 +931,19 @@ namespace overlay
     void handlePad(uint32_t presses)
     {
         openEntryIfAsked();
+        {
+            // View + Y works only at the menus with online play connected: the log says when that changes
+            static bool joinable = false;
+            const bool now = kernel::canJoinByCode();
+            if (now != joinable)
+            {
+                joinable = now;
+                info("[overlay] %s", now ? "the friend-code panel can be opened now (F2, or View + Y)"
+                                         : "the friend-code panel can't be opened now (a match is being played, or online play isn't connected)");
+            }
+            const bool free = !g_entryOpen && !g_listOpen;
+            hid::setCodeChordsArmed(free && now, free && kernel::canChangeOnlineName(), free && kernel::canReportPlayer());
+        }
         if (!presses) return;
         if (g_entryOpen)
         {
@@ -858,8 +959,20 @@ namespace overlay
             entryAction((presses & kA) ? g_entry.press() : text_entry::Action::None);
             return;
         }
+        if ((presses & kCodeChord) && askFriendCode()) return;
+        if ((presses & kNameChord) && !g_entryOpen && kernel::canChangeOnlineName())
+        {
+            kernel::askOnlineName();
+            return;
+        }
+        if ((presses & kReportChord) && !g_entryOpen && kernel::canReportPlayer())
+        {
+            kernel::askReport();
+            return;
+        }
         if ((presses & kGuide) && g_showAchievements) { setOpen(!g_listOpen); return; }
         if (!g_listOpen) return;
+        if ((presses & kY) && askFriendCode()) return; // openEntryIfAsked closes the list
         if (presses & (kB | kBack))
         {
             if (g_detail) setDetail(false);
@@ -876,9 +989,10 @@ namespace overlay
     void record(vkctx::Context& ctx, VkCommandBuffer cmd, VkImage dst, VkExtent2D extent)
     {
         updateToast();
+        updateNotice();
         updateFps();
         const bool fpsShown = g_showFps && !g_listOpen;
-        if (!g_listOpen && !g_toast && !fpsShown && !g_entryOpen) return; // hidden: nothing recorded
+        if (!g_listOpen && !g_toast && !fpsShown && !g_entryOpen && !g_notice) return; // hidden: nothing recorded
         if (!extent.width || !extent.height) return;
         if (g_gpu.width != extent.width || g_gpu.height != extent.height)
         {
@@ -946,6 +1060,7 @@ namespace overlay
         if (g_listOpen) blitRect(cmd, dst, g_listRect);
         if (g_entryOpen) blitRect(cmd, dst, g_entryRect);
         if (g_toast) blitRect(cmd, dst, g_toastRect);
+        if (g_notice) blitRect(cmd, dst, g_noticeRect);
         if (fpsShown) blitRect(cmd, dst, g_fpsRect);
     }
 
@@ -968,9 +1083,27 @@ namespace overlay
         g_surface = nullptr;
     }
 
-    bool writePreview(const char* path, uint32_t width, uint32_t height, bool detail, bool keyboard)
+    bool writePreview(const char* path, uint32_t width, uint32_t height, bool detail, bool keyboard, bool friendCode)
     {
         if (!ensureSurface(width, height)) return false;
+        if (friendCode)
+        {
+            // What kernel/xsession.cpp asks for and posts (askFriendCode, XamShowFriendsUI), part typed
+            g_entryTitle = "JOIN A FRIEND'S MATCH";
+            g_entryDescription = "Enter the friend code your friend's game shows in the match lobby, under Invite Friends.";
+            g_entry = text_entry::State{};
+            g_entry.text = u"K7M-2";
+            g_entry.maxLength = 7;
+            g_entry.row = 1;
+            g_entry.column = 4;
+            g_entryOpen = true;
+            g_notice = true;
+            g_noticeItem = { "FRIEND CODE  K7M-2QX", "Copied. Your friend presses F2 (or View + Y) and enters it.", {} };
+            draw(width, height, true);
+            bool ok = SDL_SavePNG(g_surface, path);
+            if (!ok) warn("[overlay] could not write %s: %s", path, SDL_GetError());
+            return ok;
+        }
         if (keyboard)
         {
             // The panel as the game's team name field would open it, a few keys in

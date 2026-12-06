@@ -22,14 +22,15 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build shellcheck zlib1g-dev
+          sudo apt-get install -y clang cmake ninja-build shellcheck zlib1g-dev python3-venv
 
       - name: Lint the shell scripts
         # Before the slow steps: a script mistake should not cost a XenonRecomp build.
         run: |
           shellcheck scripts/setup.sh scripts/build_xma_decoder.sh packaging/installer/build_installer.sh \
             packaging/installer/notices.sh packaging/installer/sources.sh \
-            packaging/installer/build_installer_windows.sh packaging/installer/notices_windows.sh
+            packaging/installer/build_installer_windows.sh packaging/installer/notices_windows.sh \
+            scripts/online_test.sh
 
       - name: Build patched XenonRecomp
         run: |
@@ -104,6 +105,18 @@ jobs:
 
       - name: Run the --press script test
         run: ./build/press_script_test
+
+      - name: Build QoS payload check test (header-only)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/qos_payload_test.cpp -o build/qos_payload_test
+
+      - name: Run QoS payload check test
+        run: ./build/qos_payload_test
+
+      - name: Build fuzz page tracker test (#214)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/fuzz/dirty_pages_test.cpp tests/fuzz/dirty_pages.cpp -o build/dirty_pages_test
+
+      - name: Run fuzz page tracker test
+        run: ./build/dirty_pages_test
 
       - name: Build frame timing test (header-only)
         run: clang++ -std=c++20 -Wall -Wextra -O2 tests/frame_stats_test.cpp -o build/frame_stats_test
@@ -226,6 +239,30 @@ jobs:
             -o build/handle_type_test
           ./build/handle_type_test
 
+      - name: Build the notification listener list test (header-only, #223)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/listener_list_test.cpp -o build/listener_list_test
+
+      - name: Run the notification listener list test
+        run: ./build/listener_list_test
+
+      - name: Build the friend-code chord test (header-only, #223)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/code_chord_test.cpp -o build/code_chord_test
+
+      - name: Run the friend-code chord test
+        run: ./build/code_chord_test
+
+      - name: Build the controller-to-user test (header-only, #110)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/user_slots_test.cpp -o build/user_slots_test
+
+      - name: Run the controller-to-user test
+        run: ./build/user_slots_test
+
+      - name: Build the crash note test (header-only, #223)
+        run: clang++ -std=c++20 -Wall -Wextra -O2 tests/crash_note_test.cpp -o build/crash_note_test
+
+      - name: Run the crash note test
+        run: ./build/crash_note_test
+
       - name: Indirect call test, both executables' layouts (the check #210, the table #111)
         run: |
           X=third_party/XenonRecomp
@@ -329,9 +366,32 @@ jobs:
           grep -qE '^  t=2 +29 fps .*speed 92%, longest 117 ms  first use:' speed.txt
           if grep -qF 'speed mean' fps_report.txt; then exit 1; fi
 
+      # The online protocol's cryptography on the game's side (#223): the vendored Monocypher against
+      # the RFCs' examples and Project Wycheproof's tests, the handshake against the published
+      # vector of two other Noise implementations, and the replay window (tests/noise_test.cpp).
+      # No game files. The binary stays for the Python tests below, which run the service's
+      # handshake against it.
+      - name: Build the online cryptography test
+        run: |
+          clang -c -O2 -Wall -Wextra runtime/online/monocypher/monocypher.c -o build/monocypher.o
+          clang++ -std=c++20 -Wall -Wextra -O2 -I runtime tests/noise_test.cpp runtime/online/noise.cpp \
+              runtime/online/crypto.cpp runtime/online/game_tag.cpp build/monocypher.o -o build/noise_test
+
+      - name: Test the online cryptography
+        run: ./build/noise_test
+
       # The tools' unit tests, tests/test_*.py: capture_diff.py's comparison rules against the small
-      # capture pairs in tests/data (#79), shader_effects.py against a hand-built pack (#80), and
-      # pkd.py's archive and mod commands against made-up archives (#169).
+      # capture pairs in tests/data (#79), shader_effects.py against a hand-built pack (#80),
+      # pkd.py's archive and mod commands against made-up archives (#169), and the session
+      # service (#223): its rules with made-up clients, and its side of the handshake against the
+      # published vectors, a third Noise implementation and the game's side built above.
       # No game files or built runtime needed; shader_effects.py's shipped-pack checks skip here.
+      # The service's tests skip without the cryptography package, so it is installed and their
+      # running is checked: a skipped security test must not look like a passed one.
       - name: Test the tools scripts
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          python3 -m venv build/venv
+          build/venv/bin/pip install --quiet cryptography noiseprotocol
+          build/venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+          build/venv/bin/python -m unittest -v tests.test_session_service tests.test_online_noise 2>&1 | tee online_tests.txt
+          if grep -q 'skipped' online_tests.txt; then echo "an online test was skipped"; exit 1; fi

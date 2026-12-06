@@ -12,6 +12,11 @@ namespace installer
     };
     const size_t kKnownReleaseCount = sizeof(kKnownReleases) / sizeof(kKnownReleases[0]);
 
+    // The version in default.xex's execution info once Title Update #2 is applied to it; the disc's
+    // is 2. A console and Xenia keep an update apart from the disc, so an image whose executable has
+    // it was made by hand: the game is built from the disc's own, and the update is given apart.
+    constexpr uint32_t kTitleUpdate2Version = 0x00000202;
+
     CheckResult checkImage(const DiscImage& image)
     {
         CheckResult r;
@@ -67,6 +72,13 @@ namespace installer
                 r.message = "this is " + r.release;
                 return r;
             }
+        }
+        if (r.info.version == kTitleUpdate2Version) {
+            r.status = CheckStatus::Damaged;
+            r.message = "this image's executable already has Title Update 2 merged into it, and the installer needs the disc's "
+                        "own. Make the image from your disc again (a console or Xenia keeps the update apart from the disc), and "
+                        "give the installer the update's package separately (see docs/title-update.md)";
+            return r;
         }
         r.status = CheckStatus::Damaged;
         r.message = "this is Backbreaker, but its executable isn't the known release (SHA-256 " + r.xexSha256 +

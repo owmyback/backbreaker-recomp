@@ -4,7 +4,11 @@
 # the runtime kit, the open-source toolchain and XenonRecomp. The player unzips it and gives the
 # installer their own disc image; the game is built on their PC.
 #
-#   packaging/installer/build_installer_windows.sh [-j N]
+#   packaging/installer/build_installer_windows.sh [-j N] [--online-test]
+#
+# --online-test builds a test installer instead (see build_installer.sh):
+# build-installer-windows-online-test/Backbreaker-Recompiled-online-test-windows-x86_64.zip, the
+# release's kit, no recomplauncher.json, and an installer that puts the game beside the normal one.
 #
 # Cross-compiled on Linux with llvm-mingw, so it runs on the host, not in the build container:
 # it needs what scripts/windows_deps.sh needs (git, cmake, ninja, curl, python3, make) and
@@ -31,8 +35,7 @@ REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$REPO"
 NAME=Backbreaker-Recompiled-windows-x86_64
 OUT=build-installer-windows
-STAGE=$OUT/$NAME
-B=$STAGE/bundle
+TEST=OFF
 XENON=third_party/XenonRecomp
 LM=third_party/llvm-mingw
 # llvm-mingw's Windows release, at the tag scripts/windows_deps.sh pins for the cross-compiler
@@ -42,11 +45,14 @@ jobs=$(nproc 2>/dev/null || echo 4)
 while [ $# -gt 0 ]; do
     case "$1" in
         -j) shift; jobs=$1 ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        --online-test) NAME=Backbreaker-Recompiled-online-test-windows-x86_64 OUT=build-installer-windows-online-test TEST=ON ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
 done
+STAGE=$OUT/$NAME
+B=$STAGE/bundle
 
 say() { printf '[installer-build-windows] %s\n' "$*"; }
 die() { printf '[installer-build-windows] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -82,8 +88,9 @@ install -m 644 config/backbreaker.toml config/backbreaker_switch_tables.toml \
     config/backbreaker_tu2.toml config/backbreaker_tu2_switch_tables.toml "$B/config/"
 
 say "the runtime kit and the installer (BB_PORTABLE, no game files)"
+# Both switches by name: see build_installer.sh
 cmake -S . -B $OUT/build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$REPO/cmake/llvm-mingw.cmake" -DBB_PORTABLE=ON \
-    -DBB_RUNTIME_ONLY=ON -DFFMPEG_XMA="$REPO/third_party/win64/ffmpeg-xma" >/dev/null
+    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=ON -DBB_INSTALLER_ONLINE_TEST=$TEST -DFFMPEG_XMA="$REPO/third_party/win64/ffmpeg-xma" >/dev/null
 ninja -C $OUT/build -j "$jobs" backbreaker_runtime backbreaker_runtime_tu2 backbreaker-installer >/dev/null
 cmake --install $OUT/build --component runtime --prefix "$B/kit" >/dev/null
 install -m 755 $OUT/build/backbreaker-installer.exe "$STAGE/Backbreaker-Recompiled.exe"
@@ -92,8 +99,9 @@ $LM/bin/x86_64-w64-mingw32-strip "$STAGE/Backbreaker-Recompiled.exe"
 # RecompLauncher reads recomplauncher.json from the top of a release's zip (its docs/DEVELOPERS.md,
 # "Where the file goes"). The repository's file is the AppImage's; Windows differs in three things:
 # the program, the game's name (bin/backbreaker.exe), and where the game keeps settings.ini
-# (%LOCALAPPDATA%, the launcher's {local}; its {config} is AppData\Roaming there).
-python3 -I - recomplauncher.json "$STAGE/recomplauncher.json" <<'PY'
+# (%LOCALAPPDATA%, the launcher's {local}; its {config} is AppData\Roaming there). Not for the
+# online test build: the launcher would take it for the game and its updates.
+[ $TEST = ON ] || python3 -I - recomplauncher.json "$STAGE/recomplauncher.json" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))
 appimage, exe = "Backbreaker-Recompiled-x86_64.AppImage", "Backbreaker-Recompiled.exe"
@@ -159,11 +167,17 @@ pin() { sed -n "s/^ARG $1=//p" packaging/portable/Containerfile; }
 } >"$B/MANIFEST.txt"
 
 say "notices: every third-party part's licence and source"
-packaging/installer/notices_windows.sh "$B/NOTICES.txt" "$tag"
+packaging/installer/notices_windows.sh "$B/NOTICES.txt" "$tag" "$OUT"
 
-# For Notepad: CRLF line ends
-sed -e "s|@COMMIT@|$(git rev-parse --short HEAD 2>/dev/null || echo unknown)|" -e 's/$/\r/' \
-    packaging/installer/README-windows.txt >"$STAGE/README.txt"
+# For Notepad: CRLF line ends. The online test build says what it is first.
+{
+    [ $TEST = OFF ] || printf '%s\n' \
+        "ONLINE TEST BUILD, for testing a build before its release. It installs to" \
+        "%LOCALAPPDATA%\\backbreaker-recomp\\install-online-test, beside the normal" \
+        "game, and is added to no Start menu and no Steam library: start it with this program." \
+        "How a test match is set up: docs/test-match.md in the project." ""
+    sed -e "s|@COMMIT@|$(git rev-parse --short HEAD 2>/dev/null || echo unknown)|" packaging/installer/README-windows.txt
+} | sed -e 's/$/\r/' >"$STAGE/README.txt"
 
 # Nothing from a game: no disc image, executable, translated code or title image
 found=$(find "$STAGE" \( -iname '*.iso' -o -iname '*.xex' -o -iname '*.pe' -o -name 'ppc_recomp*' \
@@ -192,4 +206,5 @@ cp "$B/MANIFEST.txt" "$OUT/MANIFEST-windows.txt"
 cp "$B/NOTICES.txt" "$OUT/NOTICES-windows.txt"
 
 say "done: $OUT/$NAME.zip ($(du -h "$OUT/$NAME.zip" | cut -f1)), unpacked $(du -sh "$STAGE" | cut -f1)"
+[ $TEST = OFF ] || say "an ONLINE TEST build: never a release (docs/test-match.md)"
 say "  toolchain $(du -sh "$T" | cut -f1), kit $(du -sh "$B/kit" | cut -f1)"

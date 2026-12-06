@@ -4,7 +4,13 @@
 # bundle unpacked in build-installer/AppDir. It holds no game content - our runtime kit, the open-source
 # toolchain and XenonRecomp - so it can be published once the licences are settled (#138, part 5).
 #
-#   packaging/installer/build_installer.sh
+#   packaging/installer/build_installer.sh [--online-test]
+#
+# --online-test builds a test installer instead, for a match between people before a release
+# (docs/test-match.md), in build-installer-online-test/Backbreaker-Recompiled-online-test-x86_64.AppImage.
+# Its kit is the release's (online play is in both); its installer puts the game beside the normal
+# one (install-online-test) and in no menu or Steam library, and it carries no recomplauncher.json,
+# so RecompLauncher never takes it for the game. The release workflow never passes it.
 #
 # Runs in the portable build container (packaging/portable/Containerfile), starting it with podman or
 # docker when run on the host, like scripts/setup.sh --portable (BB_CONTAINER_ENGINE=docker picks
@@ -29,7 +35,18 @@ set -euo pipefail
 
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$REPO"
-OUT=build-installer
+ONLINE_TEST=0
+for arg in "$@"; do
+    case $arg in
+        --online-test) ONLINE_TEST=1 ;;
+        *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
+    esac
+done
+if [ $ONLINE_TEST = 1 ]; then
+    OUT=build-installer-online-test IMAGE=Backbreaker-Recompiled-online-test-x86_64.AppImage TEST=ON
+else
+    OUT=build-installer IMAGE=Backbreaker-Recompiled-x86_64.AppImage TEST=OFF
+fi
 APPDIR=$OUT/AppDir
 B=$APPDIR/usr/lib/backbreaker-installer
 XENON=third_party/XenonRecomp
@@ -53,8 +70,15 @@ if [ ! -d "$LLVM" ] || [ ! -f /usr/local/share/appimage-runtime-x86_64 ]; then
     # GITHUB_*: the branch a CI build names in the kit's version (cmake/git_version.cmake)
     run=("$engine" run --rm -v "$REPO:/src" -w /src --security-opt label=disable -e GITHUB_REF_NAME -e GITHUB_HEAD_REF)
     if [ "$engine" = podman ]; then run+=(--userns=keep-id); else run+=(--user "$(id -u):$(id -g)"); fi
-    # third_party may be a symlink elsewhere; a worktree's repository is in the main checkout
-    if [ -L third_party ]; then t=$(readlink -f third_party); run+=(-v "$t:$t"); fi
+    # third_party may be a symlink elsewhere; a worktree's repository is in the main checkout. A
+    # relative link is followed from /src in the container, so its folder goes there too.
+    if [ -L third_party ]; then
+        t=$(readlink -f third_party); run+=(-v "$t:$t")
+        case $(readlink third_party) in
+            /*) ;;
+            *) run+=(-v "$t:$(realpath -m "/src/$(readlink third_party)")") ;;
+        esac
+    fi
     if [ -f .git ]; then t=$(cd "$(git rev-parse --git-common-dir)" && pwd); run+=(-v "$t:$t:ro"); fi
     exec "${run[@]}" "$tag" packaging/installer/build_installer.sh "$@"
 fi
@@ -64,7 +88,7 @@ fi
 git -C $XENON apply --reverse --check "$REPO/patches/xenonrecomp-backbreaker-instructions.patch" 2>/dev/null ||
     die "$XENON doesn't have patches/xenonrecomp-backbreaker-instructions.patch applied (scripts/setup.sh applies it)"
 
-rm -rf "$APPDIR" "$OUT/Backbreaker-Recompiled-x86_64.AppImage" "$OUT/MANIFEST.txt" "$OUT/NOTICES.txt"
+rm -rf "$APPDIR" "${OUT:?}/$IMAGE" "$OUT/MANIFEST.txt" "$OUT/NOTICES.txt"
 mkdir -p "$APPDIR/usr/bin" "$B"
 
 say "the XMA decoder (FFmpeg), built once into third_party/ffmpeg-xma-portable"
@@ -89,8 +113,10 @@ install -m 644 config/backbreaker.toml config/backbreaker_switch_tables.toml \
     config/backbreaker_tu2.toml config/backbreaker_tu2_switch_tables.toml "$B/config/"
 
 say "the runtime kit and the installer (BB_PORTABLE, no game files)"
+# Both switches by name, so an earlier configure of this folder can't leave online play out, or
+# leave a test installer's install folder in a release
 cmake -B $OUT/build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DBB_PORTABLE=ON \
-    -DBB_RUNTIME_ONLY=ON -DFFMPEG_XMA="$REPO/third_party/ffmpeg-xma-portable" >/dev/null
+    -DBB_RUNTIME_ONLY=ON -DBB_ONLINE=ON -DBB_INSTALLER_ONLINE_TEST=$TEST -DFFMPEG_XMA="$REPO/third_party/ffmpeg-xma-portable" >/dev/null
 ninja -C $OUT/build backbreaker_runtime backbreaker_runtime_tu2 backbreaker-installer >/dev/null
 cmake --install $OUT/build --component runtime --prefix "$B/kit" >/dev/null
 install -m 755 $OUT/build/backbreaker-installer "$APPDIR/usr/bin/"
@@ -170,30 +196,36 @@ HERE=$(dirname "$(readlink -f "$0")")
 exec "$HERE/usr/bin/backbreaker-installer" "$@"
 RUN
 chmod 755 "$APPDIR/AppRun"
-cat >"$APPDIR/backbreaker-installer.desktop" <<'DESK'
+suffix=
+[ $ONLINE_TEST = 0 ] || suffix=' (online test)'
+# No terminal: from a menu (AppImageLauncher, Gear Lever) it then installs in the desktop's own
+# windows, or plays once the game is installed (installer/desktop.h)
+cat >"$APPDIR/backbreaker-installer.desktop" <<DESK
 [Desktop Entry]
 Type=Application
-Name=Backbreaker Installer
+Name=Backbreaker Installer$suffix
 Comment=Builds Backbreaker from your own disc image (static recompilation)
 Exec=backbreaker-installer
 Icon=backbreaker-installer
 Categories=Game;
-Terminal=true
+Terminal=false
 DESK
 # A plain 1x1 PNG: the game's own icon is the player's (tools/title_icon.py), never shipped
 printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x04\x00\x09\xfb\x03\xfd\xe3U\xf2\x9c\x00\x00\x00\x00IEND\xaeB`\x82' \
     >"$APPDIR/backbreaker-installer.png"
 ln -s backbreaker-installer.png "$APPDIR/.DirIcon"
-# RecompLauncher reads /recomplauncher.json from the AppImage itself (#138, part 4)
-install -m 644 recomplauncher.json "$APPDIR/recomplauncher.json"
+# RecompLauncher reads /recomplauncher.json from the AppImage itself (#138, part 4). Not for the
+# online test build: the launcher would take it for the game and its updates
+[ $ONLINE_TEST = 1 ] || install -m 644 recomplauncher.json "$APPDIR/recomplauncher.json"
 # -no-xattrs: the build machine's extended attributes (SELinux labels on Fedora) have no place in a
 # published image, and they make mksquashfs write extended symlink inodes, which RecompLauncher's
 # reader (the backhand crate, 0.21) can't read: it then ignores the embedded recomplauncher.json
 mksquashfs "$APPDIR" $OUT/.fs.squashfs -root-owned -noappend -no-xattrs -comp zstd -Xcompression-level 15 -quiet >/dev/null
-cat /usr/local/share/appimage-runtime-x86_64 $OUT/.fs.squashfs >$OUT/Backbreaker-Recompiled-x86_64.AppImage
-chmod 755 $OUT/Backbreaker-Recompiled-x86_64.AppImage
+cat /usr/local/share/appimage-runtime-x86_64 $OUT/.fs.squashfs >"$OUT/$IMAGE"
+chmod 755 "$OUT/$IMAGE"
 rm -f $OUT/.fs.squashfs
 cp "$B/MANIFEST.txt" "$B/NOTICES.txt" $OUT/
 
-say "done: $OUT/Backbreaker-Recompiled-x86_64.AppImage ($(du -h $OUT/Backbreaker-Recompiled-x86_64.AppImage | cut -f1)), unpacked $(du -sh "$APPDIR" | cut -f1)"
+say "done: $OUT/$IMAGE ($(du -h "$OUT/$IMAGE" | cut -f1)), unpacked $(du -sh "$APPDIR" | cut -f1)"
+[ $ONLINE_TEST = 0 ] || say "an ONLINE TEST build: never a release (docs/test-match.md)"
 say "  toolchain $(du -sh "$T" | cut -f1), sysroot $(du -sh "$S" | cut -f1), kit $(du -sh "$B/kit" | cut -f1)"

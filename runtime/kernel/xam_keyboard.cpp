@@ -10,6 +10,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -34,13 +36,22 @@ namespace
     std::atomic<bool> g_asked{false};
     kernel::TextEntryRequest g_request;
     uint32_t g_buffer = 0, g_bufferLength = 0, g_overlapped = 0, g_result = 0;
+    // Set when the runtime asked, not the game: the answer goes here and into no guest buffer
+    std::function<void(bool, const std::u16string&)> g_done;
 
+    std::mutex g_noticeLock;
+    std::deque<kernel::Notice> g_notices;
+    std::atomic<bool> g_noticePosted{false};
+    constexpr size_t kNoticeLimit = 8; // waiting; the oldest goes first
+
+    // A guest's UTF-16 text, up to 1024 characters; it ends early where guest memory does (#113)
     std::u16string guestString(uint32_t p)
     {
         std::u16string s;
         if (!p) return s;
         for (uint32_t i = 0; i < 1024; i++)
         {
+            if (!span(p + i * 2, 2)) break;
             const uint16_t c = read16(p + i * 2);
             if (!c) break;
             s.push_back(char16_t(c));
@@ -92,10 +103,63 @@ namespace kernel
         return true;
     }
 
+    bool askText(TextEntryRequest request, std::function<void(bool accepted, const std::u16string& text)> done)
+    {
+        std::unique_lock lock(g_lock);
+        if (g_haveAnswer)
+        {
+            // --keyboard-text answers the runtime's requests too, at once (scripts/online_test.sh --crash)
+            const std::u16string answer = g_answer;
+            lock.unlock();
+            info("[xam] keyboard (%s): answered with --keyboard-text", plain(request.title).c_str());
+            done(true, answer);
+            return true;
+        }
+        if (!g_interactive || g_stage != Stage::Idle) return false;
+        if (request.text.size() > request.maxLength) request.text.resize(request.maxLength);
+        g_request = std::move(request);
+        g_done = std::move(done);
+        g_buffer = g_bufferLength = g_overlapped = 0;
+        g_stage = Stage::Asked;
+        g_asked.store(true, std::memory_order_relaxed);
+        return true;
+    }
+
+    void postNotice(Notice notice)
+    {
+        std::lock_guard lock(g_noticeLock);
+        if (g_notices.size() >= kNoticeLimit) g_notices.pop_front();
+        g_notices.push_back(std::move(notice));
+        g_noticePosted.store(true, std::memory_order_relaxed);
+    }
+
+    bool noticePosted() { return g_noticePosted.load(std::memory_order_relaxed); }
+
+    bool takeNotice(Notice& out)
+    {
+        std::lock_guard lock(g_noticeLock);
+        if (g_notices.empty()) return false;
+        out = std::move(g_notices.front());
+        g_notices.pop_front();
+        g_noticePosted.store(!g_notices.empty(), std::memory_order_relaxed);
+        return true;
+    }
+
     void finishTextEntry(bool accepted, const std::u16string& text)
     {
-        std::lock_guard lock(g_lock);
+        std::unique_lock lock(g_lock);
         if (g_stage != Stage::Shown) return;
+        if (g_done)
+        {
+            // The runtime's own question: no guest buffer, no XOVERLAPPED
+            const auto done = std::move(g_done);
+            g_done = nullptr;
+            g_stage = Stage::Idle;
+            g_finished.notify_all();
+            lock.unlock();
+            done(accepted, text);
+            return;
+        }
         if (accepted) writeText(g_buffer, g_bufferLength, text);
         g_result = accepted ? ERROR_SUCCESS : ERROR_CANCELLED;
         if (accepted) info("[xam] keyboard: \"%s\" entered", plain(text).c_str());
@@ -104,6 +168,21 @@ namespace kernel
         g_stage = Stage::Idle;
         g_finished.notify_all();
     }
+}
+
+// u32 XamShowMessageBoxUIEx(u32 UserIndex, wchar* Title, wchar* Text, u32 ButtonCount, wchar** Buttons,
+//                           u32 FocusButton, u32 Flags, u32, MESSAGEBOX_RESULT* Result,
+//                           XOVERLAPPED* Overlapped): a message box of the system's. The game's one
+// call (an error it reports, TU2 0x8240D5xx) waits for the box only when the answer is
+// ERROR_IO_PENDING, so ERROR_SUCCESS, which it had before this was written, lets it go on without
+// one; what changes is that the text it wanted shown is in the log and on the screen.
+GUEST_IMPORT(XamShowMessageBoxUIEx)
+{
+    const std::u16string title = guestString(ctx.r4.u32), text = guestString(ctx.r5.u32);
+    warn("[xam] the game asked for a message box: \"%s\" \"%s\" (flags %X)", plain(title).c_str(), plain(text).c_str(),
+         ctx.r9.u32);
+    kernel::postNotice({ title.empty() ? "MESSAGE" : plain(title), plain(text), {} });
+    ctx.r3.u64 = 0;
 }
 
 // u32 XamShowKeyboardUI(u32 UserIndex, u32 Flags, wchar* DefaultText, wchar* Title, wchar* Description,

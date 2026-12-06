@@ -1,0 +1,10 @@
+:root { color-scheme: dark; }
+body { margin: 0; background: #0e1422; color: #eceff8; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+h1 { font-size: 1.6rem; margin: 0 0 1rem; }
+table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+th, td { text-align: left; padding: 0.5rem 0.6rem; border-bottom: 1px solid #28405f; }
+th { color: #8088a0; font-weight: 600; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; }
+td.code { font-family: ui-monospace, monospace; letter-spacing: 0.08em; color: #f2c64c; }
+#status.stale { color: #f2c64c; }
+#totals, .how { color: #8088a0; font-size: 0.9rem; }

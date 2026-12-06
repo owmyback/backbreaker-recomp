@@ -31,6 +31,17 @@ screenshots/
 build-portable/
 build-installer/
 build-installer-windows/
+build-installer-online-test/
+build-installer-windows-online-test/
 dist/
 ppc-tu2/
 build-tu2/
+build-fuzz/
+
+# libFuzzer's saved inputs (#214): findings stay private until they are fixed and released;
+# corpora and findings go in .local/fuzz/
+crash-*
+leak-*
+timeout-*
+oom-*
+slow-unit-*

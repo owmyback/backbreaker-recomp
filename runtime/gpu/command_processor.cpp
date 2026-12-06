@@ -437,6 +437,7 @@ namespace gpu
                     const double now = hostSeconds();
                     {
                         std::lock_guard g(g_frameStatsLock);
+                        g_frameStats.setLongestFrame(frame_rate::longestFrame());
                         g_frameStats.onSwap(now);
                         if (lastSwap != 0) pacingOnSwap(now - lastSwap);
                     }

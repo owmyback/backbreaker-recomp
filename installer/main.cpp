@@ -5,6 +5,7 @@
 // image's path is never printed: messages say "the image" (as scripts/setup.sh does).
 #include "build.h"
 #include "crypto.h"
+#include "desktop.h"
 #include "disc.h"
 #include "game_check.h"
 #include "menu_entry.h"
@@ -25,8 +26,21 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 using namespace installer;
+
+// A test installer (build_installer.sh --online-test, CMake's BB_INSTALLER_ONLINE_TEST)
+#ifdef BB_INSTALLER_ONLINE_TEST
+#define kInstallFolder "install-online-test"
+constexpr bool kOnlineTest = true;
+#else
+#define kInstallFolder "install"
+constexpr bool kOnlineTest = false;
+#endif
 
 namespace
 {
@@ -76,7 +90,8 @@ namespace
 
     // After the usage line, which names selfCommand()
     const char kUsageText[] =
-        "  (no command)                      play, once the game is installed in the default folder\n"
+        "  (no command)                      play, once the game is installed in the default folder; before that,\n"
+        "                                    double-clicked: asks for your disc image and installs it\n"
         "  check <image>                     is it Backbreaker, the release this project supports?\n"
         "  list <image>                      the disc's files (tools/xdvdfs.py's listing)\n"
         "  extract <image> <dir> --all       every file, under <dir> (tools/xdvdfs.py --all)\n"
@@ -96,9 +111,9 @@ namespace
         "  ppc-inputs [--bundle <dir>]       a hash of what this bundle translates and compiles the game with\n"
         "options: --prefix <dir>   where the game is installed (default: "
 #ifdef _WIN32
-        "%LOCALAPPDATA%\\backbreaker-recomp\\install"
+        "%LOCALAPPDATA%\\backbreaker-recomp\\" kInstallFolder
 #else
-        "~/.local/share/backbreaker-recomp/install"
+        "~/.local/share/backbreaker-recomp/" kInstallFolder
 #endif
         ")\n"
         "         --jobs <n>       parallel compiles (default: by CPU threads and free memory)\n"
@@ -138,9 +153,13 @@ namespace
                selfCommand() + " install <your disc image>" + prefixOption(prefix) + ")";
     }
 
+    // The last message fail() gave, for the window a double-click on Linux ends with
+    std::string lastFailure;
+
     int fail(int code, const std::string& message)
     {
         std::fprintf(stderr, "backbreaker-installer: %s\n", message.c_str());
+        lastFailure = message;
         return code;
     }
 
@@ -222,13 +241,15 @@ namespace
 #ifdef _WIN32
     // install from a terminal or a double-click: Backbreaker in the Start menu, with the title's
     // icon (installer/platform.h). Not with --progress: a launcher has its own entry for the game.
-    void addMenuEntry(const std::string& prefix)
+    bool addMenuEntry(const std::string& prefix)
     {
         std::string error;
-        if (!platform::writeStartMenuShortcut(nativePath(prefix + "/" + gameProgram()), shortcutIcon(prefix), error))
+        if (!platform::writeStartMenuShortcut(nativePath(prefix + "/" + gameProgram()), shortcutIcon(prefix), error)) {
             std::printf("[installer] no Start-menu shortcut: %s\n", error.c_str());
-        else
-            std::printf("[installer] added Backbreaker to your Start menu (%s)\n", platform::startMenuShortcutPath().c_str());
+            return false;
+        }
+        std::printf("[installer] added Backbreaker to your Start menu (%s)\n", platform::startMenuShortcutPath().c_str());
+        return true;
     }
 
     // Linux desktops take a window's name and icon from an entry; Windows takes the window's own
@@ -236,7 +257,7 @@ namespace
 #else
     // install from a terminal: Backbreaker in the applications menu, with the title's icon
     // (installer/menu_entry.h). Not with --progress: a launcher has its own entry for the game.
-    void addMenuEntry(const std::string& prefix)
+    bool addMenuEntry(const std::string& prefix)
     {
         const std::string text = menuEntry(prefix + "/bin/backbreaker", prefix + "/game/icon.png");
         const std::string path = menuEntryPath();
@@ -245,8 +266,11 @@ namespace
             std::printf("[installer] no applications-menu entry: the folder's path has a \", `, $ or \\ in it\n");
         else if (!replaceFile(path, text.data(), text.size(), error))
             std::printf("[installer] no applications-menu entry: %s\n", error.c_str());
-        else
+        else {
             std::printf("[installer] added Backbreaker to your applications menu (%s)\n", path.c_str());
+            return true;
+        }
+        return false;
     }
 
     // A launcher's install (--progress) and a launcher's start (RECOMPLAUNCHER_MODE): the same file,
@@ -281,8 +305,13 @@ namespace
     // account on this machine, starting <prefix>/bin/backbreaker with the title's icon
     // (installer/steam_shortcut.h). Steam has to be closed: it writes its list back when it closes.
     // Not with --progress: a launcher has its own Add to Steam, and the game would be there twice.
-    int addToSteam(const std::string& prefix, bool required)
+    // `inSteam` says where it left the game.
+    enum class InSteam { Yes, SteamRunning, No }; // Yes: added, updated or already there
+    int addToSteam(const std::string& prefix, bool required, InSteam* inSteam = nullptr)
     {
+        InSteam ignored;
+        InSteam& where = inSteam ? *inSteam : ignored;
+        where = InSteam::No;
         auto note = [&](const std::string& why) -> int {
             if (required) return fail(kFailed, why);
             std::printf("[installer] not added to Steam: %s\n", why.c_str());
@@ -290,10 +319,12 @@ namespace
         };
         const std::vector<SteamInstall> installs = findSteamInstalls();
         if (installs.empty()) return note("Steam isn't installed, or hasn't been started yet");
-        if (steamRunning())
+        if (steamRunning()) {
+            where = InSteam::SteamRunning;
             return note("Steam is running, and it would write its own list of games over the shortcut when it closes. "
                         "Exit Steam (its Steam menu, Exit; on a Steam Deck, in Desktop Mode), then run: " + selfCommand() +
                         " add-to-steam" + prefixOption(prefix));
+        }
         SteamShortcut s;
         s.name = "Backbreaker";
         s.exe = nativePath(prefix + "/" + gameProgram());
@@ -342,6 +373,7 @@ namespace
         }
         const unsigned accounts = added + updated + unchanged;
         if (!accounts) return failed ? (required ? kFailed : kOk) : note("nobody has signed in to Steam on this machine yet");
+        where = InSteam::Yes;
         const std::string forWhom = accounts == 1 ? "" : " for " + std::to_string(accounts) + " Steam accounts";
         if (added + updated == 0)
             std::printf("[installer] Backbreaker is already in Steam%s\n", forWhom.c_str());
@@ -555,9 +587,12 @@ namespace
         std::string updateDir; // --update-dir, else updateFolder()
         unsigned jobs = 0;
         bool progress = false;
-        bool menuEntry = true; // install: --no-menu-entry
-        bool steam = true;     // install: --no-steam
+        // install: --no-menu-entry, --no-steam. Neither for an online test build, whose entry would
+        // take the place of the normal game's
+        bool menuEntry = !kOnlineTest;
+        bool steam = !kOnlineTest;
         std::vector<std::string> gameArgs; // after --
+        ProgressFn report; // install: a double-click's progress window (Linux), in place of makeProgress's
     };
 
     bool parseOptions(const std::vector<std::string>& a, bool wantImage, Options& o)
@@ -625,9 +660,16 @@ namespace
         return kOk;
     }
 
-    int cmdInstall(const Options& o)
+    // What install did besides building the game: for the window a double-click on Linux ends with
+    struct Installed
     {
-        const ProgressFn progress = makeProgress(o.progress);
+        bool menuEntry = false;
+        InSteam steam = InSteam::No;
+    };
+
+    int cmdInstall(const Options& o, Installed* installed = nullptr)
+    {
+        const ProgressFn progress = o.report ? o.report : makeProgress(o.progress);
         InstallLock lock;
         std::string error;
         if (!lock.acquire(o.prefix, error)) return fail(kFailed, error);
@@ -647,8 +689,10 @@ namespace
         if (o.progress) addHiddenEntry(o.prefix);
         else {
             std::printf("[installer] installed in %s\n", o.prefix.c_str());
-            if (o.menuEntry) addMenuEntry(o.prefix);
-            if (o.steam) addToSteam(o.prefix, false);
+            Installed ignored;
+            Installed& done = installed ? *installed : ignored;
+            if (o.menuEntry) done.menuEntry = addMenuEntry(o.prefix);
+            if (o.steam) addToSteam(o.prefix, false, &done.steam);
             std::printf("[installer] start it with: %s play%s\n", selfCommand().c_str(), prefixOption(o.prefix).c_str());
             // The game finds its files from its own path (runtime/paths.cpp), so it needs no options
             std::printf("[installer] or start %s itself\n", nativePath(o.prefix + "/" + gameProgram()).c_str());
@@ -766,11 +810,111 @@ namespace
         if (!started) return fail(kFailed, "can't start " + game + " (" + error + ")");
         return code;
     }
+
+#ifndef _WIN32
+    // Double-clicked in a file manager, or a Steam shortcut to this program, with nothing installed
+    // yet: there is no terminal to read, so the desktop's dialog program asks for the disc image,
+    // shows the install and says how it went (installer/desktop.h). What a terminal would have shown
+    // goes to <data home>/backbreaker-recomp/logs/installer.log. Without a dialog program a
+    // notification says how to install from a terminal, and this returns -1 (without a display too).
+    int installFromDesktop(Options& o)
+    {
+        namespace fs = std::filesystem;
+        if (!desktop::hasDisplay()) return -1; // a script's, say: the usage, as before
+        desktop::Dialogs dialogs;
+        const std::string intro =
+            std::string(kOnlineTest ? "This is an online test build of the installer, for testing a build before its release. "
+                                      "It installs beside the normal game, and adds it to no menu and no Steam library.\n\n"
+                                    : "") +
+            "Backbreaker isn't installed yet. It is built on this computer from your own disc image of Backbreaker for "
+            "Xbox 360 (an .iso file): under a minute on a fast PC, longer on a Steam Deck.\n\nChoose that file next.";
+        desktop::Answer answer = desktop::Answer::Failed;
+        if (dialogs.find(kOnlineTest ? "Backbreaker Installer (online test)" : "Backbreaker Installer"))
+            answer = dialogs.ask(intro, "Choose the image", "Not now");
+        if (answer == desktop::Answer::Failed) {
+            desktop::notify("Backbreaker isn't installed yet", "Install it from your disc image of Backbreaker in a terminal: " +
+                                                                   selfCommand() + " install <your disc image>");
+            return -1;
+        }
+        if (answer == desktop::Answer::No) return kUsage;
+        std::string startDir;
+        if (const char* a = std::getenv("APPIMAGE"); a && a[0] == '/') startDir = fs::path(a).parent_path().string();
+        if (const char* home = std::getenv("HOME"); startDir.empty() && home && home[0] == '/') startDir = home;
+        if (startDir.empty()) startDir = "/";
+        const std::string image = dialogs.pickDiscImage(startDir);
+        if (image.empty() || !parseOptions({"install", image}, true, o)) return kUsage;
+
+        // The terminal's lines from here, so a failed install's details are somewhere to read
+        const std::string log = dataHome() + "/backbreaker-recomp/logs/installer.log";
+        std::error_code ec;
+        fs::create_directories(fs::path(log).parent_path(), ec);
+        bool logged = false;
+        if (const int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); fd >= 0) {
+            std::fflush(stdout);
+            std::fflush(stderr);
+            logged = dup2(fd, STDOUT_FILENO) >= 0 && dup2(fd, STDERR_FILENO) >= 0;
+            close(fd);
+            std::setvbuf(stdout, nullptr, _IOLBF, 0); // each line as it comes, as in a terminal
+        }
+        desktop::ProgressWindow window;
+        window.start(dialogs, "checking your disc image");
+        o.report = [&window](double fraction, const std::string& step) { window.update(fraction, step); };
+        Installed done;
+        const int rc = cmdInstall(o, &done);
+        std::fflush(stdout);
+        o.report = nullptr;
+        window.close();
+        if (rc != kOk) {
+            // A compile's failure goes on with its log's last lines: those are in installer.log
+            std::string why = lastFailure.substr(0, lastFailure.find('\n'));
+            while (!why.empty() && (why.back() == ':' || why.back() == ' ')) why.pop_back();
+            std::string text = "Backbreaker wasn't installed.";
+            if (!why.empty()) {
+                why[0] = char(std::toupper(static_cast<unsigned char>(why[0])));
+                text += "\n\n" + why + (why.back() == '.' ? "" : ".");
+            }
+            if (logged) text += "\n\nWhat the installer did is in " + log;
+            dialogs.tell(text, true);
+            return rc;
+        }
+        std::string text = kOnlineTest      ? "The online test build is installed. Starting this program again starts it."
+                           : done.menuEntry ? "Backbreaker is installed. Start it from your applications menu, or by "
+                                              "starting this program again."
+                                            : "Backbreaker is installed. Starting this program again starts it.";
+        if (done.steam == InSteam::Yes) text += "\n\nIt's in Steam's library too, from the next time Steam starts.";
+        if (done.steam != InSteam::SteamRunning) {
+            dialogs.tell(text, false);
+            return kOk;
+        }
+        // Steam writes its own list of games over the shortcut when it closes, so it waits for that
+        text += "\n\nIt isn't in Steam's library yet, because Steam is running. To add it, exit Steam (its Steam menu, "
+                "Exit), then choose Add to Steam.";
+        while (dialogs.ask(text, "Add to Steam", "Not now") == desktop::Answer::Yes) {
+            InSteam steam = InSteam::No;
+            addToSteam(o.prefix, true, &steam);
+            if (steam == InSteam::Yes) {
+                dialogs.tell("Backbreaker is in Steam's library now, from the next time Steam starts.", false);
+                break;
+            }
+            if (steam == InSteam::No) {
+                dialogs.tell("Backbreaker couldn't be added to Steam: " + lastFailure + ".", true);
+                break;
+            }
+            text = "Steam is still running. Exit it (its Steam menu, Exit), then choose Add to Steam.";
+        }
+        return kOk;
+    }
+#endif
 }
 
 int main(int argc, char** argv)
 {
     std::vector<std::string> a(argv + 1, argv + argc);
+    if (kOnlineTest)
+        std::fprintf(stderr, "This is an online test build of the installer, for testing a build before its release. It\n"
+                             "installs to\n    %s\nbeside the normal game, and adds it to no "
+                             "menu and no Steam library.\n\n",
+                     defaultPrefix().c_str());
     if (a.empty()) {
         // Double-clicked, or a shortcut with no launch options (Steam's non-Steam game): the game,
         // once it's installed where install puts it by default
@@ -792,13 +936,19 @@ int main(int argc, char** argv)
                             "image onto it.\n");
             else if (parseOptions({"install", image}, true, o)) {
                 rc = cmdInstall(o);
-                if (rc == kOk)
+                if (rc == kOk && kOnlineTest)
+                    std::printf("\nStarting this program again starts the game (the online test build).\n");
+                else if (rc == kOk)
                     std::printf("\nBackbreaker is in the Start menu now. Starting this program again starts the game too.\n");
             }
             std::fprintf(stderr, "\nPress Enter to close this window.");
             std::getchar();
             return rc;
         }
+#else
+        // The same from a file manager or a Steam shortcut, which give it no terminal: in windows
+        if (!isatty(STDIN_FILENO) && !isatty(STDERR_FILENO))
+            if (const int rc = installFromDesktop(o); rc >= 0) return rc;
 #endif
         printUsage(stderr);
         return kUsage;

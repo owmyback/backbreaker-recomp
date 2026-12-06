@@ -1,7 +1,9 @@
 // Controller input (XAM): up to 4 host controllers through SDL3 (users 0-3), plus scripted
 // presses (--press), one script per pad. Structures follow XInput / Xenia's xam_input.cc.
 #include "hid.h"
+#include "code_chord.h"
 #include "press_script.h"
+#include "user_slots.h"
 #include "../kernel/import_support.h"
 #include "../log.h"
 
@@ -15,6 +17,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace mem;
@@ -311,17 +314,23 @@ namespace
         return p;
     }
 
-    SDL_Gamepad* g_open[kMaxUsers] = {};
-    SDL_JoystickID g_openId[kMaxUsers] = {};
+    static_assert(hid::UserSlots::kUsers == kMaxUsers);
+    static_assert(sizeof(SDL_JoystickID) == sizeof(uint32_t));
+    hid::UserSlots g_slots;                   // which controller is which user (user_slots.h)
+    SDL_Gamepad* g_open[kMaxUsers] = {};      // and its SDL handle
     bool g_sdlReady = false;
 
     // The overlay's presses from real controllers (g_captured, above). kGuideMask is outside the
     // XINPUT_GAMEPAD_* buttons the game sees.
-    constexpr uint16_t kGuideMask = 0x0400;
+    constexpr uint16_t kGuideMask = 0x0400, kCodeChordMask = 0x0800;
+    constexpr uint32_t kNameChordMask = 0x10000;   // View held with X pressed: past the 16 bits of a controller's buttons
+    constexpr uint32_t kReportChordMask = 0x20000; // View held with B pressed
     uint16_t g_menuHeld[kMaxUsers] = {};
     double g_menuRepeat[kMaxUsers] = {};      // when a held direction counts as pressed again
     uint16_t g_heldAtRelease[kMaxUsers] = {}; // buttons the game doesn't see until they are let go
     std::atomic<uint32_t> g_menuPresses{0};
+    hid::CodeChord g_chord[kMaxUsers];        // View held with Y pressed: the friend-code panel; with X, the name's; with B, a report
+    std::atomic<uint16_t> g_chordArmed{0}; // the buttons that make a chord with View now: any of Y, X and B
 }
 
 namespace hid
@@ -344,26 +353,51 @@ namespace hid
     {
         if (!g_sdlReady) return;
         SDL_UpdateGamepads();
-        // Users 0-3 = the first four controllers, in the order SDL lists them
+        // Users 0-3: a controller keeps its user while it is connected, a new one takes the lowest
+        // free user, and the first to press a button becomes user 0 (user_slots.h)
         int count = 0;
         SDL_JoystickID* ids = SDL_GetGamepads(&count);
+        uint8_t gone = 0, came = 0;
+        g_slots.update(reinterpret_cast<const uint32_t*>(ids), ids ? count : 0, gone, came);
+        SDL_free(ids);
         for (int u = 0; u < kMaxUsers; u++)
         {
-            SDL_JoystickID id = u < count ? ids[u] : 0;
-            if (g_open[u] && g_openId[u] != id)
+            if ((gone >> u) & 1)
             {
                 info("[hid] controller on user %d disconnected", u);
-                SDL_CloseGamepad(g_open[u]);
+                if (g_open[u]) SDL_CloseGamepad(g_open[u]);
                 g_open[u] = nullptr;
             }
-            if (id && !g_open[u])
+            if ((came >> u) & 1)
             {
-                g_open[u] = SDL_OpenGamepad(id);
-                g_openId[u] = id;
+                g_open[u] = SDL_OpenGamepad(g_slots.id[u]);
                 if (g_open[u]) info("[hid] controller on user %d: %s", u, SDL_GetGamepadName(g_open[u]));
+                else g_slots.id[u] = 0; // tried again at the next look
             }
         }
-        SDL_free(ids);
+        if (!g_slots.settled)
+        {
+            bool pressing[kMaxUsers] = {};
+            for (int u = 0; u < kMaxUsers; u++) pressing[u] = g_open[u] && readSdl(g_open[u]).buttons != 0;
+            if (const int was = g_slots.firstPress(pressing); was > 0)
+            {
+                // Everything kept for a user goes with its controller (the game's rumble too: at this
+                // point it is the boot logos or the title screen)
+                std::lock_guard guard(g_hostLock);
+                std::swap(g_open[0], g_open[was]);
+                std::swap(g_host[0], g_host[was]);
+                std::swap(g_menuHeld[0], g_menuHeld[was]);
+                std::swap(g_menuRepeat[0], g_menuRepeat[was]);
+                std::swap(g_heldAtRelease[0], g_heldAtRelease[was]);
+                std::swap(g_chord[0], g_chord[was]);
+                g_host[0].rumbleDirty = g_host[was].rumbleDirty = true;
+                if (g_open[was])
+                    info("[hid] %s pressed a button first: it is user 0 now, the one signed in to the profile, and %s is user %d",
+                         SDL_GetGamepadName(g_open[0]), SDL_GetGamepadName(g_open[was]), was);
+                else
+                    info("[hid] %s pressed a button first: it is user 0 now, the one signed in to the profile", SDL_GetGamepadName(g_open[0]));
+            }
+        }
 
         double t = now();
         std::lock_guard guard(g_hostLock);
@@ -374,10 +408,16 @@ namespace hid
             {
                 if (h.connected) h = HostPad{}; // keys released, rumble off
                 g_menuHeld[u] = g_heldAtRelease[u] = 0;
+                g_chord[u] = {};
                 continue;
             }
             h.connected = true;
             Pad raw = readSdl(g_open[u]);
+            const bool captured = g_captured.load(std::memory_order_relaxed);
+            // View held with Y pressed, for the friend-code panel, or with X, for the name's: what the
+            // game gets of the two
+            uint16_t chordSeen = raw.buttons;
+            const uint16_t chord = g_chord[u].step(t, raw.buttons, captured ? 0 : g_chordArmed.load(std::memory_order_relaxed), chordSeen);
             // Menu presses for the overlay: button edges, the Guide (PS) button, and the left stick
             // pushed past half way counted as the d-pad
             uint16_t menu = raw.buttons;
@@ -396,16 +436,18 @@ namespace hid
                 presses |= directions;
                 g_menuRepeat[u] = t + 0.125;
             }
-            g_menuPresses.fetch_or(uint32_t(presses), std::memory_order_relaxed);
+            if (chord == hid::CodeChord::kY) presses |= kCodeChordMask;
+            g_menuPresses.fetch_or(uint32_t(presses) | (chord == hid::CodeChord::kX ? kNameChordMask : 0) |
+                                       (chord == hid::CodeChord::kB ? kReportChordMask : 0),
+                                   std::memory_order_relaxed);
             g_menuHeld[u] = menu;
             // What the overlay was closed with (B on the list, A on the keyboard's Done) is still
             // down when the game gets the controllers back: it stays released until it is let go,
             // or the game would take it as a press of its own
-            const bool captured = g_captured.load(std::memory_order_relaxed);
             if (captured) g_heldAtRelease[u] = raw.buttons;
             else g_heldAtRelease[u] &= raw.buttons;
             Pad seen = raw;
-            seen.buttons &= uint16_t(~g_heldAtRelease[u]);
+            seen.buttons = chordSeen & uint16_t(~g_heldAtRelease[u]);
             h.pad = captured ? Pad{} : seen; // keys below release too
             // Keystroke edges
             for (size_t k = 0; k < std::size(kKeys); k++)
@@ -438,6 +480,12 @@ namespace hid
         else
             g_captureTo = now();
         g_captured = captured;
+    }
+
+    void setCodeChordsArmed(bool friendCode, bool name, bool report)
+    {
+        g_chordArmed.store(uint16_t((friendCode ? hid::CodeChord::kY : 0) | (name ? hid::CodeChord::kX : 0) | (report ? hid::CodeChord::kB : 0)),
+                           std::memory_order_relaxed);
     }
 
     uint32_t takeMenuPresses()

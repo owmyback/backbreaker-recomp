@@ -14,6 +14,7 @@
 #include "../gpu/capture.h"
 #include "../hid/hid.h"
 #include "../log.h"
+#include "../sandbox.h"
 #include "../debug/thread_times.h"
 #include "../memory.h"
 #include "../settings.h"
@@ -669,6 +670,7 @@ namespace video
             g_statPresents++;
             if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) return false;
             if (r != VK_SUCCESS) fatal("[video] vkQueuePresentKHR: %d", int(r));
+            sandbox::windowUp(); // the first frame is up: the window, audio and swapchain have their connections (sandbox.h)
             if (vk.shotPending) { writeScreenshot(); vk.shotPending = false; }
             return true;
         }

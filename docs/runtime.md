@@ -76,7 +76,21 @@ with nothing from the host but glibc, a Vulkan driver and the kernel: no Python,
 
 The program inside is `backbreaker-installer`, but nothing puts it on the PATH: it runs as the
 AppImage, and its messages name the AppImage's own path (`$APPIMAGE`). With no command it plays,
-once the game is installed in the default folder, and prints its help otherwise.
+once the game is installed in the default folder, and before that prints its help in a terminal.
+
+**A double-click with nothing installed** (a file manager, or a Steam shortcut to the AppImage: no
+terminal on stdin or stderr) asks for the disc image and installs it in windows of the desktop's
+own dialog program (`installer/desktop.h`): zenity, which GNOME and a Steam Deck have, else kdialog
+(KDE's, driven over D-Bus with `dbus-send` for its progress window). A question first, then the
+file chooser (starting in the AppImage's folder), a progress window with the install's steps, and
+how it went. The menu entry and the Steam shortcut are added as from a terminal; while Steam is
+running, the last window has an Add to Steam button for once it is closed. What a terminal would
+have shown goes to `~/.local/share/backbreaker-recomp/logs/installer.log` (`$XDG_DATA_HOME`), which
+the window names when the install fails. With neither program, a notification (`notify-send`) gives
+the `install` command; with no display at all, it prints its help as before. Tested 2026-12-05 with
+the real zenity 4.2.2 (on a headless gamescope) and kdialog 26.08.3 (offscreen, on a private
+D-Bus), stand-ins answering for the player, installing from an image packed from the disc's
+files; not yet on a Steam Deck.
 
 `install` from a terminal also adds Backbreaker to the applications menu:
 `~/.local/share/applications/backbreaker-recomp.desktop` (`$XDG_DATA_HOME`, `installer/menu_entry.h`),
@@ -333,7 +347,8 @@ Windows the installer's commands are the same ("Installer tools"), with these di
 - Double-clicked in Explorer with nothing installed, `Backbreaker-Recompiled.exe` asks for the disc
   image in Windows' "Open" window and installs it; an image dropped on the program is installed
   too. Either way the console window stays open for the result. (Once the game is installed, a
-  double-click starts it, as on Linux.)
+  double-click starts it, as on Linux; Linux's double-click asks for the image in the desktop's own
+  dialogs, "Installer tools".)
 - The game goes in `%LOCALAPPDATA%\backbreaker-recomp\install`, with a Start-menu shortcut in
   place of the applications-menu entry.
 - **No console window beside the game.** `Backbreaker-Recompiled.exe` is a console program, so
@@ -405,6 +420,14 @@ copies what it gets on to the terminal or pipe the run started with, every 20 ms
 just before the process ends, so the console still shows the whole log. A console that goes away (a
 closed pipe) no longer ends the game: SIGPIPE is ignored once the file is open. At 256 MB the file
 stops growing and the rest goes to the console only. The checkout layout writes no file.
+
+**Sandbox** (#213, docs/multiplayer.md, "The sandbox"): at every start the game locks itself out of
+what it doesn't need, so a game taken over by a bad packet can't reach the rest of the computer. It
+writes only in `saves/`, `cache/`, `achievements/`, `logs/`, `screenshots/`, `captures/`, the
+settings file and the shader cache; `install/`, `mods/` and the rest of the player's folder are
+read only, and the rest of the home folder is out of reach (on Windows for writing only, so far).
+It starts no other program. `--no-sandbox` leaves it out for a run, to find out whether it is what breaks
+something; the log's `[sandbox]` lines say what it covers on that system.
 
 **Mods folder:** `mods/` in the player's directory (`game/mods` in the checkout layout) overlays the
 disc. A file there replaces the disc's file at the same path, matched without regard to case like
@@ -931,16 +954,17 @@ named after the title id 464F07DA, at 0x82E00000 in the loaded image (`runtime/k
 parses it; `tests/spa_test.cpp` checks the parser on hand-built blobs). Only English strings are
 in it.
 
-**The player's list** (the overlay and `--achievements`) has 26 of them, worth 1000 G
-(`runtime/kernel/achievement_list.h`, tested by `tests/achievement_list_test.cpp`). The three online
-ones (Online, On form; Head to Head; Create and Dominate: 120 G) can't be earned while there's no
-online play (roadmap phase 12), so they're left out. The other 26 (880 G) are scaled by 1000/880 and
-rounded to the nearest 5 G, so achievements worth the same stay worth the same; the two 60 G ones get
-65 instead of 70 so the total is exactly 1000: 10 → 10, 20 → 25, 30 → 35, 40 → 45, 60 → 65,
-80 → 90, 90 → 100, 100 → 115. The game itself still gets the title's own list, all 29 at their own
-gamerscore. The table is checked against the title's list as it loads (the same achievements at the
-same gamerscore); for any other list the title's own is shown. The log says which:
-`[xam] the player's list: 26 (1000 G), without the online ones`.
+**The player's list** (the overlay and `--achievements`) is the title's own: all 29, at their own
+gamerscore (`runtime/kernel/achievement_list.h`, tested by `tests/achievement_list_test.cpp`). From
+2026-11-19 to 2026-12-05 it left out the three online ones (Online, On form; Head to Head; Create
+and Dominate: 120 G), which couldn't be earned before online play, and rescaled the other 26 to
+1000 G; with online play in the game (roadmap phase 12) they are in, at the maintainer's word. The
+game awards them in its own match code (Title Update 2's): an Exhibition won online gives Head to
+Head and adds one to the count of online wins that Online, On form wants 20 of, a count the game
+keeps in its save with the other achievement counters, and a custom team taken online gives Create
+and Dominate (first earned here on 2026-12-04). The table is checked against the title's list as it
+loads (the same achievements at the same gamerscore); the log says whether it matched:
+`[xam] the player's list: 29 (1000 G), the online ones included`.
 
 The game reports an unlock with the XDK's `XUserWriteAchievements` (recompiled as `sub_828F7A30`),
 which is `XMsgStartIORequest(0xFB, 0x000B0008, overlapped, {count, X_USER_ACHIEVEMENT*}, 8)`: a
@@ -1033,13 +1057,13 @@ other way, none of this runs.
   launcher keeps those as Casual, so they can't move anyone up a leaderboard); `native` with the
   frame number for each new unlock; `save_loaded` when the game opens a save it has (it writes saves
   with "create always", so an open is a load).
-- **The list is the player's**: the 26 achievements that can be earned offline, without the three
-  online ones, so Mastered can be reached. An unlock of one outside the list is not sent. Their
-  gamerscore is the title's own (880 G), not the 1000 G scale. The launcher turns gamerscore into
-  its own points (up to 10 G is 5, up to 30 G is 10, up to 75 G is 25, more is 50), and the list is
-  to come to no more than 500 of them, as the launcher's other games do: the title's values come to
-  445, the 1000 G scale's would be 505 (`achievement_list.h`; `tests/achievement_list_test.cpp`
-  checks both). The log has the sum: `[xam] RecompLauncher's list: 26 (880 G, 445 of the launcher's points)`.
+- **The list is the player's**: all 29, the online ones included (until 2026-12-05 the 26 that can
+  be earned offline, so Mastered could be reached without online play). An unlock of one outside the
+  list is not sent. Their gamerscore is the title's own (1000 G). The launcher turns gamerscore into
+  its own points (up to 10 G is 5, up to 30 G is 10, up to 75 G is 25, more is 50): the 29 come to
+  515, over the 500 the maintainer first set (the 26 came to 445), which they accepted for the
+  online ones (`achievement_list.h`; `tests/achievement_list_test.cpp` checks it). The log has the
+  sum: `[xam] RecompLauncher's list: 29 (1000 G, 515 of the launcher's points)`.
 - **What is read.** `quiet`: the launcher shows the toast, so the runtime's own pop-up and sound
   stay away even with `show_achievements=1` (the list still opens). The launcher's other messages
   are for memory rules and are ignored.
@@ -1057,7 +1081,11 @@ other way, none of this runs.
 The other XGI messages the game sends: `XUserSetContext` (0x000B0006) and `XUserSetPropertyEx`
 (0x000B0007) for presence and stats (nothing to do offline), and `XUserReadStats` (0x000B0021),
 which is refused as "not signed in to LIVE" (0x80151802, as Xenia). Any other `XMsgStartIORequest`
-is reported as done, and every message is logged once.
+is reported as done, and every message is logged once. That is no answer for a message whose
+caller reads one: `XStringVerify`, which asks LIVE's string service whether a custom team's names
+are fit to show (app 0xFC, message 0x0005000C), crashed the game that way, so the XDK's function
+linked into the game is replaced (`runtime/kernel/string_verify.cpp`, the update build only) and
+every string is fine.
 
 ## Frame rate
 Windowed runs default to 60 frames a second, twice the console's 30 (#89). `fps=30` in
@@ -1090,13 +1118,35 @@ now counts as what it took, up to the clamp.
 
 Measured over the Exhibition route at 60: 60 PhysX steps a second of 1/60 s each, adding up to
 1.000 s of game time per second, as at 30. A frame that runs late (the game clock's time above
-1/60 s) gets two steps, so a dip below 60 fps keeps the game's speed. Below 30 fps the clamp
-slows the game, as on the console.
+1/60 s) gets two steps, so a dip below 60 fps keeps the game's speed.
+
+**Below 30 fps.** The game clock's advance (sub_823F8F68, once a frame) counts a frame as at most
+1/30 s. On the console that kept a slow frame to one step, and the game ran in slow motion below
+30 fps: the Deck at 26 fps played at 87% speed (#146). Online, a slow host slowed the match for
+both players. Now a frame counts its own time up to 1/15 s, so a frame that took two steps' time
+gets two (four at 60), and the game keeps its speed down to 15 fps. 1/15 s keeps a slow frame to
+two steps, so a machine slow because of the steps themselves doesn't fall further behind with each
+frame. A step still sees the tick as its time: before each one the match update (sub_82277110)
+sets the clock's delta to the tick, and puts the frame's back after the last. Code outside the
+steps (the camera, animation, the menus) reads the frame's time from the clock (sub_823F8EC0,
+called from 430 places), so it keeps the same speed. The clock's advance also smooths a value
+toward a target by the frame's time (the floats at 0x829DD62C), and that is worked out again with
+the frame's own time. The log says so the first time: `[game] a frame took 48.2 ms: the game
+clock counts it as 48.2 ms, not the console's 33.3`. `--console-frame-clamp` keeps the console's
+way. A test can make every frame slow with `BB_TEST_PRESENT_INTERVAL=3` (20 fps) or `4` (15).
+
+**Online sessions step at 60** on both machines, whatever the setting: from the moment one is made
+or joined until it is deleted, the game object's tick is 1/60 s, and the player's own after. The
+tick is read every frame, so the change takes effect at the next one. The swap keeps the
+player's interval: the simulation runs on the game clock, not on the swaps, so at 30 frames a
+second each frame takes two steps and the game keeps its speed. Sessions stepped at 30 until
+2026-12-04. Why one rate for both: docs/multiplayer.md, "How a match is played over the network".
 
 Code that counts ticks rather than time runs twice as fast at 60. Tackle Alley's between-attempts
 sequence raced a time-based fade that way and never finished (#139, fixed: "Fixes to the game's own
-code"). Not covered yet: other code with its own idea of 30 Hz. The constant 1/30 (0x8200E744) is used in
-about 50 functions, mostly as a clamp on a frame's time. One forces 1/30 into an update in
+code"). Not covered yet: other code with its own idea of 30 Hz. The constant 1/30 (0x8200E744) is
+read in 33 functions: the clock's clamp, the game object's tick, defaults and rates. Apart from
+the clock's, none was found clamping the frame's time. One forces 1/30 into an update in
 sub_82277110 while the byte 0x82C75097 is set. The code only ever clears that byte and nothing
 points at it, so it looks unused, and it was 0 throughout the route and a play-test. Above 60
 fps would need a faster guest vblank (`runtime/gpu/`, 60 Hz) and a matching tick.
@@ -1142,7 +1192,9 @@ on those fields seemed to do nothing. The runtime answers in two ways
 - **Headless**, or with `--keyboard-text <text>` in any run, the call completes at once and the
   panel is never shown: with that text, or without the option with the text the game offered
   ("MY TEAM", "MY CITY"). The log has each request and its answer (`[xam] keyboard "TEAM NAME"
-  (flags 1, 14 characters): ...`).
+  (flags 1, 14 characters): ...`). `--keyboard-text` also answers what the runtime asks in the
+  same panel (a friend code, a report after a crash), at once; without it a headless run is
+  not asked those.
 - The panel's font is the overlay's (printable ASCII): a character outside it, typed on a keyboard,
   is kept in the text and shows as `?` in the panel.
 - `--overlay-preview-keyboard <file.png>[@WxH]` draws the panel into a PNG and exits.
@@ -1170,9 +1222,14 @@ on those fields seemed to do nothing. The runtime answers in two ways
   flag inside it.
 
 ## Controllers
-Controllers are read through SDL3 (users 0-3 = the first four controllers SDL lists; a
-DualSense's Cross/Circle/Square/Triangle are A/B/X/Y, Create/Options are Back/Start). The log
-shows `[hid] controller on user 0: ...` when one is found. On KDE Plasma 6.7+, turn off System
+Controllers are read through SDL3 (a DualSense's Cross/Circle/Square/Triangle are A/B/X/Y,
+Create/Options are Back/Start). They are users 0-3: at start in the order SDL lists them, and the
+first controller to press a button becomes user 0, the only one signed in to the player's
+profile, so the profile and saves go with the controller the player picked up. Before 2026-12-04
+user 0 was always the first SDL listed, and Start on another at the title screen made the game
+say that no profile was signed in (#110). A controller keeps its user while it stays connected;
+one that connects takes the lowest free user (`runtime/hid/user_slots.h`). The log shows `[hid]
+controller on user 0: ...` when one is found, and a line when the first press moves one to user 0. On KDE Plasma 6.7+, turn off System
 Settings -> Game Controller -> pointer navigation, or the stick also moves the mouse.
 
 ## Scripted input
@@ -1621,7 +1678,189 @@ checks that every layout covers 32 bits and matches Xenia's bit-offset comments)
 Register names come from `runtime/gpu/generated/register_names.cpp`, generated by
 `tools/gen_register_names.py` from Xenia's `register_table.inc` (BSD, `docs/licenses/xenia-LICENSE.txt`).
 
+## Online play: the LAN proof (phase 12)
+
+The Title Update 2 build only (docs/multiplayer.md, "The LAN proof").
+
+    cmake -B build-tu2 -DBB_ONLINE=ON && ninja -C build-tu2  # ON is the default (The build switch)
+    tools/session_service.py                               # the session service and relay, on 127.0.0.1:31000; prints its public key
+    build-tu2/backbreaker --online 127.0.0.1 --online-key THAT_KEY --online-name Hosty
+
+**The build switch.** `BB_ONLINE` is on unless a build turns it off, and the installer's build
+scripts pass `-DBB_ONLINE=ON` by name. Until 2026-12-05 it was the other way round, while the
+sandbox, the fuzzing and the rest of docs/multiplayer.md's "Security" were not in place, and a
+build folder configured before then keeps OFF in its cache until it is configured with
+`-DBB_ONLINE=ON` once. The code is compiled either way; with OFF, `online::built()` is false,
+`online::start()` opens no socket, and the game answers `--online`, `--online-join` and
+`online=1` with one line that says why. The test installers' own switch is
+`BB_INSTALLER_ONLINE_TEST` (docs/test-match.md).
+
+`--online HOST[:PORT]` connects to a session service before the game starts (three seconds at
+most; without an answer the game runs as it does offline, and the log says so). `--online-key` is
+the service's public key, 64 hexadecimal characters, as the service prints it when it starts:
+the game makes its handshake against that key and believes nobody who doesn't hold the secret
+half, so without it there is no online play. `--online-name` is
+the name other players see, 15 printable ASCII characters at most; without it, the one in
+`settings.ini`, and without that the game asks (below).
+`--online-join CODE` joins the match with that friend code once the game is up (below). For
+tests, `CODE@SECONDS` gives the game the code that many seconds after its start instead (a
+player typing it at the main menu), and `ask@SECONDS` opens the code's panel then, as F2 does.
+
+**Friend codes on screen** (windowed). The host: Invite Friends in the match lobby (X) is the
+game's `XamShowFriendsUI`; the runtime answers it with a notice at the top of the picture,
+`FRIEND CODE  K7M-2QX`, for twelve seconds, and puts the code on the clipboard. The friend: F2,
+View held with Y pressed (a PlayStation controller's Share or Create with Triangle), or Y while
+the achievements list is open, opens the text-entry panel ("On-screen keyboard") with the title JOIN A FRIEND'S MATCH; the code
+is typed on a keyboard or picked with the D-pad and A, with or without the dash, either case. A
+notice then says that the match was found, or why not (no match has the code, too many wrong
+codes, the host's game is not the same one, no answer). The keys do nothing while online play
+is not connected, nor while a match or a practice is being played (the game manager's stage is
+past IDLE: `kernel::canJoinByCode`). Not the Guide button: Steam and the system take it too, and
+opened their own overlay over the panel. The game doesn't see the chord: while it can open the
+panel, a press of View waits up to half a second for Y before the game gets it (a tap of View
+reaches the game when it is let go), and after the chord the game sees neither button until it
+is let go. Y pressed later, while View is still held, opens the panel all the same (the game has
+seen View by then, not Y). Y first and View after is no chord (`runtime/hid/code_chord.h`). The
+window was 0.1 s at first, too short for a person, and on Windows the panel never opened. `--overlay-preview-friend-code <file.png>[@WxH]` draws the notice and the panel
+into a PNG and exits. Notices are `kernel::postNotice` (`runtime/kernel/xam_keyboard.cpp`),
+which the overlay polls as it does the game's keyboard requests; the runtime's own question is
+`kernel::askText`, and the friend code's is `kernel::askFriendCode` (`runtime/kernel/xsession.cpp`).
+
+**The online name** (`runtime/kernel/online_name.cpp`). A game that connects without a name
+(no `--online-name`, no `online_name` in `settings.ini`) plays as `Player` and four digits made
+from its XUID, and once the window is up its player is asked, in the friend code's text-entry
+panel: CHOOSE YOUR ONLINE NAME, up to 15 letters, digits, spaces and signs. A name the service
+refuses (its word list, docs/online-protocol.md, "Names") opens the panel again with
+`"…" isn't allowed`; so does one with a character outside printable ASCII, since other games
+show only those. The same name twice ends it, with a notice: `--keyboard-text` gives the same
+answer every time. A name the service takes goes to `settings.ini` (`online_name`, and every later
+save of the file in that run keeps it: `settings::chooseOnlineName`), and the next start uses it
+without asking. A name in `settings.ini` that the service refuses at the start is set aside the
+same way: the game connects as `Player` and four digits and asks. Cancel leaves the player
+unnamed for that run, says how to choose one, and the next start asks again. At the menus F3,
+or View held with X pressed (the friend code's chord with X, `runtime/hid/code_chord.h`), opens
+the panel again to change the name; not in a match lobby, where the old connection's end would
+take the session with it (F3 says so there; View with X is the game's). A change is a new
+handshake under the new name (`online::rename`, `runtime/online/client.cpp`): the service checks
+it as it does at the start, and the old name stays if it refuses. The game reads its name with
+`XamUserGetName` when it searches for or hosts a match, each time, so a new name is the one the
+next match shows. Headless runs ask too, answered with `--keyboard-text` (`--online-name` takes
+the question away), and write nothing to `settings.ini`, which they don't read. With
+`--user-dir` the sandbox lets the game write `settings.ini` only where the file was there at the
+start: a fresh folder keeps the name for that run only, and the notice says so.
+
+**The list of hosted matches** is the game's own: Xbox LIVE, Exhibition, Player Match, Custom
+Match, then Search (A) shows AVAILABLE MATCHES, with every open public match of the same game
+that the service knows; A joins the one under the cursor. The runtime's part is small: a search
+result now carries its host's name, which `writeResults` (`runtime/kernel/xsession.cpp`) hands
+to the game as the result's one property, `X_PROPERTY_GAMER_HOSTNAME`, a wide string in the
+game's own result buffer after the contexts. Without it the HOST column is empty. View Gamer
+Card (Y, `XamShowGamerCardUIForXUID`) gets a notice that there are none. The same matches
+outside the game: docs/online-protocol.md, "The 'who's hosting' list".
+
+**Reports.** The game's Player Review (`XamShowPlayerReviewUI`, which the game calls with the other
+player's XUID from a Feedback button on what looks like the online results screen) opens the
+text-entry panel: the player says in a few words what happened, the runtime sends it to the
+service as a report, and a notice says whether it was kept. The game offers that only after a
+whole match: one the other player left goes back to the menus without it. So at the menus F4, or
+View held with B pressed, opens the same panel about the other player this game was last in a
+session with (`kernel::askReport`; the chord counts only once there is one, and B is the game's
+otherwise). A notice, MATCH OVER, says so once a match: when it ends (the game's `XSessionEnd`,
+which a host's game calls when the other player quits to their menus, and at the end of a whole
+match) or when the other player is gone from it first (the connection to the host was lost). Not
+when the game leaves the session: until then it keeps a player who quit to the menus in it. The service takes it as it takes Player Review's: about a player of a session on
+this connection. The runtime also reports by itself a
+datagram from another player that opens with the key the two share and is not in the game's
+framing, once a player a connection, with the line `a datagram from ... is not in the game's
+framing: it is dropped, and reported`. docs/online-protocol.md, "Reports", has what the service
+checks and keeps.
+
+In `settings.ini` (windowed runs; the flags win for one run): `online=1` with
+`online_server=HOST[:PORT]` does what `--online` does, `online_server_key=` what `--online-key`
+does, and `online_name=` what `--online-name` does (the game asks for it, above). `online` is 0
+unless the player sets it (RecompLauncher's Online Play does), because 1 means every start of the
+game contacts that server. With `online_server` empty it is the project's service,
+`play.owmybackbreaker.com` (`settings::kProjectServer`), and with `online_server_key` empty the key
+is that service's, built in. The built-in key goes with that name only (`settings::isProjectServer`,
+which `--online` goes through too): another server named without a key gets none. A saved file
+keeps both empty, so a release that moves the service moves every game. An IPv6
+address goes in brackets (`[2001:db8::7]:31000`). `runtime/settings.cpp` drops a name, a server
+or a key with any other character in it. `online_record=1` (or `--online-record` for one run)
+writes every match datagram the game receives from the other player to a file in the logs
+folder, `online-record-YYYYMMDD-HHMMSS.bin` (UTC; on Linux readable by its owner only): for a test match
+between people, whose traffic is then checked offline (docs/testing.md, "A match's datagrams").
+The launcher's settings page has `online` only (Online Play); the other keys are for people
+running their own service.
+The disc's build refuses `--online` with a message, and so does a system where the address space
+after the guest's window could not be kept inaccessible (#212).
+
+- `runtime/online/crypto.cpp` is the only file that calls the cryptography library (Monocypher
+  4.0.2, vendored unchanged in `runtime/online/monocypher/`, whose README says where it came
+  from and how it is checked): X25519, ChaCha20-Poly1305 and BLAKE2b, and nothing else of it.
+  `runtime/online/noise.cpp` is the handshake's initiator (`Noise_IK_25519_ChaChaPoly_BLAKE2b`,
+  as specified) and the window that takes each packet number once. Neither touches a socket or
+  guest memory; `tests/noise_test.cpp` runs both without a game.
+- `runtime/online/game_tag.cpp` makes the 16 bytes that say which game this is, from the
+  executable and the update's archive (`main.cpp` computes it when online play starts, and
+  keeps a game with files in its mods folder offline).
+- `runtime/online/client.cpp` is the connection: one UDP socket connected to the service, and one
+  thread that makes the handshake, receives, pings, sends each request again until it is answered
+  and notices when the service has gone quiet (it then drops the keys and makes a new handshake).
+  Nothing that arrives is acted on before its tag and its number are checked, except the three
+  packets of the way in, which can do no more than a lost packet can (the file's first comment).
+  Match traffic is sealed a second time, for the player it goes to (`sendTo`, with that player's
+  key from the service's request 12), and a datagram reaches the game's socket only when it opens
+  with the key the two share: the game's packet handlers are given nothing a relay changed,
+  repeated or made up. The log counts what was dropped that way (`[online] N datagram(s) of
+  match traffic did not open...`, at 1, 10, 100 and so on). `online.h` is all the rest of the runtime sees of it: `request()` (a
+  reply callback on that thread), `sendTo()` and `receive()` for match traffic, and the set of
+  peers this game was told of or heard from. The protocol is docs/online-protocol.md.
+- `runtime/online/guest.h` makes the game's `XNADDR` from a virtual address (10.x.y.z, the same
+  number as both of its addresses, port 1000, a MAC address and machine ID derived from it).
+- `runtime/kernel/xsession.cpp` answers the XGI messages (`XMsgStartIORequest`, app 0xFB) for
+  sessions: each becomes a request, and the game's overlapped structure is completed when the
+  reply arrives, so the game's own "pending" handling runs as on the console. The session object
+  behind `XamSessionCreateHandle` is a kernel object of its own type (#211). Contexts set with
+  `XUserSetContext` are remembered and sent with a session's creation; a search returns them in
+  each `XSESSION_SEARCHRESULT`. Offline, every session message fails as "not logged on", as before.
+- `runtime/kernel/xnet.cpp`: the match socket (UDP, protocol 254) reads from and writes to the
+  connection. A send goes out only to a virtual address that is a known peer, anything else is
+  logged and dropped; the buffers of one send are gathered up to 1276 bytes (1300 less the number and the tag the datagram travels with). `XNetXnAddrToInAddr`,
+  `XNetInAddrToXnAddr`, `XNetXnAddrToMachineId`, `XNetInAddrToString`, `XNetGetTitleXnAddr`,
+  `XNetQosListen` (the payload goes to the service), `XNetQosLookup` (asks the service, fills an
+  `XNQOS` allocated in guest memory, sets the game's event) and `XNetQosRelease`.
+- `runtime/kernel/xam.cpp`: connected, the profile is signed in to LIVE (state 2) with an online
+  XUID and the online name, and notification listeners get "connection established" and the link
+  state; a lost connection sends "connection lost" and a sign-in change.
+- Friend codes (`xsession.cpp`, `kernel::joinByCode`): hosting a session, public or private,
+  asks the service for its code and logs it (`[session] this session's friend code: ...`).
+  `--online-join` resolves a code before the game starts, keeps the session it names as an
+  accepted invitation and sends `XN_LIVE_INVITE_ACCEPTED` to the game's first listener for LIVE
+  notifications; `XInviteGetAcceptedInfo` (`XMsgInProcessCall`, app 0xFC, message 0x00058023)
+  then gets an `XINVITE_INFO` made from it, and the game searches by ID and joins.
+- Leaving: every way the process ends says goodbye to the service first (`online::goodbye()`
+  from the exit summary, a fatal signal's included), so the other player's game is told the
+  session is over at once and not after the service's 20 seconds of silence.
+- The identity: `online_identity` in the user folder, an X25519 secret key (32 random bytes as
+  hexadecimal, readable by the player only), made on the first run with online play. The
+  handshake proves to the service that this game holds it, and the XUID is a hash of the public
+  half, computed by the game and by the service: when the two differ the game stays offline.
+  Whoever copies the file is that player to the service, so it is not for sharing; deleting it
+  makes a new identity. A file that holds no key (damaged, or edited) is never written over: it
+  is moved aside to `online_identity.bad`, readable by the player only, the log says so in a
+  warning, and the game makes a new identity. If it can't be moved, that run plays under a key it
+  keeps nowhere and leaves the file as it is.
+- All guest pointers in these calls go through the checked helpers (#113), and every length the
+  service sends is checked against the reply's own size before it is used.
+
+`scripts/online_test.sh` plays two copies against each other (docs/testing.md).
+
 ## Debugging aids
+- `--game-log`: prints the game's own debug text, `[game:N] text`, N being the game's channel
+  (4 and 7 are the network code's sessions and searches). The Title Update 2 build only: there the
+  game's print function, compiled to nothing, is the same empty function as its profiler markers
+  (`runtime/kernel/scopes.cpp`), and every call still passes its format string and arguments.
+  Thousands of lines a minute.
 - `--sample-threads N`: N seconds after launch, every running guest thread is sampled 50 times
   (20 ms apart) and the most frequent guest call stacks are printed per thread, innermost first,
   with the host function it was in (e.g. `[pthread_cond_wait]` = parked in a wait). A thread
@@ -1649,7 +1888,8 @@ Register names come from `runtime/gpu/generated/register_names.cpp`, generated b
 - Kernel objects (KTHREAD, PCR, TLS slots, events) are never freed; only a thread's stack is
 - NtSuspendThread only works before a thread starts; decommits are ignored (memory stays backed)
 - Timer APC routines are not delivered
-- Networking carries no data (socket objects exist, nothing is ever connected); XMA plays as silence
+- Networking carries no data unless the game was started with `--online` (socket objects exist, nothing is
+  ever connected; "Online play: the LAN proof"); XMA plays as silence
   in a build without the decoder (`scripts/build_xma_decoder.sh`); the XMA "interrupt when done" and
   "stop when done" bits are ignored
 - File reads and writes complete before the call returns, also on handles opened for overlapped I/O

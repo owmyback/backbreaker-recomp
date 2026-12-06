@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "memory_state.h"
 #include "log.h"
 #include "platform.h"
 
@@ -15,6 +16,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -30,6 +32,8 @@ namespace mem
 
     namespace
     {
+        std::atomic<uint64_t> g_heapChanges{ 0 }; // memory_state.h
+
         struct Bump
         {
             const char* name;
@@ -43,6 +47,7 @@ namespace mem
                 if (a + size > end)
                     fatal("out of %s memory (want 0x%zX bytes)", name, size);
                 next = uint32_t(a + size);
+                g_heapChanges.fetch_add(1, std::memory_order_relaxed);
                 memset(base + a, 0, size);
                 return uint32_t(a);
             }
@@ -79,12 +84,47 @@ namespace mem
                     used[uint32_t(a)] = uint32_t(size);
                     inUse += size;
                     if (inUse > peak) peak = inUse;
+                    g_heapChanges.fetch_add(1, std::memory_order_relaxed);
                     memset(base + a, 0, size);
                     return uint32_t(a);
                 }
                 if (!mustFit)
                     return 0;
                 fatal("out of %s memory (want 0x%zX bytes, %llu MB in use)", name, size, (unsigned long long)(inUse >> 20));
+            }
+
+            std::vector<std::pair<uint32_t, uint32_t>> allocations()
+            {
+                std::lock_guard guard(lock);
+                return { used.begin(), used.end() };
+            }
+
+            // Exactly these allocations and nothing else (memory_state.h)
+            bool setAllocations(const std::vector<std::pair<uint32_t, uint32_t>>& list)
+            {
+                std::lock_guard guard(lock);
+                std::map<uint32_t, uint32_t> want;
+                uint64_t total = 0;
+                for (auto [start, size] : list)
+                {
+                    if (!size || start < begin || uint64_t(start) + size > end || !want.emplace(start, size).second)
+                        return false;
+                    total += size;
+                }
+                std::map<uint32_t, uint32_t> free;
+                uint32_t at = begin;
+                for (auto [start, size] : want)
+                {
+                    if (start < at) return false; // overlaps the one before
+                    if (start > at) free[at] = start - at;
+                    at = start + size;
+                }
+                if (at < end) free[at] = end - at;
+                used = std::move(want);
+                freeRanges = std::move(free);
+                inUse = total;
+                peak = std::max(peak, inUse);
+                return true;
             }
 
             bool free(uint32_t a)
@@ -96,6 +136,7 @@ namespace mem
                 uint32_t start = a, size = u->second;
                 used.erase(u);
                 inUse -= size;
+                g_heapChanges.fetch_add(1, std::memory_order_relaxed);
                 auto next = freeRanges.lower_bound(start);
                 if (next != freeRanges.end() && start + size == next->first)
                 {
@@ -385,6 +426,7 @@ namespace mem
     {
         std::lock_guard guard(g_allocLock);
         g_allocs[b] = { b, size, protect, caller, lr };
+        g_heapChanges.fetch_add(1, std::memory_order_relaxed);
     }
 
     bool findAllocation(uint32_t addr, Allocation& out)
@@ -408,7 +450,7 @@ namespace mem
     void forgetAllocation(uint32_t b)
     {
         std::lock_guard guard(g_allocLock);
-        g_allocs.erase(b);
+        if (g_allocs.erase(b)) g_heapChanges.fetch_add(1, std::memory_order_relaxed);
     }
 
     bool virtualFree(uint32_t a)
@@ -424,6 +466,80 @@ namespace mem
         forgetAllocation(a);
         forgetAllocation(v);
         return g_physical.free(v);
+    }
+
+    HeapState heapState()
+    {
+        HeapState s;
+        {
+            std::lock_guard guard(g_kernel.lock);
+            s.kernelNext = g_kernel.next;
+        }
+        s.virtualUsed = g_virtual.allocations();
+        s.physicalUsed = g_physical.allocations();
+        std::lock_guard guard(g_allocLock);
+        for (const auto& [b, a] : g_allocs)
+            s.records.push_back({ a.base, a.size, a.protect });
+        return s;
+    }
+
+    bool setHeapState(const HeapState& s)
+    {
+        {
+            std::lock_guard guard(g_kernel.lock);
+            if (s.kernelNext < kKernelBase || s.kernelNext > kKernelEnd) return false;
+            g_kernel.next = s.kernelNext;
+        }
+        std::map<uint32_t, Allocation> records;
+        for (const HeapState::Record& r : s.records)
+            if (!r.size || !records.emplace(r.base, Allocation{ r.base, r.size, r.protect, "capture", 0 }).second)
+                return false;
+        if (!g_virtual.setAllocations(s.virtualUsed) || !g_physical.setAllocations(s.physicalUsed)) return false;
+        std::lock_guard guard(g_allocLock);
+        g_allocs = std::move(records);
+        return true;
+    }
+
+    uint64_t heapChanges() { return g_heapChanges.load(std::memory_order_relaxed); }
+
+    bool touchedPages(uint32_t end, std::vector<uint8_t>& out)
+    {
+#ifdef _WIN32
+        (void)end;
+        (void)out;
+        return false;
+#else
+        constexpr uint32_t kPage = 0x1000;
+        if (end > kPhysicalEnd || end % kPage) return false;
+        out.assign(end / kPage, 0);
+        // Below the physical range, private memory: a page in memory or swapped out has an entry
+        // in /proc/self/pagemap with bit 63 or 62 set (mincore misses the swapped ones)
+        const uint32_t privateEnd = std::min(end, kPhysicalBase);
+        const int fd = ::open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return false;
+        std::vector<uint64_t> entries(0x10000);
+        bool ok = true;
+        for (uint32_t page = 0; ok && page < privateEnd / kPage; page += uint32_t(entries.size()))
+        {
+            const size_t n = std::min<size_t>(entries.size(), privateEnd / kPage - page);
+            const off_t at = off_t((reinterpret_cast<uintptr_t>(base) / kPage + page) * sizeof(uint64_t));
+            ok = ::pread(fd, entries.data(), n * sizeof(uint64_t), at) == ssize_t(n * sizeof(uint64_t));
+            for (size_t i = 0; ok && i < n; i++)
+                out[page + i] = (entries[i] >> 62) != 0;
+        }
+        ::close(fd);
+        if (!ok) return false;
+        // The physical range, a shared mapping of a memory file: the pages the file holds, whichever
+        // of its three views wrote them
+        if (end > privateEnd)
+        {
+            std::vector<unsigned char> resident((end - privateEnd) / kPage);
+            if (mincore(base + privateEnd, end - privateEnd, resident.data()) != 0) return false;
+            for (size_t i = 0; i < resident.size(); i++)
+                out[privateEnd / kPage + i] = resident[i] & 1;
+        }
+        return true;
+#endif
     }
 
     void usage(uint64_t& virtualMb, uint64_t& physicalMb)
