@@ -1122,19 +1122,23 @@ Measured over the Exhibition route at 60: 60 PhysX steps a second of 1/60 s each
 1/60 s) gets two steps, so a dip below 60 fps keeps the game's speed.
 
 **Below 30 fps.** The game clock's advance (sub_823F8F68, once a frame) counts a frame as at most
-1/30 s. On the console that kept a slow frame to one step, and the game ran in slow motion below
-30 fps: the Deck at 26 fps played at 87% speed (#146). Online, a slow host slowed the match for
-both players. Now a frame counts its own time up to 1/15 s, so a frame that took two steps' time
-gets two (four at 60), and the game keeps its speed down to 15 fps. 1/15 s keeps a slow frame to
-two steps, so a machine slow because of the steps themselves doesn't fall further behind with each
-frame. A step still sees the tick as its time: before each one the match update (sub_82277110)
-sets the clock's delta to the tick, and puts the frame's back after the last. Code outside the
-steps (the camera, animation, the menus) reads the frame's time from the clock (sub_823F8EC0,
-called from 430 places), so it keeps the same speed. The clock's advance also smooths a value
-toward a target by the frame's time (the floats at 0x829DD62C), and that is worked out again with
-the frame's own time. The log says so the first time: `[game] a frame took 48.2 ms: the game
-clock counts it as 48.2 ms, not the console's 33.3`. `--console-frame-clamp` keeps the console's
-way. A test can make every frame slow with `BB_TEST_PRESENT_INTERVAL=3` (20 fps) or `4` (15).
+1/30 s. On the console that kept a slow frame to one step, and the game ran in slow motion below 30
+fps: the Deck at 26 fps played at 87% speed (#146). Online, a slow host slowed the match for both
+players. Now a frame counts its own time up to 1/15 s, so a frame that took two steps' time gets two
+(four at 60), and the game keeps its speed down to 15 fps. 1/15 s keeps a slow frame to two steps,
+so a machine slow because of the steps themselves doesn't fall further behind with each frame. A
+step still sees the tick as its time: before each one the match update (sub_82277110) sets the
+clock's delta to the tick, and puts the frame's back after the last. Code outside the steps (the
+camera, animation, the menus) reads the frame's time from the clock (sub_823F8EC0, called from 430
+places), so it keeps the same speed. The clock's advance also smooths a value toward a target by the
+frame's time (the floats at 0x829DD62C), and that is worked out again with the frame's own time. The
+log says so the first time: `[game] a frame took 48.2 ms: the game clock counts it as 48.2 ms, not
+the console's 33.3`. `--console-frame-clamp` keeps the console's way, and so does an online session,
+on both machines: the game that joined isn't made for a host's frame of more than two steps (1/30 s
+at 60 steps a second), and crashed playing them back. So below 30 frames a second a slow host slows
+the match for both players again, as on the console; the log says so once a session (`[game] a frame
+took 41.0 ms in an online session: the game clock counts it as the console's 33.3 ms`). A test can
+make every frame slow with `BB_TEST_PRESENT_INTERVAL=3` (20 fps) or `4` (15).
 
 **Online sessions step at 60** on both machines, whatever the setting: from the moment one is made
 or joined until it is deleted, the game object's tick is 1/60 s, and the player's own after. The

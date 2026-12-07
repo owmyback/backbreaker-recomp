@@ -39,6 +39,12 @@
 // two after it): that is worked out again here with the frame's time. 1/15 s keeps a frame to two
 // steps, so a machine slow because of the steps themselves doesn't fall further behind with each
 // frame. --console-frame-clamp keeps the console's 1/30.
+//
+// Except in an online session, where both machines keep the console's 1/30: at 60 steps a second
+// that is at most two steps a frame. The game that joined isn't made for a host's frame of more:
+// playing those back, it crashed, on a four-core machine whose frames dipped below 30 nearly every
+// match, and with the host keeping 1/30 it didn't. A host below 30 frames a second slows the match
+// for both players again, as on the console.
 #include "frame_rate.h"
 #include "log.h"
 #include "memory.h"
@@ -69,6 +75,7 @@ namespace
     constexpr uint32_t kSessionSteps = 60;     // gameplay steps a second in an online session, on both machines
     std::atomic<uint32_t> g_gameObject{ 0 };   // the game object's guest address, once it is made
     std::atomic<bool> g_consoleClamp{ false }; // --console-frame-clamp
+    std::atomic<bool> g_inSession{ false };    // g_sessions > 0, read by the game clock each frame
 
     constexpr uint32_t kClock = BB_EXE(0x82C7B9D0, 0x82C7E690);     // the game clock: time, then the frame's delta twice
     constexpr uint32_t kFrameTime = BB_EXE(0x82CD0148, 0x82CD2E08); // float: the frame's time, measured
@@ -110,7 +117,7 @@ namespace frame_rate
 
     void consoleFrameClamp() { g_consoleClamp = true; }
 
-    double longestFrame() { return g_consoleClamp ? 1.0 / 30 : double(kLongestFrame); }
+    double longestFrame() { return g_consoleClamp || g_inSession ? 1.0 / 30 : double(kLongestFrame); }
 
     bool inOnlineSession()
     {
@@ -124,6 +131,7 @@ namespace frame_rate
         const bool before = g_sessions > 0;
         g_sessions = std::max(0, g_sessions + (begins ? 1 : -1));
         const bool now = g_sessions > 0;
+        g_inSession = now;
         if (before == now || g_chosen == kSessionSteps) return;
         g_fps = now ? kSessionSteps : g_chosen;
         setTick(mem::base, g_fps);
@@ -135,7 +143,8 @@ namespace frame_rate
     }
 }
 
-// The game clock's advance, once a frame: a frame counts its own time up to 1/15 s, not 1/30
+// The game clock's advance, once a frame: a frame counts its own time up to 1/15 s, not 1/30, but in
+// an online session 1/30 as on the console
 PPC_FUNC(sub_823F8F68)
 {
     const float value = loadFloat(base, kSmoothed), rate = loadFloat(base, kSmoothed + 4), target = loadFloat(base, kSmoothed + 8);
@@ -143,6 +152,15 @@ PPC_FUNC(sub_823F8F68)
     const float frame = loadFloat(base, kFrameTime);
     if (!(frame > loadFloat(base, kClamp)) || g_consoleClamp)
         return; // what the game did stands
+    if (g_inSession)
+    {
+        static std::atomic<bool> told{ false };
+        if (!told.exchange(true))
+            info("[game] a frame took %.1f ms in an online session: the game clock counts it as the console's 33.3 ms, "
+                 "two steps at most, as it does all session",
+                 frame * 1000.0);
+        return;
+    }
     ctx.r3.u32 = 8; // the game's own option of a fixed 1/30 a frame (a developer's): it keeps it
     __imp__sub_82258A90(ctx, base);
     if (ctx.r3.u8)

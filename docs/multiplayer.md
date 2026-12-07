@@ -153,10 +153,12 @@ because a match at 30 felt slow beside the game at 60 offline (the player switch
 one, moves once a step: it lasts the same 1.3 seconds at either rate, but at 30 it moves 30 times
 a second). The screen keeps the player's rate: at 30 each frame takes two steps, at full speed.
 The log says so when the player chose 30: `[game] gameplay steps at 60 a second while in an online
-session`. A machine that can't keep 60 steps a second falls behind, and a slow host slows the
-match for both. Games that step at different rates can't play each other: the session service
-only lets games of the same online revision meet (`kRevision`: 2 since the change, 3 since a later fix;
-docs/online-protocol.md, "The way in"), and a friend code of the other kind says so.
+session`. A machine that can't keep 60 steps a second falls behind, and a slow host slows the match
+for both: in a session a frame counts as at most 1/30 s on both machines, as on the console, so it
+is never more than two steps (docs/runtime.md, "Below 30 fps"). Games that step at different rates
+can't play each other: the session service only lets games of the same online revision meet
+(`kRevision`: 2 since the change, 3 since a later fix; docs/online-protocol.md, "The way in"), and a
+friend code of the other kind says so.
 
 The client's rule also keeps it behind the host on purpose: the count of frames waiting is the word
 at `0x82B7E514`, and with two or three waiting it still plays only one. Once a hiccup has left two
