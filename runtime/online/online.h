@@ -29,7 +29,10 @@ namespace online
     // 2: sessions step at 60 a second (runtime/frame_rate.cpp), not 30.
     // 3: what the other player sent that stops the game's online update ends the match, not the
     //    game (online/peer_guards.h); the service asks for it before strangers meet.
-    constexpr uint16_t kRevision = 3;
+    // 4: the runtime checks the other player's packets before the game reads them
+    //    (online/packet_check.h), and both machines keep 1/30 s a frame in a session
+    //    (frame_rate.cpp); the service asks for it from the release it comes in.
+    constexpr uint16_t kRevision = 4;
     constexpr uint16_t kDefaultPort = 31000;
     constexpr size_t kMaxPayload = 1300; // what the service relays for one datagram of match traffic
     // One datagram of the game's own (its are 1264 at most): the payload less the number and the

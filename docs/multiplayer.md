@@ -157,8 +157,8 @@ session`. A machine that can't keep 60 steps a second falls behind, and a slow h
 for both: in a session a frame counts as at most 1/30 s on both machines, as on the console, so it
 is never more than two steps (docs/runtime.md, "Below 30 fps"). Games that step at different rates
 can't play each other: the session service only lets games of the same online revision meet
-(`kRevision`: 2 since the change, 3 since a later fix; docs/online-protocol.md, "The way in"), and a
-friend code of the other kind says so.
+(`kRevision`: 2 since the change, 3 and 4 since later fixes; docs/online-protocol.md, "The way in"),
+and a friend code of the other kind says so.
 
 The client's rule also keeps it behind the host on purpose: the count of frames waiting is the word
 at `0x82B7E514`, and with two or three waiting it still plays only one. Once a hiccup has left two
@@ -1046,8 +1046,10 @@ someone who was sent away can come back under a new name. Decided by the maintai
   says so when a match ends or the other player is gone from it: the console's Recent Players,
   one deep.
 - **Quick Match and the list open** only when the ban list and these reports work, and after
-  the sandbox (#213). They opened with online revision 3: `packaging/service` runs the service
-  with Quick Match on and `--min-revision 3`, and the list is on https://play.owmybackbreaker.com/.
+  the sandbox (#213). They opened with online revision 3, and the service asks for 4 since the
+  runtime checks the other player's packets and both machines keep 1/30 s a frame in a session:
+  `packaging/service` runs it with Quick Match on and `--min-revision 4`, and the list is on
+  https://play.owmybackbreaker.com/.
 
 ## Order of work
 

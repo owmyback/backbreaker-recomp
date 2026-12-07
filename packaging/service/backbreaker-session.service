@@ -19,14 +19,14 @@ Wants=network-online.target
 
 [Service]
 Type=exec
-# Quick Match and the list are open, to games of online revision 3 and later (kRevision in
+# Quick Match and the list are open, to games of online revision 4 and later (kRevision in
 # runtime/online/online.h): an older game is told to update. MIN_REVISION is raised with each
 # release that raises kRevision for a hole. MATCHMAKING=--no-matchmaking in a drop-in switches
 # Quick Match and the list off with every other option kept (friend codes only):
 #   /etc/systemd/system/backbreaker-session.service.d/no-quick-match.conf:
 #   [Service] Environment=MATCHMAKING=--no-matchmaking
 Environment=MATCHMAKING=
-Environment=MIN_REVISION=3
+Environment=MIN_REVISION=4
 ExecStart=/usr/bin/python3 -I /opt/backbreaker-session/session_service.py \
     --bind 0.0.0.0 --port 31000 --min-revision ${MIN_REVISION} \
     --key-file /var/lib/backbreaker-session/session_service.key \

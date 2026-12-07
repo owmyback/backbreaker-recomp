@@ -105,8 +105,9 @@ restart print it to compare. An update that adds a package (python3-argon2 for n
 puzzle, 2026-12-04) needs the `apt install` line again first. A restart ends any session in progress, so look first: the journal's
 minute lines say how many are online. Games of different online revisions don't meet (2 since
 sessions step at 60 a second, 3 since a game ends the match rather than itself on what the other
-player sent): players on older installers still reach the service, but only each other, unless
-it runs with `--min-revision`, which tells them to update.
+player sent, 4 since the runtime checks the other player's packets and both machines keep 1/30 s
+a frame in a session): players on older installers still reach the service, but only each other,
+unless it runs with `--min-revision`, which tells them to update.
 
 **Report notices**, optional: a line in a Discord channel for each report the service keeps,
 naming its kind and whom it is about (docs/online-protocol.md, "Reports"); the report itself

@@ -98,14 +98,16 @@ with random keys, and the two-copy test, where two games really connect.
   honest games that can't understand each other apart; it proves nothing about a game that was
   changed on purpose (docs/multiplayer.md, "Compatibility check"). A game with files in its mods
   folder doesn't go online at all.
-- **The revision** is a number in the game's source (`kRevision`, `runtime/online/online.h`) that
-  is raised by the change that fixes a hole, and by one that changes how two games play each
-  other (2: sessions step at 60 a second; 3: what the other player sent that stops the game's
-  online update ends the match, not the game). A service started with `--min-revision N` tells older
-  games to update (the game logs why and shows UPDATE THE GAME, as it does for another protocol
-  version), so a player who hasn't is out of reach of whoever read the fix. Games of
-  different revisions never meet: a search doesn't find the other's sessions, it can't join or
-  look one up, and resolving its friend code gets status 7 with the host's tag and u16 revision.
+- **The revision** is a number in the game's source (`kRevision`, `runtime/online/online.h`) that is
+  raised by the change that fixes a hole, and by one that changes how two games play each other (2:
+  sessions step at 60 a second; 3: what the other player sent that stops the game's online update
+  ends the match, not the game; 4: the runtime checks the other player's packets before the game
+  reads them, and both machines keep 1/30 s a frame in a session). A service started with
+  `--min-revision N` tells older games to update (the game logs why and shows UPDATE THE GAME, as it
+  does for another protocol version), so a player who hasn't is out of reach of whoever read the
+  fix. Games of different revisions never meet: a search doesn't find the other's sessions, it can't
+  join or look one up, and resolving its friend code gets status 7 with the host's tag and u16
+  revision.
 - **Another protocol version**: a hello with one gets type 0x85, u8 reason 1, u16 the service's
   version. This one refusal is not encrypted (there is no handshake across versions); the game
   believes it only while it is not connected, and all it does is leave the game offline.
@@ -578,11 +580,11 @@ It runs from the files in `packaging/service` (docs/test-match.md puts them on a
   limited to 512 MB, 16 tasks and one processor, and may not make memory that is both writable
   and executable. `systemd-analyze security` rates it 1.2 ("OK"). It needs
   `session_service.py`, `online_noise.py` and `ban.py` in `/opt/backbreaker-session` and
-  Python's `cryptography` package. The service itself refuses to start as root. It runs with
-  Quick Match open and `--min-revision 3`, so strangers meet only on games whose online update
-  ends a match rather than the game on what the other player sent (`MIN_REVISION`, raised with
-  each release that raises `kRevision` for a hole); `MATCHMAKING=--no-matchmaking` in a drop-in
-  switches Quick Match off.
+  Python's `cryptography` package. The service itself refuses to start as root. It runs with Quick
+  Match open and `--min-revision 4`, so strangers meet only on games that check the other player's
+  packets and end a match rather than the game on what they sent (`MIN_REVISION`, raised with each
+  release that raises `kRevision` for a hole); `MATCHMAKING=--no-matchmaking` in a drop-in switches
+  Quick Match off.
 - **`nftables.conf`**: everything closed but the game's port, the page and SSH, and at most 400
   packets a second from one address to the game's port; an address over that is dropped for a
   minute before its packets reach the service.
