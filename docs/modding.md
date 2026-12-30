@@ -86,11 +86,52 @@ Text, ready to edit:
 | `media\Stadiums\`, `media\PostProcess\` | Stadium lists, lighting, and each stadium's and weather's post-processing. |
 | `media\options\`, `media\unlockables\`, `media\credits\`, and others | Option lists, unlockables, the credits. |
 
+Pictures: the textures (`.dds`, `.tga`) can be replaced with your own; see "Textures" below.
+
 Binary, not worked out yet (each its own task): `media\content\clubdata.dat` (6 MB; teams and
 players, presumably), `media\ai.dat`, the AI's play selection tables (`media\ai\*.xls.cxml`),
-NaturalMotion's euphoria and morpheme data, the models and animations (`.bof`), the jumbotron
-animations (`.jad`), the `.cut` files, `translations.dat` (the game's text), and the textures
-(`.dds`, `.tga`; replacing one hasn't been tried).
+NaturalMotion's euphoria and morpheme data, the models and animations (`.bof`; each is one
+zlib-compressed stream, and what's inside isn't worked out), the jumbotron animations (`.jad`),
+the `.cut` files, and `translations.dat` (the game's text).
+
+## Textures
+
+A texture is replaced like any other entry: put a picture with the same name in the mods folder.
+Tried on 2026-12-30 on the Title Update 2 build: a picture drawn from scratch, in place of the
+midfield logo, was painted on the field in its own colours.
+
+    mods/media/grass/centreLogo.dds      the logo painted at midfield (in Tackle Alley: see below)
+
+- **Keep the original's size and kind.** Copy the original out to look at it
+  (`pkd.py extract ~/bb-files 'media/grass/centreLogo.dds'`; GIMP and Python's Pillow open it),
+  and make yours the same width and height, with the same compression. The midfield logo is
+  320 × 384, DXT5, with transparency, and has no mipmaps. It's an ordinary DDS file, not the
+  console's tiled layout; the other `.dds` files haven't been checked.
+- **A program that writes DDS will do.** The test file was written by Pillow 12.3:
+  `Image.open("mine.png").save("centreLogo.dds", pixel_format="DXT5")`. Its header isn't the
+  same byte for byte as the game's (Pillow fills in fields the game's file leaves empty), and the
+  game took it.
+- **Restart the game after a change.** The field's textures are read at boot.
+- Replacing a `.tga` hasn't been tried yet.
+
+**Which picture is on the field.** Before a match the game picks what is painted at midfield and
+in the two end zones, so a file is only seen in the matches that use it:
+
+| The match | Midfield | End zones |
+|-----------|----------|-----------|
+| Exhibition, and every match not listed below | The home team's logo | Made from the team |
+| Tackle Alley | `media\grass\centreLogo.dds` | `media\Textures\FieldGraphics\TackleAlleyEndZone.tga` |
+| One kind of competition match (a final, probably; not identified yet) | `media\Textures\FieldGraphics\SeasonCentre.tga` | `media\Textures\FieldGraphics\SeasonEndZone.tga` |
+
+The team's logo comes from the team itself (for a custom team, what the My Teams logo editor
+made), so replacing `centreLogo.dds` doesn't change an Exhibition match: the field was the same
+with and without it. Only the Tackle Alley midfield has been seen in the game; the rest of the
+table is from reading the code (Title Update 2: `GameRenderStadium::Initialise`, `sub_82396EC8`,
+loads the textures; `sub_822835E0` picks them before a match).
+
+A texture you made entirely yourself is your own work, and you can share it as the file. One
+made by painting over or recolouring the game's picture still holds the game's art, so it's never
+shared (the rule at the top of this guide).
 
 ## Checking that a mod loaded
 
